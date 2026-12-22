@@ -52,6 +52,14 @@ class JarvisRepositoryRobolectricTest {
         assertEquals(VoiceLanguage.UR_PK, loaded.voiceLanguage)
         assertEquals(true, loaded.oledBlackTheme)
         assertEquals(JarvisConfig.DEFAULT_WORKER_URL, loaded.workerUrl)
+
+        repo.saveSettings(
+            AppSettings(workerUrl = "https://jarvis-ai-backend.adnanjazada.workers.dev/")
+        )
+        assertEquals(
+            "https://jarvis-ai-backend.jarvisbackend.workers.dev",
+            repo.loadSettings().workerUrl
+        )
     }
 
     @Test

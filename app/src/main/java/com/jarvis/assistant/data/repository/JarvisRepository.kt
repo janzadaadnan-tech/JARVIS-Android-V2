@@ -31,7 +31,7 @@ class JarvisRepository(context: Context) {
         val lang = VoiceLanguage.entries.firstOrNull { it.code == langCode } ?: VoiceLanguage.EN_US
         val rawUrl = settingsPrefs.getString(KEY_WORKER_URL, JarvisConfig.DEFAULT_WORKER_URL)
             ?: JarvisConfig.DEFAULT_WORKER_URL
-        val safeUrl = JarvisConfig.normalizeHttpsUrl(rawUrl) ?: JarvisConfig.DEFAULT_WORKER_URL
+        val safeUrl = JarvisConfig.resolveWorkerUrl(rawUrl)
         return AppSettings(
             voiceOutputEnabled = settingsPrefs.getBoolean(KEY_VOICE_ENABLED, true),
             customVoiceEnabled = settingsPrefs.getBoolean(KEY_CUSTOM_VOICE_ENABLED, true),
@@ -46,7 +46,7 @@ class JarvisRepository(context: Context) {
     }
 
     fun saveSettings(settings: AppSettings) {
-        val safeUrl = JarvisConfig.normalizeHttpsUrl(settings.workerUrl) ?: JarvisConfig.DEFAULT_WORKER_URL
+        val safeUrl = JarvisConfig.resolveWorkerUrl(settings.workerUrl)
         settingsPrefs.edit()
             .putBoolean(KEY_VOICE_ENABLED, settings.voiceOutputEnabled)
             .putBoolean(KEY_CUSTOM_VOICE_ENABLED, settings.customVoiceEnabled)

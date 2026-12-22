@@ -17,8 +17,20 @@ class JarvisApiClientTest {
     @Test
     fun `normalizes valid HTTPS urls and rejects insecure HTTP`() {
         assertEquals(
-            "https://jarvis-ai-backend.adnanjazada.workers.dev",
-            JarvisConfig.normalizeHttpsUrl("https://jarvis-ai-backend.adnanjazada.workers.dev/")
+            "https://jarvis-ai-backend.jarvisbackend.workers.dev",
+            JarvisConfig.DEFAULT_WORKER_URL
+        )
+        assertEquals(
+            "https://jarvis-ai-backend.jarvisbackend.workers.dev",
+            JarvisConfig.normalizeHttpsUrl("https://jarvis-ai-backend.jarvisbackend.workers.dev/")
+        )
+        assertEquals(
+            "https://jarvis-ai-backend.jarvisbackend.workers.dev",
+            JarvisConfig.resolveWorkerUrl("https://jarvis-ai-backend.adnanjazada.workers.dev/")
+        )
+        assertEquals(
+            "https://custom.example.com",
+            JarvisConfig.resolveWorkerUrl("https://custom.example.com/")
         )
         assertNull(JarvisConfig.normalizeHttpsUrl("http://insecure.example.com"))
         assertNull(JarvisConfig.normalizeHttpsUrl("not-a-url"))

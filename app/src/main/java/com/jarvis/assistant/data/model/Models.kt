@@ -85,7 +85,8 @@ enum class JarvisTab(val label: String) {
 
 enum class VoicePlaybackSource(val label: String) {
     NONE(""),
-    CUSTOM_MP3("ElevenLabs MP3"),
+    CUSTOM_MP3("ElevenLabs Local MP3"),
+    ELEVENLABS_TTS("ElevenLabs Voice"),
     SYSTEM_TTS("Android TTS")
 }
 

@@ -26,7 +26,7 @@ import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Contacts
 import androidx.compose.material.icons.filled.FlashlightOff
 import androidx.compose.material.icons.filled.FlashlightOn
-import androidx.compose.material.icons.filled.Launch
+import androidx.compose.material.icons.automirrored.filled.Launch
 import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.Phone
 import androidx.compose.material.icons.filled.PhotoLibrary
@@ -361,7 +361,7 @@ fun ControlsScreen(
                             overflow = TextOverflow.Ellipsis
                         )
                     }
-                    Icon(Icons.Filled.Launch, contentDescription = "Launch ${app.label}", tint = JarvisCyan)
+                    Icon(Icons.AutoMirrored.Filled.Launch, contentDescription = "Launch ${app.label}", tint = JarvisCyan)
                 }
             }
         }

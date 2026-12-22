@@ -1,6 +1,7 @@
 package com.jarvis.assistant.control
 
 import android.Manifest
+import android.app.SearchManager
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
@@ -263,12 +264,21 @@ class PhoneControlEngine(private val context: Context) {
     fun findWhatsAppPackage(): String? {
         val pm = context.packageManager
         val candidates = listOf("com.whatsapp", "com.whatsapp.w4b")
-        return candidates.firstOrNull { pkg ->
-            try {
-                pm.getLaunchIntentForPackage(pkg) != null
-            } catch (_: Exception) {
-                false
+        return candidates.firstOrNull { pkg -> isPackageVisibleAndInstalled(pm, pkg) }
+    }
+
+    private fun isPackageVisibleAndInstalled(pm: PackageManager, pkg: String): Boolean {
+        return try {
+            if (pm.getLaunchIntentForPackage(pkg) != null) return true
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.getPackageInfo(pkg, PackageManager.PackageInfoFlags.of(0))
+            } else {
+                @Suppress("DEPRECATION")
+                pm.getPackageInfo(pkg, 0)
             }
+            true
+        } catch (_: Exception) {
+            false
         }
     }
 
@@ -345,16 +355,27 @@ class PhoneControlEngine(private val context: Context) {
         }
 
         val trimmedMsg = messageBody.trim()
-        val urlBuilder = StringBuilder("https://api.whatsapp.com/send?phone=").append(Uri.encode(digits))
-        if (trimmedMsg.isNotEmpty()) {
-            urlBuilder.append("&text=").append(Uri.encode(trimmedMsg))
+        val encodedPhone = Uri.encode(digits)
+        val encodedMsg = Uri.encode(trimmedMsg)
+
+        val webUrl = buildString {
+            append("https://api.whatsapp.com/send?phone=").append(encodedPhone)
+            if (trimmedMsg.isNotEmpty()) append("&text=").append(encodedMsg)
+        }
+        val schemeUrl = buildString {
+            append("whatsapp://send?phone=").append(encodedPhone)
+            if (trimmedMsg.isNotEmpty()) append("&text=").append(encodedMsg)
         }
 
-        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(urlBuilder.toString())).apply {
+        val webIntent = Intent(Intent.ACTION_VIEW, Uri.parse(webUrl)).apply {
+            setPackage(waPackage)
+        }
+        val schemeIntent = Intent(Intent.ACTION_VIEW, Uri.parse(schemeUrl)).apply {
             setPackage(waPackage)
         }
 
-        return if (startActivitySafe(intent)) {
+        val opened = startActivitySafe(webIntent) || startActivitySafe(schemeIntent)
+        return if (opened) {
             val statusDetail = if (trimmedMsg.isNotEmpty()) {
                 "with your drafted message prefilled"
             } else {
@@ -365,8 +386,63 @@ class PhoneControlEngine(private val context: Context) {
             )
         } else {
             PhoneActionResult.Failed(
-                "Android could not open the WhatsApp chat for $recipientLabel. Please make sure WhatsApp is enabled and try again."
+                "Android could not open the WhatsApp chat for $recipientLabel. Please make sure WhatsApp is enabled and try again. Nothing was sent."
             )
+        }
+    }
+
+    fun openYouTube(query: String? = null): PhoneActionResult {
+        val cleanQuery = query?.trim().orEmpty()
+        val ytPackage = listOf("com.google.android.youtube", "com.google.android.apps.youtube.music")
+            .firstOrNull { isPackageVisibleAndInstalled(context.packageManager, it) }
+
+        if (cleanQuery.isEmpty()) {
+            if (ytPackage != null) {
+                val launch = context.packageManager.getLaunchIntentForPackage(ytPackage)
+                if (launch != null && startActivitySafe(launch)) {
+                    return PhoneActionResult.Success("Opened YouTube.")
+                }
+            }
+            val webIntent = Intent(Intent.ACTION_VIEW, Uri.parse("https://www.youtube.com"))
+            return if (startActivitySafe(webIntent)) {
+                PhoneActionResult.Success("Opened YouTube in your browser.")
+            } else {
+                PhoneActionResult.Failed("YouTube is not installed and no browser could open it.")
+            }
+        }
+
+        val searchUrl = "https://www.youtube.com/results?search_query=${Uri.encode(cleanQuery)}"
+
+        // Try native YouTube search intent first when YouTube app is installed
+        if (ytPackage != null) {
+            val searchIntent = Intent(Intent.ACTION_SEARCH).apply {
+                setPackage(ytPackage)
+                putExtra(SearchManager.QUERY, cleanQuery)
+            }
+            if (startActivitySafe(searchIntent)) {
+                return PhoneActionResult.Success(
+                    "Opened YouTube searching for \"$cleanQuery\". Tap a video to start playing."
+                )
+            }
+
+            val targetedWebIntent = Intent(Intent.ACTION_VIEW, Uri.parse(searchUrl)).apply {
+                setPackage(ytPackage)
+            }
+            if (startActivitySafe(targetedWebIntent)) {
+                return PhoneActionResult.Success(
+                    "Opened YouTube searching for \"$cleanQuery\". Tap a video to start playing."
+                )
+            }
+        }
+
+        // Fall back to generic YouTube URL (opens YouTube or browser)
+        val fallbackIntent = Intent(Intent.ACTION_VIEW, Uri.parse(searchUrl))
+        return if (startActivitySafe(fallbackIntent)) {
+            PhoneActionResult.Success(
+                "Opened YouTube search results for \"$cleanQuery\". Tap a video to start playing."
+            )
+        } else {
+            PhoneActionResult.Failed("Could not open YouTube or a browser to search for \"$cleanQuery\".")
         }
     }
 
@@ -499,19 +575,50 @@ class PhoneControlEngine(private val context: Context) {
     }
 
     fun launchAppByQuery(query: String): PhoneActionResult {
-        val q = query.trim().lowercase()
+        val cleanQuery = query.trim().trimEnd('.', '?', '!', ',', '،', '।', ';', ':').trim()
+        if (cleanQuery.isEmpty()) {
+            return PhoneActionResult.Failed("Please tell me which app you want to open.")
+        }
+
+        val normalizedQuery = normalizeAppKey(cleanQuery)
+        val pm = context.packageManager
+
+        // 1. Check well-known app aliases directly (reliable even if launcher labels are localized)
+        val knownCandidates = KNOWN_APP_PACKAGES[normalizedQuery].orEmpty()
+        for (pkg in knownCandidates) {
+            val intent = try {
+                pm.getLaunchIntentForPackage(pkg)
+            } catch (_: Exception) {
+                null
+            }
+            if (intent != null && startActivitySafe(intent)) {
+                return PhoneActionResult.Success("Opened ${cleanQuery.replaceFirstChar { it.uppercase() }}.")
+            }
+        }
+
+        // 2. Match against all visible installed launcher apps
         val apps = getInstalledApps()
-        val exact = apps.firstOrNull { it.label.lowercase() == q }
-        val match = exact ?: apps.firstOrNull { it.label.lowercase().contains(q) || it.packageName.lowercase().contains(q) }
-            ?: return PhoneActionResult.Failed("I couldn't find an installed app matching \"$query\".")
-        return launchApp(match.packageName, match.label)
+        val match = selectBestAppMatch(apps, cleanQuery)
+        if (match != null) {
+            return launchApp(match.packageName, match.label)
+        }
+
+        // 3. Friendly honest error if not installed or hidden
+        return if (knownCandidates.isNotEmpty()) {
+            PhoneActionResult.Failed("${cleanQuery.replaceFirstChar { it.uppercase() }} doesn't appear to be installed on this device.")
+        } else {
+            PhoneActionResult.Failed("I couldn't find an installed app matching \"$cleanQuery\" on this device.")
+        }
     }
 
     fun launchApp(packageName: String, label: String): PhoneActionResult {
-        val launchIntent = context.packageManager.getLaunchIntentForPackage(packageName)
-            ?: return PhoneActionResult.Failed("Cannot launch $label on this device.")
+        val launchIntent = try {
+            context.packageManager.getLaunchIntentForPackage(packageName)
+        } catch (_: Exception) {
+            null
+        } ?: return PhoneActionResult.Failed("Cannot launch $label on this device.")
         return if (startActivitySafe(launchIntent)) {
-            PhoneActionResult.Success("Launched $label.")
+            PhoneActionResult.Success("Opened $label.")
         } else {
             PhoneActionResult.Failed("Failed to launch $label.")
         }
@@ -576,15 +683,16 @@ class PhoneControlEngine(private val context: Context) {
     fun hasPermission(permission: String): Boolean =
         ContextCompat.checkSelfPermission(context, permission) == PackageManager.PERMISSION_GRANTED
 
-    private fun resolveContactNumber(nameQuery: String): Pair<String, String>? {
+    internal fun resolveContactNumber(nameQuery: String): Pair<String, String>? {
         if (!hasPermission(Manifest.permission.READ_CONTACTS)) return null
         val projection = arrayOf(
             ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME,
             ContactsContract.CommonDataKinds.Phone.NUMBER
         )
         val selection = "${ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME} LIKE ?"
-        val selectionArgs = arrayOf("%$nameQuery%")
+        val selectionArgs = arrayOf("%${nameQuery.trim()}%")
         return try {
+            val candidates = mutableListOf<Pair<String, String>>()
             context.contentResolver.query(
                 ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
                 projection,
@@ -592,14 +700,15 @@ class PhoneControlEngine(private val context: Context) {
                 selectionArgs,
                 null
             )?.use { cursor ->
-                if (cursor.moveToFirst()) {
-                    val name = cursor.getString(0) ?: nameQuery
-                    val number = cursor.getString(1) ?: return null
-                    name to number
-                } else {
-                    null
+                while (cursor.moveToNext()) {
+                    val name = cursor.getString(0)?.trim().orEmpty()
+                    val number = cursor.getString(1)?.trim().orEmpty()
+                    if (name.isNotEmpty() && number.count { it.isDigit() } >= 3) {
+                        candidates.add(name to number)
+                    }
                 }
             }
+            selectBestContactMatch(candidates, nameQuery)
         } catch (_: Exception) {
             null
         }
@@ -620,6 +729,60 @@ class PhoneControlEngine(private val context: Context) {
     }
 
     companion object {
+        private val KNOWN_APP_PACKAGES: Map<String, List<String>> = mapOf(
+            "whatsapp" to listOf("com.whatsapp", "com.whatsapp.w4b"),
+            "wa" to listOf("com.whatsapp", "com.whatsapp.w4b"),
+            "whatsappmessenger" to listOf("com.whatsapp"),
+            "whatsappbusiness" to listOf("com.whatsapp.w4b"),
+            "youtube" to listOf("com.google.android.youtube"),
+            "yt" to listOf("com.google.android.youtube"),
+            "youtubemusic" to listOf("com.google.android.apps.youtube.music"),
+            "ytmusic" to listOf("com.google.android.apps.youtube.music"),
+            "chrome" to listOf("com.android.chrome"),
+            "googlechrome" to listOf("com.android.chrome"),
+            "instagram" to listOf("com.instagram.android"),
+            "insta" to listOf("com.instagram.android"),
+            "ig" to listOf("com.instagram.android"),
+            "facebook" to listOf("com.facebook.katana", "com.facebook.lite"),
+            "fb" to listOf("com.facebook.katana", "com.facebook.lite"),
+            "telegram" to listOf("org.telegram.messenger"),
+            "tg" to listOf("org.telegram.messenger"),
+            "spotify" to listOf("com.spotify.music"),
+            "maps" to listOf("com.google.android.apps.maps"),
+            "googlemaps" to listOf("com.google.android.apps.maps"),
+            "gmail" to listOf("com.google.android.gm"),
+            "tiktok" to listOf("com.zhiliaoapp.musically", "com.ss.android.ugc.trill")
+        )
+
+        internal fun normalizeAppKey(raw: String): String =
+            raw.lowercase()
+                .replace(Regex("""[\s._\-?!,،।;:]+"""), "")
+                .trim()
+
+        internal fun selectBestAppMatch(apps: List<InstalledAppInfo>, rawQuery: String): InstalledAppInfo? {
+            val clean = rawQuery.trim().trimEnd('.', '?', '!', ',', '،', '।', ';', ':').lowercase()
+            val compact = normalizeAppKey(rawQuery)
+            if (compact.isEmpty()) return null
+
+            return apps.firstOrNull { it.label.lowercase() == clean }
+                ?: apps.firstOrNull { normalizeAppKey(it.label) == compact }
+                ?: apps.firstOrNull { it.label.lowercase().startsWith(clean) }
+                ?: apps.firstOrNull { it.label.lowercase().contains(clean) || normalizeAppKey(it.label).contains(compact) }
+                ?: apps.firstOrNull { it.packageName.lowercase().contains(compact) }
+        }
+
+        internal fun selectBestContactMatch(
+            candidates: List<Pair<String, String>>,
+            rawQuery: String
+        ): Pair<String, String>? {
+            val valid = candidates.filter { it.first.isNotBlank() && it.second.count { ch -> ch.isDigit() } >= 3 }
+            if (valid.isEmpty()) return null
+            val q = rawQuery.trim().lowercase()
+            return valid.firstOrNull { it.first.trim().lowercase() == q }
+                ?: valid.firstOrNull { it.first.trim().lowercase().startsWith(q) }
+                ?: valid.firstOrNull { it.first.trim().lowercase().contains(q) }
+        }
+
         /**
          * Normalizes phone numbers to digits-only international format expected by WhatsApp deep links.
          * Example: "+92 300-1234567" -> "923001234567", "00923001234567" -> "923001234567",

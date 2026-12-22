@@ -8,6 +8,7 @@ import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedReader
+import java.io.ByteArrayOutputStream
 import java.io.InputStreamReader
 import java.net.HttpURLConnection
 import java.net.SocketTimeoutException
@@ -17,6 +18,17 @@ import java.net.UnknownHostException
 sealed class ApiResult {
     data class Success(val reply: String) : ApiResult()
     data class Error(val message: String, val isOffline: Boolean = false) : ApiResult()
+}
+
+data class HealthStatus(
+    val reachable: Boolean,
+    val chatConfigured: Boolean = false,
+    val ttsConfigured: Boolean = false
+)
+
+sealed class TtsResult {
+    data class Success(val audioBytes: ByteArray) : TtsResult()
+    data class Error(val message: String, val notConfigured: Boolean = false) : TtsResult()
 }
 
 class JarvisApiClient {
@@ -74,8 +86,83 @@ class JarvisApiClient {
         }
     }
 
-    suspend fun checkHealth(workerBaseUrl: String): Boolean = withContext(Dispatchers.IO) {
-        val safeBase = JarvisConfig.normalizeHttpsUrl(workerBaseUrl) ?: return@withContext false
+    suspend fun synthesizeSpeech(
+        workerBaseUrl: String,
+        text: String,
+        languageCode: String
+    ): TtsResult = withContext(Dispatchers.IO) {
+        val safeBase = JarvisConfig.normalizeHttpsUrl(workerBaseUrl)
+            ?: return@withContext TtsResult.Error("Invalid backend URL. HTTPS is required.")
+
+        val payload = buildTtsPayload(text, languageCode)
+            ?: return@withContext TtsResult.Error("No text available for voice synthesis.")
+
+        var connection: HttpURLConnection? = null
+        try {
+            val endpoint = URL(safeBase + JarvisConfig.TTS_ENDPOINT)
+            connection = (endpoint.openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = 10_000
+                readTimeout = 22_000
+                doOutput = true
+                useCaches = false
+                setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                setRequestProperty("Accept", "audio/mpeg")
+            }
+
+            connection.outputStream.use { output ->
+                output.write(payload.toByteArray(Charsets.UTF_8))
+                output.flush()
+            }
+
+            val code = connection.responseCode
+            if (code in 200..299) {
+                val contentType = connection.contentType?.lowercase().orEmpty()
+                if (!contentType.contains("audio/") && !contentType.contains("octet-stream")) {
+                    return@withContext TtsResult.Error("Backend returned unexpected format instead of MP3 audio.")
+                }
+                val output = ByteArrayOutputStream()
+                val buffer = ByteArray(8 * 1024)
+                var total = 0
+                connection.inputStream.use { input ->
+                    while (true) {
+                        val read = input.read(buffer)
+                        if (read == -1) break
+                        total += read
+                        if (total > JarvisConfig.MAX_TTS_AUDIO_BYTES) {
+                            return@withContext TtsResult.Error("Voice audio exceeded safe size limit.")
+                        }
+                        output.write(buffer, 0, read)
+                    }
+                }
+                val bytes = output.toByteArray()
+                return@withContext if (bytes.isNotEmpty()) {
+                    TtsResult.Success(bytes)
+                } else {
+                    TtsResult.Error("Received empty audio from ElevenLabs Worker endpoint.")
+                }
+            }
+
+            val errorText = connection.errorStream?.use { input ->
+                BufferedReader(InputStreamReader(input, Charsets.UTF_8)).readText()
+            }.orEmpty()
+            parseTtsError(code, errorText)
+        } catch (_: UnknownHostException) {
+            TtsResult.Error("Offline — cannot reach ElevenLabs voice endpoint.")
+        } catch (_: SocketTimeoutException) {
+            TtsResult.Error("ElevenLabs voice synthesis timed out.")
+        } catch (e: Exception) {
+            TtsResult.Error("Could not synthesize ElevenLabs voice: ${e.localizedMessage ?: "Network error"}")
+        } finally {
+            connection?.disconnect()
+        }
+    }
+
+    suspend fun checkHealth(workerBaseUrl: String): Boolean = checkHealthDetailed(workerBaseUrl).reachable
+
+    suspend fun checkHealthDetailed(workerBaseUrl: String): HealthStatus = withContext(Dispatchers.IO) {
+        val safeBase = JarvisConfig.normalizeHttpsUrl(workerBaseUrl)
+            ?: return@withContext HealthStatus(reachable = false)
         var connection: HttpURLConnection? = null
         try {
             val endpoint = URL(safeBase + JarvisConfig.HEALTH_ENDPOINT)
@@ -85,9 +172,17 @@ class JarvisApiClient {
                 readTimeout = 6_000
                 useCaches = false
             }
-            connection.responseCode in 200..299
+            val code = connection.responseCode
+            val body = if (code in 200..299) {
+                connection.inputStream?.use { input ->
+                    BufferedReader(InputStreamReader(input, Charsets.UTF_8)).readText()
+                }.orEmpty()
+            } else {
+                ""
+            }
+            parseHealthResponse(code, body)
         } catch (_: Exception) {
-            false
+            HealthStatus(reachable = false)
         } finally {
             connection?.disconnect()
         }
@@ -121,6 +216,54 @@ class JarvisApiClient {
                     put("memoryContext", safeContext)
                 }
             }.toString()
+        }
+
+        internal fun buildTtsPayload(text: String, languageCode: String): String? {
+            val clean = text.trim().take(JarvisConfig.MAX_TTS_TEXT_LENGTH)
+            if (clean.isEmpty()) return null
+            val shortLang = languageCode.trim().take(2).lowercase()
+            return JSONObject().apply {
+                put("text", clean)
+                if (shortLang in setOf("en", "ur", "hi")) {
+                    put("languageCode", shortLang)
+                }
+            }.toString()
+        }
+
+        internal fun parseHealthResponse(httpCode: Int, bodyText: String): HealthStatus {
+            if (httpCode !in 200..299) return HealthStatus(reachable = false)
+            return try {
+                val json = if (bodyText.isNotBlank()) JSONObject(bodyText) else null
+                HealthStatus(
+                    reachable = true,
+                    chatConfigured = json?.optBoolean("configured", true) ?: true,
+                    ttsConfigured = json?.optBoolean("ttsConfigured", false) ?: false
+                )
+            } catch (_: Exception) {
+                HealthStatus(reachable = true, chatConfigured = true, ttsConfigured = false)
+            }
+        }
+
+        internal fun parseTtsError(httpCode: Int, bodyText: String): TtsResult.Error {
+            val json = try {
+                if (bodyText.isNotBlank()) JSONObject(bodyText) else null
+            } catch (_: Exception) {
+                null
+            }
+            val serverMsg = json?.optString("error")?.takeIf { it.isNotBlank() }
+            return when (httpCode) {
+                404 -> TtsResult.Error(
+                    "Your Cloudflare Worker doesn't have the /tts endpoint deployed yet — using Android TTS fallback.",
+                    notConfigured = true
+                )
+                503 -> TtsResult.Error(
+                    serverMsg ?: "ElevenLabs dynamic TTS isn't configured on the Worker yet — using Android TTS fallback.",
+                    notConfigured = true
+                )
+                429 -> TtsResult.Error(serverMsg ?: "ElevenLabs rate limit reached — using Android TTS fallback.")
+                504 -> TtsResult.Error(serverMsg ?: "ElevenLabs TTS timed out — using Android TTS fallback.")
+                else -> TtsResult.Error(serverMsg ?: "ElevenLabs TTS failed (HTTP $httpCode) — using Android TTS fallback.")
+            }
         }
 
         internal fun parseResponse(httpCode: Int, bodyText: String): ApiResult {

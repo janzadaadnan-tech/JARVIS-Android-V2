@@ -18,6 +18,7 @@ sealed class ParsedCommand {
     data class SetBrightness(val percent: Int) : ParsedCommand()
     data class OpenSetting(val type: SystemSettingType) : ParsedCommand()
     data class OpenApp(val appQuery: String) : ParsedCommand()
+    data class PlayOnYouTube(val query: String) : ParsedCommand()
     data object OpenCamera : ParsedCommand()
     data object OpenGallery : ParsedCommand()
     data object OpenDialer : ParsedCommand()
@@ -50,21 +51,41 @@ sealed class ParsedCommand {
 object NaturalCommandParser {
 
     private val wakePrefixRegex = Regex(
-        """^\s*(hey\s+|hi\s+|ok\s+|okay\s+|please\s+)?jarvis[\s,:!\-]*""",
+        """^\s*(?:(?:hey|hi|ok|okay|hello|suno|yo|please|plz)\s+)*(?:jarvis|jarves|jarvish|جاروس|जार्विस)[\s,:!\-،।]*""",
         RegexOption.IGNORE_CASE
     )
+
+    private val politePrefixRegex = Regex(
+        """^\s*(?:please|plz|can\s+you|could\s+you|would\s+you|kindly|kya\s+(?:tum|aap)|zara|zarra|bhai|yaar|कृपया|क्या\s+(?:तुम|आप)|ذرا)\s+""",
+        RegexOption.IGNORE_CASE
+    )
+
+    private val trailingPunctuationRegex = Regex("""[\s.?!,،।;:]+$""")
 
     fun parse(rawInput: String, nowMillis: Long = System.currentTimeMillis()): ParsedCommand {
         val original = rawInput.trim()
         if (original.isEmpty()) return ParsedCommand.None
 
-        val cleaned = original.replace(wakePrefixRegex, "").trim()
-        val text = cleaned.lowercase()
+        var cleaned = original
+            .replace(wakePrefixRegex, "")
+            .replace(trailingPunctuationRegex, "")
+            .trim()
 
+        // Strip up to two leading polite phrases ("please can you open WhatsApp?")
+        repeat(2) {
+            val next = cleaned.replace(politePrefixRegex, "").trim()
+            if (next != cleaned) cleaned = next
+        }
+        cleaned = cleaned
+            .replace(Regex("""\s+(?:please|plz|for\s+me|now|kar\s+sakte\s+ho|sakte\s+ho|सकते\s+हो)\s*$""", RegexOption.IGNORE_CASE), "")
+            .replace(trailingPunctuationRegex, "")
+            .trim()
+
+        val text = cleaned.lowercase()
         if (text.isEmpty()) return ParsedCommand.None
 
         // Stop speaking
-        if (text in setOf("stop", "stop speaking", "chup", "chup ho jao", "bas", "quiet", "silence", "ruko", "رک जाओ", "رک جاؤ")) {
+        if (text in setOf("stop", "stop speaking", "chup", "chup ho jao", "bas", "quiet", "silence", "ruko", "رک जाओ", "رک جاؤ", "रुको", "चुप")) {
             return ParsedCommand.StopSpeaking
         }
 
@@ -89,22 +110,22 @@ object NaturalCommandParser {
         parseBrightness(text)?.let { return it }
 
         // Settings shortcuts
-        if (matchesAny(text, listOf("wifi setting", "wi-fi setting", "open wifi", "wifi kholo", "wifi on", "wifi off", "وائی فائی"))) {
+        if (matchesAny(text, listOf("wifi setting", "wi-fi setting", "open wifi", "wifi kholo", "wifi on", "wifi off", "وائی فائی", "वाईफाई", "वाई-फाई"))) {
             return ParsedCommand.OpenSetting(SystemSettingType.WIFI)
         }
-        if (matchesAny(text, listOf("bluetooth setting", "open bluetooth", "bluetooth kholo", "bluetooth on", "bluetooth off", "بلوٹوتھ"))) {
+        if (matchesAny(text, listOf("bluetooth setting", "open bluetooth", "bluetooth kholo", "bluetooth on", "bluetooth off", "بلوٹوتھ", "ब्लूटूथ"))) {
             return ParsedCommand.OpenSetting(SystemSettingType.BLUETOOTH)
         }
-        if (matchesAny(text, listOf("sound setting", "audio setting", "volume setting", "sound kholo", "ringtone setting"))) {
+        if (matchesAny(text, listOf("sound setting", "audio setting", "volume setting", "sound kholo", "ringtone setting", "साउंड सेटिंग"))) {
             return ParsedCommand.OpenSetting(SystemSettingType.SOUND)
         }
-        if (matchesAny(text, listOf("location setting", "gps setting", "open location", "location kholo", "gps on"))) {
+        if (matchesAny(text, listOf("location setting", "gps setting", "open location", "location kholo", "gps on", "लोकेशन सेटिंग"))) {
             return ParsedCommand.OpenSetting(SystemSettingType.LOCATION)
         }
-        if (matchesAny(text, listOf("display setting", "screen setting", "brightness setting", "display kholo"))) {
+        if (matchesAny(text, listOf("display setting", "screen setting", "brightness setting", "display kholo", "डिस्प्ले सेटिंग"))) {
             return ParsedCommand.OpenSetting(SystemSettingType.DISPLAY)
         }
-        if (text in setOf("open settings", "settings", "setting kholo", "settings kholo", "android settings", "سیٹنگز")) {
+        if (text in setOf("open settings", "settings", "setting kholo", "settings kholo", "android settings", "سیٹنگز", "सेटिंग्स", "सेटिंग खोलो", "सेटिंग्स खोलो")) {
             return ParsedCommand.OpenSetting(SystemSettingType.GENERAL)
         }
 
@@ -127,54 +148,57 @@ object NaturalCommandParser {
         parseAlarmOrReminder(cleaned, text, nowMillis)?.let { return it }
 
         // Camera / Gallery / Dialer / Contacts
-        if (matchesAny(text, listOf("open camera", "launch camera", "camera open", "camera kholo", "take photo", "selfie", "کیمرہ"))) {
+        if (matchesAny(text, listOf("open camera", "launch camera", "camera open", "camera kholo", "take photo", "selfie", "کیمرہ", "कैमरा खोलो", "कैमरा ओपन", "कैमरा"))) {
             return ParsedCommand.OpenCamera
         }
-        if (matchesAny(text, listOf("open gallery", "launch gallery", "gallery kholo", "open photos", "photos kholo", "گیلری"))) {
+        if (matchesAny(text, listOf("open gallery", "launch gallery", "gallery kholo", "open photos", "photos kholo", "گیلری", "गैलरी खोलो", "गैलरी"))) {
             return ParsedCommand.OpenGallery
         }
-        if (matchesAny(text, listOf("open dialer", "dialer kholo", "phone app", "open keypad"))) {
+        if (matchesAny(text, listOf("open dialer", "dialer kholo", "phone app", "open keypad", "डायलर खोलो"))) {
             return ParsedCommand.OpenDialer
         }
-        if (matchesAny(text, listOf("open contacts", "contacts kholo", "show contacts", "contact list"))) {
+        if (matchesAny(text, listOf("open contacts", "contacts kholo", "show contacts", "contact list", "कॉन्टैक्ट्स खोलो"))) {
             return ParsedCommand.OpenContacts
         }
 
         // Battery & device info
-        if (matchesAny(text, listOf("battery", "charging", "charge level", "بیٹری"))) {
+        if (matchesAny(text, listOf("battery", "charging", "charge level", "بیٹری", "बैटरी"))) {
             return ParsedCommand.CheckBattery
         }
         if (matchesAny(text, listOf("device info", "phone info", "system status", "storage", "android version", "model"))) {
             return ParsedCommand.ShowDeviceInfo
         }
 
+        // YouTube play/search (before generic MediaControl and OpenApp)
+        parseYouTubeAction(cleaned)?.let { return it }
+
         // Media playback
-        if (matchesAny(text, listOf("next song", "next track", "skip song", "agla gana"))) {
+        if (matchesAny(text, listOf("next song", "next track", "skip song", "agla gana", "अगला गाना"))) {
             return ParsedCommand.MediaControl(MediaAction.NEXT)
         }
-        if (matchesAny(text, listOf("previous song", "previous track", "pichla gana"))) {
+        if (matchesAny(text, listOf("previous song", "previous track", "pichla gana", "पिछला गाना"))) {
             return ParsedCommand.MediaControl(MediaAction.PREVIOUS)
         }
-        if (matchesAny(text, listOf("pause music", "play music", "resume music", "gaana band", "gaana chalao", "play pause"))) {
+        if (matchesAny(text, listOf("pause music", "play music", "resume music", "gaana band", "gaana chalao", "play pause", "गाना बंद", "गाना चलाओ"))) {
             return ParsedCommand.MediaControl(MediaAction.PLAY_PAUSE)
         }
 
-        // Open installed app ("YouTube kholo", "open YouTube", "launch WhatsApp")
+        // Open installed app ("YouTube kholo", "open YouTube", "launch WhatsApp", "व्हाट्सएप खोलो")
         parseOpenApp(cleaned)?.let { return it }
 
         return ParsedCommand.None
     }
 
     private fun parseFlashlight(text: String): ParsedCommand? {
-        val mentionsFlash = matchesAny(text, listOf("flashlight", "torch", "flash light", "ٹارچ", "فلیش"))
+        val mentionsFlash = matchesAny(text, listOf("flashlight", "torch", "flash light", "ٹارچ", "فلیش", "टॉर्च", "फ्लैशलाइट", "फ्लैश"))
         if (!mentionsFlash) return null
 
         val percent = extractPercent(text)
         if (percent != null && percent > 0) {
             return ParsedCommand.ToggleFlashlight(enabled = true, brightnessPercent = percent)
         }
-        val off = matchesAny(text, listOf("off", "band", "close", "disable", "bujha", "بند"))
-        val on = matchesAny(text, listOf("on", "chalu", "chalao", "open", "enable", "jala", "آن", "چالو"))
+        val off = matchesAny(text, listOf("off", "band", "close", "disable", "bujha", "بند", "बंद", "ऑफ"))
+        val on = matchesAny(text, listOf("on", "chalu", "chalao", "open", "enable", "jala", "آن", "چالو", "चालू", "ऑन", "जला"))
         return when {
             off -> ParsedCommand.ToggleFlashlight(enabled = false)
             on -> ParsedCommand.ToggleFlashlight(enabled = true)
@@ -183,10 +207,10 @@ object NaturalCommandParser {
     }
 
     private fun parseVolume(text: String): ParsedCommand? {
-        val mentionsVolume = matchesAny(text, listOf("volume", "awaaz", "awaz", "sound level", "آواز"))
+        val mentionsVolume = matchesAny(text, listOf("volume", "awaaz", "awaz", "sound level", "آواز", "वॉल्यूम", "आवाज़", "आवाज"))
         if (!mentionsVolume) return null
 
-        if (matchesAny(text, listOf("mute", "silent", "band", "zero", "0%"))) {
+        if (matchesAny(text, listOf("mute", "silent", "band", "zero", "0%", "म्यूट", "बंद"))) {
             return ParsedCommand.AdjustVolume(mute = true)
         }
         val percent = extractPercent(text)
@@ -194,9 +218,9 @@ object NaturalCommandParser {
             return ParsedCommand.AdjustVolume(absolutePercent = percent)
         }
         return when {
-            matchesAny(text, listOf("up", "increase", "raise", "high", "tez", "zyada", "barha", "barh", "loud", "تیز", "زیادہ")) ->
+            matchesAny(text, listOf("up", "increase", "raise", "high", "tez", "zyada", "barha", "barh", "loud", "تیز", "زیادہ", "बढ़ा", "तेज़", "ज़्यादा", "ज्यादा")) ->
                 ParsedCommand.AdjustVolume(delta = 2)
-            matchesAny(text, listOf("down", "decrease", "lower", "low", "kam", "dheema", "slow", "quiet", "کم")) ->
+            matchesAny(text, listOf("down", "decrease", "lower", "low", "kam", "dheema", "slow", "quiet", "کم", "कम", "धीमा")) ->
                 ParsedCommand.AdjustVolume(delta = -2)
             else -> null
         }
@@ -208,22 +232,123 @@ object NaturalCommandParser {
         return ParsedCommand.SetBrightness(percent)
     }
 
+    private fun parseYouTubeAction(cleaned: String): ParsedCommand? {
+        val mentionsYouTube = cleaned.contains("youtube", ignoreCase = true) ||
+            cleaned.contains("you tube", ignoreCase = true) ||
+            cleaned.contains("यूट्यूब") ||
+            cleaned.contains("यूटूब") ||
+            cleaned.contains("یوٹیوب")
+        if (!mentionsYouTube) return null
+
+        // "open YouTube and play <song>" / "YouTube kholo aur <song> chalao"
+        Regex("""^(?:open|launch)\s+(?:youtube|you\s+tube|यूट्यूब|یوٹیوب)\s+(?:and|aur|और)\s+(?:play|search|watch)\s+(.+)$""", RegexOption.IGNORE_CASE)
+            .find(cleaned)?.let { match ->
+                val q = cleanYouTubeQuery(match.groupValues[1])
+                return ParsedCommand.PlayOnYouTube(q)
+            }
+
+        Regex("""^(?:youtube|you\s+tube|यूट्यूब|یوٹیوب)\s+(?:kholo|खोलो|کھولو)\s+(?:aur|and|और|اور)\s+(.+?)\s*(?:chalao|bajao|play\s+karo|चलाओ|बजाओ|چلاؤ)?$""", RegexOption.IGNORE_CASE)
+            .find(cleaned)?.let { match ->
+                val q = cleanYouTubeQuery(match.groupValues[1])
+                return ParsedCommand.PlayOnYouTube(q)
+            }
+
+        // English: "play a song on YouTube", "play Kesariya on YouTube", "search X on YouTube", "watch X on YouTube"
+        Regex("""^(?:play|search|find|watch|listen\s+to)\s+(.+?)\s+(?:on|in)\s+(?:youtube|you\s+tube|यूट्यूब|یوٹیوب)$""", RegexOption.IGNORE_CASE)
+            .find(cleaned)?.let { match ->
+                val q = cleanYouTubeQuery(match.groupValues[1])
+                return ParsedCommand.PlayOnYouTube(q)
+            }
+
+        // English: "search YouTube for <query>" / "play on YouTube <query>"
+        Regex("""^(?:search|play)\s+(?:on\s+)?(?:youtube|you\s+tube)(?:\s+for)?\s+(.+)$""", RegexOption.IGNORE_CASE)
+            .find(cleaned)?.let { match ->
+                val q = cleanYouTubeQuery(match.groupValues[1])
+                if (q.isNotEmpty()) return ParsedCommand.PlayOnYouTube(q)
+            }
+
+        // Roman Urdu / Hindi / Urdu: "YouTube par <song> chalao", "YouTube pe gana bajao", "यूट्यूब पर गाना चलाओ"
+        Regex("""^(?:youtube|you\s+tube|यूट्यूब|यूटूब|یوٹیوب)\s+(?:par|pe|mein|me|पर|पे|में|پر|میں)\s+(.+?)\s+(?:chalao|chala\s+do|bajao|baja\s+do|lagao|laga\s+do|play\s+karo|play|search\s+karo|dekho|sunao|चलाओ|चला\s+दो|बजाओ|प्ले\s+करो|चला|सर्च\s+करो|چلاؤ|لگاؤ|پلے\s+کرو)$""", RegexOption.IGNORE_CASE)
+            .find(cleaned)?.let { match ->
+                val q = cleanYouTubeQuery(match.groupValues[1])
+                return ParsedCommand.PlayOnYouTube(q)
+            }
+
+        // Reverse Roman Urdu / Hindi: "<song> YouTube par chalao"
+        Regex("""^(.+?)\s+(?:youtube|you\s+tube|यूट्यूब|یوٹیوب)\s+(?:par|pe|पर|पे|پر)\s+(?:chalao|bajao|lagao|play\s+karo|चलाओ|बजाओ|چلاؤ)$""", RegexOption.IGNORE_CASE)
+            .find(cleaned)?.let { match ->
+                val q = cleanYouTubeQuery(match.groupValues[1])
+                return ParsedCommand.PlayOnYouTube(q)
+            }
+
+        return null
+    }
+
+    private fun cleanYouTubeQuery(raw: String): String {
+        val trimmed = raw
+            .replace(Regex("""^(?:a|an|some|any|koi|ek|कोई|एक)\s+""", RegexOption.IGNORE_CASE), "")
+            .replace(trailingPunctuationRegex, "")
+            .trim()
+        return when (trimmed.lowercase()) {
+            "", "gana", "gaana", "गाना", "گانا" -> "song"
+            else -> trimmed
+        }
+    }
+
     private fun parseOpenApp(cleaned: String): ParsedCommand? {
-        val enRegex = Regex("""^(?:open|launch|start)\s+(.+)$""", RegexOption.IGNORE_CASE)
+        val enRegex = Regex("""^(?:open|launch|start|ओपन|کھولو)\s+(.+?)(?:\s+(?:karo|kar\s+do|करो))?$""", RegexOption.IGNORE_CASE)
         enRegex.find(cleaned)?.let { match ->
-            val app = match.groupValues[1].replace(Regex("""(?i)\s+app$"""), "").trim()
-            if (app.length in 2..40 && !app.contains("settings") && !app.contains("?")) {
+            val app = normalizeAppTarget(match.groupValues[1])
+            if (isLikelyAppQuery(app)) {
                 return ParsedCommand.OpenApp(app)
             }
         }
-        val urRegex = Regex("""^(.+?)\s+(?:kholo|khol\s+do|open\s+karo|chalao|chala\s+do|کھولو)$""", RegexOption.IGNORE_CASE)
-        urRegex.find(cleaned)?.let { match ->
-            val app = match.groupValues[1].trim()
-            if (app.length in 2..40 && !app.contains("setting", ignoreCase = true) && !app.contains("flashlight", ignoreCase = true)) {
+        val urHiRegex = Regex(
+            """^(.+?)\s+(?:kholo|khol\s+do|open\s+karo|open\s+kar\s+do|chalao|chala\s+do|launch\s+karo|start\s+karo|open|کھولو|کھول\s+دو|اوپن\s+کرو|چلاؤ|खोलो|खोल\s+दो|ओपन\s+करो|चलाओ|चला\s+दो|शुरू\s+करो)$""",
+            RegexOption.IGNORE_CASE
+        )
+        urHiRegex.find(cleaned)?.let { match ->
+            val app = normalizeAppTarget(match.groupValues[1])
+            if (isLikelyAppQuery(app) &&
+                !app.contains("setting", ignoreCase = true) &&
+                !app.contains("flashlight", ignoreCase = true) &&
+                !app.contains("torch", ignoreCase = true)
+            ) {
                 return ParsedCommand.OpenApp(app)
             }
         }
         return null
+    }
+
+    private fun normalizeAppTarget(raw: String): String {
+        val trimmed = raw.replace(trailingPunctuationRegex, "").trim()
+        val directAlias = normalizeAppAlias(trimmed)
+        if (directAlias != trimmed) return directAlias
+        val stripped = trimmed
+            .replace(Regex("""(?i)\s+(?:app|application|ko|کو|को|ایپ|ऐप)$"""), "")
+            .replace(trailingPunctuationRegex, "")
+            .trim()
+        return normalizeAppAlias(stripped)
+    }
+
+    private fun normalizeAppAlias(raw: String): String = when (raw.lowercase().trim()) {
+        "व्हाट्सएप", "व्हाट्सएप्प", "व्हाट्स ऐप", "واٹس ایپ", "wa", "whats app" -> "WhatsApp"
+        "यूट्यूब", "यूटूब", "यू ट्यूब", "یوٹیوب", "yt", "you tube" -> "YouTube"
+        "क्रोम", "کروم" -> "Chrome"
+        "इंस्टाग्राम", "insta", "انسٹاگرام" -> "Instagram"
+        "फेसबुक", "fb", "فیس بک" -> "Facebook"
+        "टेलीग्राम", "ٹیلیگرام" -> "Telegram"
+        "स्पॉटिफाई", "spotify" -> "Spotify"
+        else -> raw
+    }
+
+    private fun isLikelyAppQuery(app: String): Boolean {
+        val lower = app.lowercase().trim()
+        if (lower.length !in 2..40) return false
+        if (lower.contains("settings") || lower.contains("?")) return false
+        if (lower.split(Regex("\\s+")).size > 4) return false
+        val blocked = setOf("the door", "a business", "a bank account", "your eyes", "a new chat", "conversation", "music")
+        return lower !in blocked
     }
 
     private fun parseCall(cleaned: String, text: String): ParsedCommand? {
@@ -246,21 +371,44 @@ object NaturalCommandParser {
     }
 
     private fun parseWhatsApp(cleaned: String): ParsedCommand? {
-        if (!cleaned.contains("whatsapp", ignoreCase = true) && !cleaned.contains("واٹس ایپ")) return null
-        if (cleaned.trim().equals("open whatsapp", ignoreCase = true) ||
-            cleaned.trim().equals("whatsapp kholo", ignoreCase = true) ||
-            cleaned.trim().equals("launch whatsapp", ignoreCase = true) ||
-            cleaned.trim().equals("whatsapp", ignoreCase = true)
-        ) {
-            return null
-        }
+        val mentionsWa = cleaned.contains("whatsapp", ignoreCase = true) ||
+            cleaned.contains("whats app", ignoreCase = true) ||
+            cleaned.contains("واٹس ایپ") ||
+            cleaned.contains("व्हाट्सएप") ||
+            cleaned.contains("व्हाट्सएप्प")
+        if (!mentionsWa) return null
 
-        // Roman Urdu with optional message: "Hussain ko WhatsApp message karo salam" / "Hussain ko WhatsApp par message bhejo ..."
-        val urRegex = Regex(
-            """^(.+?)\s+ko\s+(?:whatsapp|واٹس\s*ایپ)\s*(?:par|pe|mein|me)?\s*(?:message|msg|sms)?\s*(?:bhejo|bhej\s*do|karo|kar\s*do|send\s*karo|likho|karna\s*hai)(?:\s+(?:ke|keh|saying|:)?\s*(.+))?$""",
+        val lower = cleaned.lowercase().replace(trailingPunctuationRegex, "").trim()
+        val pureOpenPhrases = setOf(
+            "open whatsapp", "open whats app", "whatsapp kholo", "whatsapp khol do",
+            "whatsapp open karo", "whatsapp open", "launch whatsapp", "start whatsapp",
+            "open whatsapp app", "whatsapp app kholo", "whatsapp app", "whatsapp",
+            "व्हाट्सएप खोलो", "व्हाट्सएप ओपन करो", "व्हाट्सएप्प खोलो", "व्हाट्सएप खोल दो",
+            "واٹس ایپ کھولو", "واٹس ایپ اوپن کرو", "واٹس ایپ"
+        )
+        if (lower in pureOpenPhrases) return null
+
+        val waWord = """(?:whatsapp|whats\s+app|واٹس\s*ایپ|व्हाट्स\s*एप|व्हाट्सएप्प)"""
+
+        // Roman Urdu / Urdu / Hindi: "Hussain ko WhatsApp message karo salam" / "Hussain ko WhatsApp karo" / "हुसैन को व्हाट्सएप पर मैसेज भेजो नमस्ते"
+        val urHiRegex = Regex(
+            """^(.+?)\s+(?:ko|को|کو)\s+$waWord\s*(?:par|pe|mein|me|पर|पे|में|پر|میں)?\s*(?:message|msg|sms|मैसेज|मेसेज|میسج)?\s*(?:bhejo|bhej\s*do|karo|kar\s*do|send\s*karo|likho|karna\s*hai|भेजो|भेज\s*दो|करो|कर\s*दो|लिखो|بھیجو|کرو|لکھو)?(?:\s+(?:ke|keh|saying|कि|के|کہ|:)?\s*(.+))?$""",
             RegexOption.IGNORE_CASE
         )
-        urRegex.find(cleaned)?.let { match ->
+        urHiRegex.find(cleaned)?.let { match ->
+            val recipient = match.groupValues[1].trim()
+            val message = match.groupValues[2].trim()
+            if (recipient.isNotEmpty() && recipient.lowercase() !in setOf("open", "launch", "start")) {
+                return ParsedCommand.SendWhatsApp(recipient = recipient, message = message)
+            }
+        }
+
+        // Reverse: "WhatsApp par Hussain ko message bhejo salam" / "व्हाट्सएप पर हुसैन को मैसेज भेजो नमस्ते"
+        val waFirstUrHiRegex = Regex(
+            """^$waWord\s+(?:par|pe|mein|me|पर|पे|में|پر|میں)\s+(.+?)\s+(?:ko|को|کو)\s+(?:message|msg|sms|मैसेज|मेसेज|میسج)?\s*(?:bhejo|bhej\s*do|karo|kar\s*do|send\s*karo|likho|भेजो|करो|بھیجو|کرو)(?:\s+(?:ke|keh|saying|:)?\s*(.+))?$""",
+            RegexOption.IGNORE_CASE
+        )
+        waFirstUrHiRegex.find(cleaned)?.let { match ->
             val recipient = match.groupValues[1].trim()
             val message = match.groupValues[2].trim()
             if (recipient.isNotEmpty()) {
@@ -268,9 +416,22 @@ object NaturalCommandParser {
             }
         }
 
-        // English: "send WhatsApp message to Hussain saying hello" / "send WhatsApp to Hussain"
+        // Reverse: "Hussain ko message bhejo WhatsApp par salam"
+        val msgFirstUrRegex = Regex(
+            """^(.+?)\s+(?:ko|को|کو)\s+(?:message|msg|मैसेज|میسج)\s+(?:bhejo|bhej\s*do|karo|send\s*karo|भेजो|करो|بھیجو|کرو)\s+$waWord\s*(?:par|pe|mein|पर|पे|پر)?(?:\s+(?:ke|saying|:)?\s*(.+))?$""",
+            RegexOption.IGNORE_CASE
+        )
+        msgFirstUrRegex.find(cleaned)?.let { match ->
+            val recipient = match.groupValues[1].trim()
+            val message = match.groupValues[2].trim()
+            if (recipient.isNotEmpty()) {
+                return ParsedCommand.SendWhatsApp(recipient = recipient, message = message)
+            }
+        }
+
+        // English: "send WhatsApp message to Hussain saying hello" / "send a WhatsApp to Hussain"
         val enSendRegex = Regex(
-            """^(?:send\s+)?(?:a\s+)?whatsapp(?:\s+(?:message|msg|text))?\s+to\s+(.+?)(?:\s+(?:saying|that|:)\s+(.+))?$""",
+            """^(?:send\s+)?(?:a\s+)?$waWord(?:\s+(?:message|msg|text))?\s+to\s+(.+?)(?:\s+(?:saying|that|:)\s+(.+))?$""",
             RegexOption.IGNORE_CASE
         )
         enSendRegex.find(cleaned)?.let { match ->
@@ -281,9 +442,9 @@ object NaturalCommandParser {
             }
         }
 
-        // English: "message Hussain on WhatsApp saying hello" / "text Hussain on WhatsApp"
+        // English: "send a message to Hussain on WhatsApp saying hello" / "message Hussain on WhatsApp"
         val enMsgOnWaRegex = Regex(
-            """^(?:send\s+)?(?:message|msg|text)\s+(.+?)\s+on\s+whatsapp(?:\s+(?:saying|that|:)\s+(.+))?$""",
+            """^(?:send\s+)?(?:a\s+)?(?:message|msg|text)\s+(?:to\s+)?(.+?)\s+(?:on|via|in)\s+$waWord(?:\s+(?:saying|that|:)\s+(.+))?$""",
             RegexOption.IGNORE_CASE
         )
         enMsgOnWaRegex.find(cleaned)?.let { match ->
@@ -294,14 +455,15 @@ object NaturalCommandParser {
             }
         }
 
-        // Short form: "WhatsApp Hussain hello" / "WhatsApp Hussain: hello"
+        // Short form: "WhatsApp Hussain hello" / "WhatsApp Hussain: hello" / "WhatsApp message Hussain hello"
         val shortRegex = Regex(
-            """^whatsapp\s+(?:message\s+)?([a-zA-Z0-9+]+)(?:[:\s]+(.+))?$""",
+            """^$waWord\s+(?:message\s+|msg\s+)?([a-zA-Z0-9+\u0600-\u06FF\u0900-\u097F]+)(?:[:\s]+(.+))?$""",
             RegexOption.IGNORE_CASE
         )
         shortRegex.find(cleaned)?.let { match ->
             val recipient = match.groupValues[1].trim()
-            if (recipient.lowercase() !in setOf("kholo", "open", "on", "chat", "message", "app")) {
+            val lowerRec = recipient.lowercase()
+            if (lowerRec !in setOf("kholo", "khol", "open", "on", "chat", "message", "msg", "app", "par", "pe", "me", "mein", "खोलो", "کھولو", "पर", "पे")) {
                 return ParsedCommand.SendWhatsApp(recipient = recipient, message = match.groupValues[2].trim())
             }
         }

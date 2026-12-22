@@ -77,13 +77,21 @@ export default {
 
     const url = new URL(request.url);
 
-    // Health-check endpoint
+    // Health-check endpoint (reports boolean readiness only, never exposes secrets)
     if ((url.pathname === "/" || url.pathname === "/health") && request.method === "GET") {
+      const chatProvider = env.GROQ_API_KEY ? "groq" : (env.GEMINI_API_KEY ? "gemini" : "none");
       return respond({
         status: "ok",
         service: "JARVIS AI Backend",
-        configured: Boolean(env.GROQ_API_KEY)
+        configured: chatProvider !== "none",
+        provider: chatProvider,
+        ttsConfigured: Boolean(env.ELEVENLABS_API_KEY && env.ELEVENLABS_VOICE_ID)
       }, 200);
+    }
+
+    // Dynamic ElevenLabs Text-to-Speech endpoint (API key stays strictly inside Cloudflare Worker)
+    if (url.pathname === "/tts") {
+      return handleTtsRequest(request, env, headers, respond);
     }
 
     if (url.pathname !== "/chat") {
@@ -94,7 +102,7 @@ export default {
       return respond({ error: "POST method required." }, 405, { Allow: "POST, OPTIONS" });
     }
 
-    if (!env.GROQ_API_KEY) {
+    if (!env.GROQ_API_KEY && !env.GEMINI_API_KEY) {
       return respond({ error: "AI service is not configured." }, 500);
     }
 
@@ -178,61 +186,348 @@ export default {
       systemPrompt = `${SYSTEM_PROMPT}\n\nUser-approved personal context (use naturally when relevant):\n${safeContext}`;
     }
 
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), UPSTREAM_TIMEOUT_MS);
+    const hasGroq = Boolean(env.GROQ_API_KEY);
+    const hasGemini = Boolean(env.GEMINI_API_KEY);
+    const fallbackTimeoutMs = hasGroq && hasGemini ? 14_000 : UPSTREAM_TIMEOUT_MS;
 
-    try {
-      const groqResponse = await fetch(
-        "https://api.groq.com/openai/v1/chat/completions",
-        {
-          method: "POST",
-          headers: {
-            "Authorization": `Bearer ${env.GROQ_API_KEY}`,
-            "Content-Type": "application/json"
-          },
-          body: JSON.stringify({
-            model: "llama-3.3-70b-versatile",
-            messages: [
-              { role: "system", content: systemPrompt },
-              ...safeMessages
-            ],
-            temperature: 0.7,
-            max_completion_tokens: 1024
-          }),
-          signal: controller.signal
-        }
-      );
-
-      let result = null;
-      try {
-        result = await groqResponse.json();
-      } catch {
-        result = null;
+    // Primary: Groq Llama when GROQ_API_KEY is configured.
+    // Fallback: Gemini REST API if GROQ_API_KEY is absent, or if Groq fails while GEMINI_API_KEY is configured.
+    if (hasGroq) {
+      const groqResult = await callGroqChat(env, systemPrompt, safeMessages, fallbackTimeoutMs);
+      if (groqResult.ok) {
+        return respond({ reply: groqResult.reply });
       }
+      if (!hasGemini) {
+        return respond(groqResult.errorBody, groqResult.status);
+      }
+    }
 
-      if (!groqResponse.ok) {
-        const mappedStatus = groqResponse.status === 429 ? 429 : 502;
-        return respond({
+    const geminiResult = await callGeminiChat(env, systemPrompt, safeMessages, fallbackTimeoutMs);
+    if (geminiResult.ok) {
+      return respond({ reply: geminiResult.reply });
+    }
+    return respond(geminiResult.errorBody, geminiResult.status);
+  }
+};
+
+async function callGroqChat(env, systemPrompt, safeMessages, timeoutMs) {
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const groqResponse = await fetch(
+      "https://api.groq.com/openai/v1/chat/completions",
+      {
+        method: "POST",
+        headers: {
+          "Authorization": `Bearer ${env.GROQ_API_KEY}`,
+          "Content-Type": "application/json"
+        },
+        body: JSON.stringify({
+          model: "llama-3.3-70b-versatile",
+          messages: [
+            { role: "system", content: systemPrompt },
+            ...safeMessages
+          ],
+          temperature: 0.7,
+          max_completion_tokens: 1024
+        }),
+        signal: controller.signal
+      }
+    );
+
+    let result = null;
+    try {
+      result = await groqResponse.json();
+    } catch {
+      result = null;
+    }
+
+    if (!groqResponse.ok) {
+      const mappedStatus = groqResponse.status === 429 ? 429 : 502;
+      return {
+        ok: false,
+        status: mappedStatus,
+        errorBody: {
           error: groqResponse.status === 429
             ? "AI provider is rate limited. Please retry shortly."
             : "AI service request failed.",
           status: groqResponse.status
-        }, mappedStatus);
-      }
+        }
+      };
+    }
 
-      const reply = result?.choices?.[0]?.message?.content;
-      if (typeof reply !== "string" || reply.trim().length === 0) {
-        return respond({ error: "Empty AI response." }, 502);
-      }
+    const reply = result?.choices?.[0]?.message?.content;
+    if (typeof reply !== "string" || reply.trim().length === 0) {
+      return {
+        ok: false,
+        status: 502,
+        errorBody: { error: "Empty AI response." }
+      };
+    }
 
-      return respond({ reply: reply.trim() });
-    } catch (error) {
-      if (error && error.name === "AbortError") {
-        return respond({ error: "AI service timed out. Please retry." }, 504);
+    return { ok: true, reply: reply.trim() };
+  } catch (error) {
+    if (error && error.name === "AbortError") {
+      return {
+        ok: false,
+        status: 504,
+        errorBody: { error: "AI service timed out. Please retry." }
+      };
+    }
+    return {
+      ok: false,
+      status: 502,
+      errorBody: { error: "Upstream AI service error." }
+    };
+  } finally {
+    clearTimeout(timeoutId);
+  }
+}
+
+async function callGeminiChat(env, systemPrompt, safeMessages, timeoutMs) {
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const geminiModel = typeof env.GEMINI_MODEL === "string" && /^[a-zA-Z0-9._-]{3,64}$/.test(env.GEMINI_MODEL.trim())
+      ? env.GEMINI_MODEL.trim()
+      : "gemini-2.5-flash";
+
+    const geminiContents = safeMessages.map((m) => ({
+      role: m.role === "assistant" ? "model" : "user",
+      parts: [{ text: m.content }]
+    }));
+
+    const geminiResponse = await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(geminiModel)}:generateContent`,
+      {
+        method: "POST",
+        headers: {
+          "x-goog-api-key": env.GEMINI_API_KEY,
+          "Content-Type": "application/json"
+        },
+        body: JSON.stringify({
+          systemInstruction: {
+            parts: [{ text: systemPrompt }]
+          },
+          contents: geminiContents,
+          generationConfig: {
+            temperature: 0.7,
+            maxOutputTokens: 1024
+          }
+        }),
+        signal: controller.signal
       }
-      return respond({ error: "Upstream AI service error." }, 502);
-    } finally {
-      clearTimeout(timeoutId);
+    );
+
+    let result = null;
+    try {
+      result = await geminiResponse.json();
+    } catch {
+      result = null;
+    }
+
+    if (!geminiResponse.ok) {
+      const mappedStatus = geminiResponse.status === 429 ? 429 : 502;
+      return {
+        ok: false,
+        status: mappedStatus,
+        errorBody: {
+          error: geminiResponse.status === 429
+            ? "AI provider is rate limited. Please retry shortly."
+            : "AI service request failed.",
+          status: geminiResponse.status
+        }
+      };
+    }
+
+    const parts = result?.candidates?.[0]?.content?.parts;
+    const reply = Array.isArray(parts)
+      ? parts.map((p) => (typeof p?.text === "string" ? p.text : "")).join("").trim()
+      : "";
+    if (!reply) {
+      return {
+        ok: false,
+        status: 502,
+        errorBody: { error: "Empty AI response." }
+      };
+    }
+
+    return { ok: true, reply };
+  } catch (error) {
+    if (error && error.name === "AbortError") {
+      return {
+        ok: false,
+        status: 504,
+        errorBody: { error: "AI service timed out. Please retry." }
+      };
+    }
+    return {
+      ok: false,
+      status: 502,
+      errorBody: { error: "Upstream AI service error." }
+    };
+  } finally {
+    clearTimeout(timeoutId);
+  }
+}
+
+const MAX_TTS_BODY_BYTES = 8_000;
+const MAX_TTS_TEXT_LENGTH = 1_200;
+const TTS_TIMEOUT_MS = 20_000;
+const SAFE_VOICE_ID_PATTERN = /^[a-zA-Z0-9_-]{8,64}$/;
+const ALLOWED_LANG_CODES = new Set(["en", "ur", "hi"]);
+
+async function handleTtsRequest(request, env, headers, respond) {
+  if (request.method !== "POST") {
+    return respond({ error: "POST method required." }, 405, { Allow: "POST, OPTIONS" });
+  }
+
+  // Optional bearer token protection (checked before config/rate-limit status)
+  if (env.APP_AUTH_TOKEN) {
+    const authHeader = request.headers.get("Authorization") || "";
+    const expected = `Bearer ${env.APP_AUTH_TOKEN}`;
+    if (!timingSafeEqual(authHeader, expected)) {
+      return respond({ error: "Unauthorized." }, 401);
     }
   }
-};
+
+  if (!env.ELEVENLABS_API_KEY || !env.ELEVENLABS_VOICE_ID) {
+    return respond(
+      { error: "Dynamic ElevenLabs TTS is not configured on the Worker.", configured: false },
+      503
+    );
+  }
+
+  const voiceId = String(env.ELEVENLABS_VOICE_ID).trim();
+  if (!SAFE_VOICE_ID_PATTERN.test(voiceId)) {
+    return respond({ error: "Invalid voice configuration on the Worker." }, 500);
+  }
+
+  const clientIp = request.headers.get("CF-Connecting-IP") || "unknown";
+  if (!checkRateLimit(clientIp)) {
+    return respond(
+      { error: "Too many requests. Please wait a moment and try again." },
+      429,
+      { "Retry-After": "60" }
+    );
+  }
+
+  const contentType = request.headers.get("Content-Type") || "";
+  if (!contentType.toLowerCase().includes("application/json")) {
+    return respond({ error: "Content-Type must be application/json." }, 415);
+  }
+
+  let rawBody = "";
+  try {
+    const declaredLength = Number(request.headers.get("Content-Length") || 0);
+    if (Number.isFinite(declaredLength) && declaredLength > MAX_TTS_BODY_BYTES) {
+      return respond({ error: "Request too large." }, 413);
+    }
+    rawBody = await request.text();
+  } catch {
+    return respond({ error: "Unable to read request body." }, 400);
+  }
+
+  const bodyByteLength = new TextEncoder().encode(rawBody).byteLength;
+  if (bodyByteLength === 0 || bodyByteLength > MAX_TTS_BODY_BYTES) {
+    return respond(
+      { error: bodyByteLength === 0 ? "Empty request body." : "Request too large." },
+      bodyByteLength === 0 ? 400 : 413
+    );
+  }
+
+  let body;
+  try {
+    body = JSON.parse(rawBody);
+  } catch {
+    return respond({ error: "Invalid JSON payload." }, 400);
+  }
+
+  const rawText = body?.text;
+  if (typeof rawText !== "string" || rawText.trim().length === 0) {
+    return respond({ error: "A non-empty text string is required." }, 400);
+  }
+  const cleanText = rawText.trim().slice(0, MAX_TTS_TEXT_LENGTH);
+
+  const rawLang = typeof body?.languageCode === "string"
+    ? body.languageCode.trim().slice(0, 2).toLowerCase()
+    : "";
+  const safeModelId = typeof env.ELEVENLABS_MODEL_ID === "string" && env.ELEVENLABS_MODEL_ID.trim()
+    ? env.ELEVENLABS_MODEL_ID.trim()
+    : "eleven_multilingual_v2";
+
+  const upstreamPayload = {
+    text: cleanText,
+    model_id: safeModelId,
+    voice_settings: {
+      stability: 0.5,
+      similarity_boost: 0.75
+    }
+  };
+  // eleven_multilingual_v2 auto-detects English/Urdu/Roman Urdu/Hindi and may reject explicit language_code (e.g., "ur").
+  // Only forward language_code for models that explicitly support it (such as v2_5 models).
+  if (safeModelId.includes("v2_5") && ALLOWED_LANG_CODES.has(rawLang)) {
+    upstreamPayload.language_code = rawLang;
+  }
+
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), TTS_TIMEOUT_MS);
+
+  try {
+    const elevenUrl = `https://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(voiceId)}`;
+    const ttsResponse = await fetch(elevenUrl, {
+      method: "POST",
+      headers: {
+        "xi-api-key": env.ELEVENLABS_API_KEY,
+        "Content-Type": "application/json",
+        "Accept": "audio/mpeg"
+      },
+      body: JSON.stringify(upstreamPayload),
+      signal: controller.signal
+    });
+
+    if (!ttsResponse.ok) {
+      const status = ttsResponse.status === 429 ? 429 : 502;
+      return respond(
+        {
+          error: ttsResponse.status === 429
+            ? "ElevenLabs rate limit reached. Please retry shortly."
+            : "Voice synthesis request failed.",
+          status: ttsResponse.status
+        },
+        status
+      );
+    }
+
+    const upstreamContentType = (ttsResponse.headers.get("Content-Type") || "").toLowerCase();
+    if (upstreamContentType && !upstreamContentType.includes("audio/") && !upstreamContentType.includes("octet-stream")) {
+      return respond({ error: "Unexpected response format from voice provider." }, 502);
+    }
+
+    const audioBuffer = await ttsResponse.arrayBuffer();
+    if (!audioBuffer || audioBuffer.byteLength === 0) {
+      return respond({ error: "Empty audio stream from voice provider." }, 502);
+    }
+
+    return new Response(audioBuffer, {
+      status: 200,
+      headers: {
+        "Access-Control-Allow-Origin": headers["Access-Control-Allow-Origin"],
+        "Access-Control-Allow-Methods": headers["Access-Control-Allow-Methods"],
+        "Access-Control-Allow-Headers": headers["Access-Control-Allow-Headers"],
+        "Access-Control-Expose-Headers": "X-Voice-Source",
+        "Content-Type": "audio/mpeg",
+        "X-Content-Type-Options": "nosniff",
+        "Cache-Control": "no-store",
+        "X-Voice-Source": "elevenlabs-dynamic"
+      }
+    });
+  } catch (error) {
+    if (error && error.name === "AbortError") {
+      return respond({ error: "Voice synthesis timed out." }, 504);
+    }
+    return respond({ error: "Upstream voice synthesis error." }, 502);
+  } finally {
+    clearTimeout(timeoutId);
+  }
+}

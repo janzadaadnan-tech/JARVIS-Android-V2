@@ -47,6 +47,7 @@ data class JarvisUiState(
     val selectedTab: JarvisTab = JarvisTab.CHAT,
     val status: AssistantStatus = AssistantStatus.ONLINE,
     val backendReachable: Boolean = true,
+    val workerTtsConfigured: Boolean? = null,
     val settings: AppSettings = AppSettings(),
     val sessions: List<ConversationSession> = emptyList(),
     val activeSessionId: String = "",
@@ -60,6 +61,7 @@ data class JarvisUiState(
     val mediaVolumePercent: Int = 50,
     val isListening: Boolean = false,
     val isSpeaking: Boolean = false,
+    val isSynthesizingVoice: Boolean = false,
     val activeVoiceSource: VoicePlaybackSource = VoicePlaybackSource.NONE,
     val activeAudioMessageId: String? = null,
     val hasReplayableAudio: Boolean = true,
@@ -85,7 +87,17 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     private val voiceManager = VoiceAssistantManager(
         context = application,
         onRecognizedText = { transcript -> submitUserMessage(transcript) },
-        onVoiceError = { errorText -> showBanner(errorText) }
+        onVoiceError = { errorText -> showBanner(errorText) },
+        dynamicTtsProvider = { text, languageCode ->
+            apiClient.synthesizeSpeech(
+                workerBaseUrl = _uiState.value.settings.workerUrl,
+                text = text,
+                languageCode = languageCode
+            )
+        },
+        isDynamicTtsAvailable = {
+            _uiState.value.workerTtsConfigured == true && phoneControl.getNetworkStatus().second
+        }
     )
 
     private val _uiState = MutableStateFlow(JarvisUiState())
@@ -189,6 +201,11 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                 _uiState.update { it.copy(hasReplayableAudio = canReplay) }
             }
         }
+        viewModelScope.launch {
+            voiceManager.isSynthesizing.collect { synthesizing ->
+                _uiState.update { it.copy(isSynthesizingVoice = synthesizing) }
+            }
+        }
     }
 
     private fun observeContinuousService() {
@@ -235,6 +252,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         _uiState.update { it.copy(selectedTab = tab) }
         if (tab == JarvisTab.CONTROLS) {
             refreshDeviceInfo()
+            loadInstalledApps()
             _uiState.update { it.copy(mediaVolumePercent = phoneControl.getMediaVolumePercent()) }
         }
     }
@@ -396,6 +414,9 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
             }
             is ParsedCommand.OpenApp -> {
                 handleActionResult(phoneControl.launchAppByQuery(command.appQuery))
+            }
+            is ParsedCommand.PlayOnYouTube -> {
+                handleActionResult(phoneControl.openYouTube(command.query))
             }
             is ParsedCommand.OpenCamera -> handleActionResult(phoneControl.openCamera())
             is ParsedCommand.OpenGallery -> handleActionResult(phoneControl.openGallery())
@@ -817,9 +838,12 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
 
     fun pingBackendHealth() {
         viewModelScope.launch {
-            val ok = apiClient.checkHealth(_uiState.value.settings.workerUrl)
+            val health = apiClient.checkHealthDetailed(_uiState.value.settings.workerUrl)
             _uiState.update {
-                val next = it.copy(backendReachable = ok)
+                val next = it.copy(
+                    backendReachable = health.reachable,
+                    workerTtsConfigured = if (health.reachable) health.ttsConfigured else null
+                )
                 next.copy(status = computeStatus(next))
             }
         }
@@ -828,8 +852,15 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
 
     // region Settings
     fun updateSettings(transform: (AppSettings) -> AppSettings) {
-        val next = transform(_uiState.value.settings)
+        val previous = _uiState.value.settings
+        val next = transform(previous)
         repo.saveSettings(next)
+        if (previous.customVoiceEnabled && !next.customVoiceEnabled) {
+            val active = _uiState.value.activeVoiceSource
+            if (active == VoicePlaybackSource.CUSTOM_MP3 || active == VoicePlaybackSource.ELEVENLABS_TTS) {
+                voiceManager.stopSpeaking()
+            }
+        }
         voiceManager.configureVoice(
             language = next.voiceLanguage,
             rate = next.speechSpeed,

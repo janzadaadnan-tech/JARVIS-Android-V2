@@ -246,6 +246,7 @@ fun ChatScreen(
                         state.partialTranscript.isNotBlank() -> state.partialTranscript
                         state.isListening -> "Listening… speak naturally"
                         state.isProcessing -> "Thinking via Groq Llama…"
+                        state.isSynthesizingVoice -> "Generating ElevenLabs voice…"
                         state.isSpeaking && state.activeVoiceSource != VoicePlaybackSource.NONE ->
                             "Speaking • ${state.activeVoiceSource.label}"
                         state.isSpeaking -> "Speaking response…"

@@ -112,11 +112,30 @@ fun SettingsScreen(
                     onCheckedChange = { enabled -> onUpdateSettings { it.copy(voiceOutputEnabled = enabled) } }
                 )
 
+                val customVoiceSubtitle = when (state.workerTtsConfigured) {
+                    true -> "Plays jarvis_voice.mp3 for the greeting and ElevenLabs voice for all replies via your Cloudflare Worker (Android TTS fallback on error)."
+                    false -> "Plays jarvis_voice.mp3 for the greeting only. A single 241 KB MP3 cannot speak new sentences—configure ELEVENLABS_API_KEY and ELEVENLABS_VOICE_ID on your Cloudflare Worker for all replies (Android TTS fallback active)."
+                    null -> "Plays jarvis_voice.mp3 for the greeting and uses dynamic ElevenLabs /tts on your Worker when configured, otherwise Android TTS fallback."
+                }
                 ToggleRow(
                     title = "Use ElevenLabs MP3 Voice",
-                    subtitle = "Uses jarvis_voice.mp3 for matching replies and Android TTS as fallback",
+                    subtitle = customVoiceSubtitle,
                     checked = settings.customVoiceEnabled,
                     onCheckedChange = { enabled -> onUpdateSettings { it.copy(customVoiceEnabled = enabled) } }
+                )
+
+                val activeSourceText = when {
+                    state.isSynthesizingVoice -> "Active Voice: Synthesizing ElevenLabs audio…"
+                    state.isSpeaking && state.activeVoiceSource != com.jarvis.assistant.data.model.VoicePlaybackSource.NONE ->
+                        "Active Voice: Playing ${state.activeVoiceSource.label}"
+                    !settings.customVoiceEnabled -> "Active Voice: Android TTS (Custom voice disabled)"
+                    state.workerTtsConfigured == true -> "Active Voice: ElevenLabs Local MP3 + Dynamic Worker TTS"
+                    else -> "Active Voice: Local Greeting MP3 + Android TTS Fallback"
+                }
+                Text(
+                    text = activeSourceText,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = JarvisCyan
                 )
 
                 Text("Language", style = MaterialTheme.typography.titleSmall)
@@ -262,7 +281,7 @@ fun SettingsScreen(
                     Text("Test Connection")
                 }
                 Text(
-                    "No API keys are stored inside the APK. Groq credentials stay protected inside the Cloudflare Worker.",
+                    "No API keys are stored inside the APK. Groq, Gemini, and ElevenLabs credentials stay protected inside the Cloudflare Worker.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
