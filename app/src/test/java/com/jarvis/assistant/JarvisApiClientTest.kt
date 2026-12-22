@@ -1,0 +1,65 @@
+package com.jarvis.assistant
+
+import com.jarvis.assistant.config.JarvisConfig
+import com.jarvis.assistant.data.model.ChatMessage
+import com.jarvis.assistant.data.model.ChatRole
+import com.jarvis.assistant.network.ApiResult
+import com.jarvis.assistant.network.JarvisApiClient
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class JarvisApiClientTest {
+
+    @Test
+    fun `normalizes valid HTTPS urls and rejects insecure HTTP`() {
+        assertEquals(
+            "https://jarvis-ai-backend.adnanjazada.workers.dev",
+            JarvisConfig.normalizeHttpsUrl("https://jarvis-ai-backend.adnanjazada.workers.dev/")
+        )
+        assertNull(JarvisConfig.normalizeHttpsUrl("http://insecure.example.com"))
+        assertNull(JarvisConfig.normalizeHttpsUrl("not-a-url"))
+        assertNull(JarvisConfig.normalizeHttpsUrl(""))
+    }
+
+    @Test
+    fun `builds bounded payload excluding error messages`() {
+        val messages = (1..25).map { idx ->
+            ChatMessage(
+                role = if (idx % 2 == 0) ChatRole.ASSISTANT else ChatRole.USER,
+                content = "Message $idx",
+                isError = idx == 24
+            )
+        }
+        val payload = JarvisApiClient.buildRequestPayload(messages, "Prefers concise replies")
+        assertNotNull(payload)
+        val json = JSONObject(payload!!)
+        val array = json.getJSONArray("messages")
+        assertEquals(20, array.length())
+        assertEquals("Prefers concise replies", json.getString("memoryContext"))
+        for (i in 0 until array.length()) {
+            assertTrue(array.getJSONObject(i).getString("content") != "Message 24")
+        }
+    }
+
+    @Test
+    fun `parses success and error responses cleanly`() {
+        val ok = JarvisApiClient.parseResponse(200, """{"reply":"Hello from JARVIS"}""")
+        assertTrue(ok is ApiResult.Success)
+        assertEquals("Hello from JARVIS", (ok as ApiResult.Success).reply)
+
+        val empty = JarvisApiClient.parseResponse(200, """{"reply":""}""")
+        assertTrue(empty is ApiResult.Error)
+
+        val rateLimited = JarvisApiClient.parseResponse(429, """{"error":"Too many requests"}""")
+        assertTrue(rateLimited is ApiResult.Error)
+        assertEquals("Too many requests", (rateLimited as ApiResult.Error).message)
+
+        val timeout = JarvisApiClient.parseResponse(504, "")
+        assertTrue(timeout is ApiResult.Error)
+        assertTrue((timeout as ApiResult.Error).message.contains("timed out", ignoreCase = true))
+    }
+}

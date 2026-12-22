@@ -1,11 +1,12 @@
-<div align="center">
+# JARVIS Android
 
-<img width="1200" height="475" alt="GHBanner" src="https://github.com/user-attachments/assets/0aa67016-6eaf-458a-adb2-6e31a0763ed6" />
+Personal AI Voice Assistant for Android.
 
-  <h1>Built with AI Studio</h2>
+## Project
+- Version: V1
+- Platform: Android
+- Build: GitHub Actions
+- AI: Groq (planned)
+- Voice: English Guy and Urdu Asad (planned)
 
-  <p>The fastest path from prompt to production with Gemini.</p>
-
-  <a href="https://aistudio.google.com/apps">Start building</a>
-
-</div>
+More features will be added gradually.

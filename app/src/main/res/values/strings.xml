@@ -1,0 +1,32 @@
+<resources>
+    <string name="app_name">JARVIS</string>
+    <string name="app_subtitle">Personal AI Assistant</string>
+    <string name="tab_chat">Assistant</string>
+    <string name="tab_controls">Controls</string>
+    <string name="tab_memory">Memory</string>
+    <string name="tab_tasks">Tasks</string>
+    <string name="tab_settings">Settings</string>
+    <string name="cd_mic_button">Tap to speak to JARVIS</string>
+    <string name="cd_stop_speaking">Stop JARVIS speaking</string>
+    <string name="cd_send_message">Send message</string>
+    <string name="cd_history_button">Open conversation history</string>
+    <string name="cd_new_chat">Start new conversation</string>
+    <string name="cd_jarvis_core">JARVIS animated AI core</string>
+    <string name="notification_channel_listening">JARVIS Continuous Listening</string>
+    <string name="notification_channel_listening_desc">Shown when JARVIS is actively listening for voice commands</string>
+    <string name="notification_channel_reminders">JARVIS Reminders &amp; Alarms</string>
+    <string name="notification_channel_reminders_desc">Notifications for scheduled JARVIS reminders and tasks</string>
+    <string name="status_online">SYSTEM ONLINE</string>
+    <string name="status_listening">LISTENING</string>
+    <string name="status_thinking">PROCESSING</string>
+    <string name="status_speaking">SPEAKING</string>
+    <string name="status_offline">OFFLINE</string>
+    <string name="status_error">CONNECTION ISSUE</string>
+    <string name="action_stop">Stop</string>
+    <string name="action_done">Done</string>
+    <string name="action_cancel">Cancel</string>
+    <string name="action_confirm">Confirm</string>
+    <string name="action_retry">Retry</string>
+    <string name="action_save">Save</string>
+    <string name="action_delete">Delete</string>
+</resources>

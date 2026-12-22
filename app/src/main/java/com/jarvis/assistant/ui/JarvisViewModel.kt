@@ -1,0 +1,761 @@
+package com.jarvis.assistant.ui
+
+import android.app.Application
+import android.widget.Toast
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.jarvis.assistant.config.JarvisConfig
+import com.jarvis.assistant.control.PhoneControlEngine
+import com.jarvis.assistant.data.model.AppSettings
+import com.jarvis.assistant.data.model.AssistantStatus
+import com.jarvis.assistant.data.model.ChatMessage
+import com.jarvis.assistant.data.model.ChatRole
+import com.jarvis.assistant.data.model.ConversationSession
+import com.jarvis.assistant.data.model.DeviceInfo
+import com.jarvis.assistant.data.model.InstalledAppInfo
+import com.jarvis.assistant.data.model.JarvisTab
+import com.jarvis.assistant.data.model.MemoryCategory
+import com.jarvis.assistant.data.model.MemoryItem
+import com.jarvis.assistant.data.model.PendingConfirmation
+import com.jarvis.assistant.data.model.PhoneActionResult
+import com.jarvis.assistant.data.model.ReminderItem
+import com.jarvis.assistant.data.model.RepeatInterval
+import com.jarvis.assistant.data.model.VoiceLanguage
+import com.jarvis.assistant.data.repository.JarvisRepository
+import com.jarvis.assistant.domain.MediaAction
+import com.jarvis.assistant.domain.NaturalCommandParser
+import com.jarvis.assistant.domain.ParsedCommand
+import com.jarvis.assistant.domain.SystemSettingType
+import com.jarvis.assistant.network.ApiResult
+import com.jarvis.assistant.network.JarvisApiClient
+import com.jarvis.assistant.reminder.ReminderScheduler
+import com.jarvis.assistant.voice.ContinuousListeningService
+import com.jarvis.assistant.voice.VoiceAssistantManager
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+data class JarvisUiState(
+    val selectedTab: JarvisTab = JarvisTab.CHAT,
+    val status: AssistantStatus = AssistantStatus.ONLINE,
+    val backendReachable: Boolean = true,
+    val settings: AppSettings = AppSettings(),
+    val sessions: List<ConversationSession> = emptyList(),
+    val activeSessionId: String = "",
+    val messages: List<ChatMessage> = emptyList(),
+    val memories: List<MemoryItem> = emptyList(),
+    val reminders: List<ReminderItem> = emptyList(),
+    val installedApps: List<InstalledAppInfo> = emptyList(),
+    val deviceInfo: DeviceInfo? = null,
+    val flashlightOn: Boolean = false,
+    val torchBrightnessSupported: Boolean = false,
+    val mediaVolumePercent: Int = 50,
+    val isListening: Boolean = false,
+    val isSpeaking: Boolean = false,
+    val isProcessing: Boolean = false,
+    val partialTranscript: String = "",
+    val audioLevel: Float = 0f,
+    val ttsNote: String? = null,
+    val continuousServiceRunning: Boolean = false,
+    val pendingConfirmation: PendingConfirmation? = null,
+    val bannerMessage: String? = null,
+    val showHistorySheet: Boolean = false,
+    val isHardwareEncrypted: Boolean = false
+)
+
+class JarvisViewModel(application: Application) : AndroidViewModel(application) {
+
+    private val repo = JarvisRepository(application)
+    private val apiClient = JarvisApiClient()
+    val phoneControl = PhoneControlEngine(application)
+
+    private val voiceManager = VoiceAssistantManager(
+        context = application,
+        onRecognizedText = { transcript -> submitUserMessage(transcript) },
+        onVoiceError = { errorText -> showBanner(errorText) }
+    )
+
+    private val _uiState = MutableStateFlow(JarvisUiState())
+    val uiState: StateFlow<JarvisUiState> = _uiState.asStateFlow()
+
+    private var lastFailedPrompt: String? = null
+
+    init {
+        ReminderScheduler.ensureNotificationChannel(application)
+        loadInitialState()
+        observeVoiceFlows()
+        observeContinuousService()
+        refreshDeviceInfo()
+        loadInstalledApps()
+        pingBackendHealth()
+    }
+
+    private fun loadInitialState() {
+        val settings = repo.loadSettings()
+        voiceManager.configureVoice(settings.voiceLanguage, settings.speechSpeed, settings.speechPitch)
+
+        val savedSessions = repo.loadSessions()
+        val initialSession = savedSessions.firstOrNull() ?: createWelcomeSession()
+        val allSessions = if (savedSessions.isEmpty()) listOf(initialSession) else savedSessions
+
+        val memories = repo.loadMemories()
+        val reminders = repo.loadReminders()
+
+        _uiState.update {
+            it.copy(
+                settings = settings,
+                sessions = allSessions,
+                activeSessionId = initialSession.id,
+                messages = initialSession.messages,
+                memories = memories,
+                reminders = reminders,
+                torchBrightnessSupported = phoneControl.supportsTorchBrightness(),
+                mediaVolumePercent = phoneControl.getMediaVolumePercent(),
+                isHardwareEncrypted = repo.isEncryptionHardwareBacked
+            )
+        }
+    }
+
+    private fun createWelcomeSession(): ConversationSession {
+        return ConversationSession(
+            title = "JARVIS Core Session",
+            messages = listOf(
+                ChatMessage(
+                    role = ChatRole.ASSISTANT,
+                    content = "Welcome back. I am JARVIS, ready to assist you in English, Urdu, Roman Urdu, or Hindi. Tap the microphone or type a command below."
+                )
+            )
+        )
+    }
+
+    private fun observeVoiceFlows() {
+        viewModelScope.launch {
+            voiceManager.isListening.collect { listening ->
+                _uiState.update { it.copy(isListening = listening, status = computeStatus(it.copy(isListening = listening))) }
+            }
+        }
+        viewModelScope.launch {
+            voiceManager.isSpeaking.collect { speaking ->
+                _uiState.update { it.copy(isSpeaking = speaking, status = computeStatus(it.copy(isSpeaking = speaking))) }
+            }
+        }
+        viewModelScope.launch {
+            voiceManager.partialTranscript.collect { partial ->
+                _uiState.update { it.copy(partialTranscript = partial) }
+            }
+        }
+        viewModelScope.launch {
+            voiceManager.audioLevel.collect { level ->
+                _uiState.update { it.copy(audioLevel = level) }
+            }
+        }
+        viewModelScope.launch {
+            voiceManager.ttsAvailabilityNote.collect { note ->
+                _uiState.update { it.copy(ttsNote = note) }
+            }
+        }
+    }
+
+    private fun observeContinuousService() {
+        viewModelScope.launch {
+            ContinuousListeningService.isRunning.collect { running ->
+                _uiState.update { it.copy(continuousServiceRunning = running) }
+            }
+        }
+        viewModelScope.launch {
+            ContinuousListeningService.recognizedCommands.collect { command ->
+                submitUserMessage(command)
+            }
+        }
+    }
+
+    private fun computeStatus(state: JarvisUiState): AssistantStatus = when {
+        state.isListening -> AssistantStatus.LISTENING
+        state.isProcessing -> AssistantStatus.PROCESSING
+        state.isSpeaking -> AssistantStatus.SPEAKING
+        !state.backendReachable && state.deviceInfo?.isOnline == false -> AssistantStatus.OFFLINE
+        !state.backendReachable -> AssistantStatus.ERROR
+        else -> AssistantStatus.ONLINE
+    }
+
+    fun selectTab(tab: JarvisTab) {
+        _uiState.update { it.copy(selectedTab = tab) }
+        if (tab == JarvisTab.CONTROLS) {
+            refreshDeviceInfo()
+            _uiState.update { it.copy(mediaVolumePercent = phoneControl.getMediaVolumePercent()) }
+        }
+    }
+
+    fun setHistorySheetVisible(visible: Boolean) {
+        _uiState.update { it.copy(showHistorySheet = visible) }
+    }
+
+    fun dismissBanner() {
+        _uiState.update { it.copy(bannerMessage = null) }
+    }
+
+    fun showBanner(message: String) {
+        _uiState.update { it.copy(bannerMessage = message) }
+    }
+
+    // region Voice Controls
+    fun startVoiceListening() {
+        voiceManager.startListening(_uiState.value.settings.voiceLanguage)
+    }
+
+    fun stopVoiceListening() {
+        voiceManager.stopListening()
+    }
+
+    fun stopSpeaking() {
+        voiceManager.stopSpeaking()
+    }
+
+    fun speakMessage(text: String) {
+        voiceManager.speak(text, _uiState.value.settings.voiceLanguage)
+    }
+
+    fun toggleContinuousListening(enable: Boolean) {
+        val context = getApplication<Application>()
+        if (enable) {
+            ContinuousListeningService.start(context, _uiState.value.settings.voiceLanguage.code)
+            updateSettings { it.copy(continuousListeningEnabled = true) }
+            showBanner("Continuous listening started with a visible notification.")
+        } else {
+            ContinuousListeningService.stop(context)
+            updateSettings { it.copy(continuousListeningEnabled = false) }
+            showBanner("Continuous listening stopped.")
+        }
+    }
+    // endregion
+
+    // region Chat & Sessions
+    fun startNewSession() {
+        val session = createWelcomeSession()
+        val updated = listOf(session) + _uiState.value.sessions
+        repo.saveSessions(updated)
+        _uiState.update {
+            it.copy(
+                sessions = updated,
+                activeSessionId = session.id,
+                messages = session.messages,
+                showHistorySheet = false,
+                selectedTab = JarvisTab.CHAT
+            )
+        }
+    }
+
+    fun selectSession(sessionId: String) {
+        val target = _uiState.value.sessions.firstOrNull { it.id == sessionId } ?: return
+        _uiState.update {
+            it.copy(
+                activeSessionId = target.id,
+                messages = target.messages,
+                showHistorySheet = false,
+                selectedTab = JarvisTab.CHAT
+            )
+        }
+    }
+
+    fun deleteSession(sessionId: String) {
+        val remaining = _uiState.value.sessions.filterNot { it.id == sessionId }
+        val nextSessions = remaining.ifEmpty { listOf(createWelcomeSession()) }
+        val active = if (_uiState.value.activeSessionId == sessionId) nextSessions.first()
+        else nextSessions.firstOrNull { it.id == _uiState.value.activeSessionId } ?: nextSessions.first()
+        repo.saveSessions(nextSessions)
+        _uiState.update {
+            it.copy(sessions = nextSessions, activeSessionId = active.id, messages = active.messages)
+        }
+    }
+
+    fun retryLastMessage() {
+        val prompt = lastFailedPrompt ?: return
+        submitUserMessage(prompt, skipUserEcho = true)
+    }
+
+    fun submitUserMessage(rawText: String, skipUserEcho: Boolean = false) {
+        val text = rawText.trim()
+        if (text.isEmpty()) return
+
+        if (!skipUserEcho) {
+            appendMessage(ChatMessage(role = ChatRole.USER, content = text))
+        }
+
+        // First try deterministic local command parser for instant, accurate phone controls
+        val command = NaturalCommandParser.parse(text)
+        if (command !is ParsedCommand.None) {
+            handleParsedCommand(command)
+            return
+        }
+
+        // Otherwise forward to Cloudflare Worker Groq Llama backend with context + approved memory
+        sendToAiBackend(text)
+    }
+
+    private fun handleParsedCommand(command: ParsedCommand) {
+        when (command) {
+            is ParsedCommand.StopSpeaking -> {
+                stopSpeaking()
+                appendAssistantReply("Stopped speaking.", speak = false)
+            }
+            is ParsedCommand.ToggleFlashlight -> {
+                handleActionResult(phoneControl.setFlashlight(command.enabled, command.brightnessPercent))
+                _uiState.update { it.copy(flashlightOn = phoneControl.isFlashlightOn) }
+            }
+            is ParsedCommand.AdjustVolume -> {
+                val res = when {
+                    command.mute -> phoneControl.setMediaVolumePercent(0)
+                    command.absolutePercent != null -> phoneControl.setMediaVolumePercent(command.absolutePercent)
+                    command.delta != null -> phoneControl.adjustMediaVolumeBy(command.delta)
+                    else -> PhoneActionResult.Failed("Specify volume up, down, mute, or a percentage.")
+                }
+                _uiState.update { it.copy(mediaVolumePercent = phoneControl.getMediaVolumePercent()) }
+                handleActionResult(res)
+            }
+            is ParsedCommand.SetBrightness -> {
+                handleActionResult(phoneControl.setScreenBrightness(command.percent))
+            }
+            is ParsedCommand.OpenSetting -> {
+                handleActionResult(phoneControl.openSetting(command.type))
+            }
+            is ParsedCommand.OpenApp -> {
+                handleActionResult(phoneControl.launchAppByQuery(command.appQuery))
+            }
+            is ParsedCommand.OpenCamera -> handleActionResult(phoneControl.openCamera())
+            is ParsedCommand.OpenGallery -> handleActionResult(phoneControl.openGallery())
+            is ParsedCommand.OpenDialer -> handleActionResult(phoneControl.openDialer())
+            is ParsedCommand.OpenContacts -> handleActionResult(phoneControl.openContacts())
+            is ParsedCommand.CallContact -> {
+                handleActionResult(phoneControl.prepareConfirmedCall(command.target))
+            }
+            is ParsedCommand.SendSms -> {
+                handleActionResult(phoneControl.prepareSmsConfirmation(command.recipient, command.message))
+            }
+            is ParsedCommand.SetAlarm -> {
+                handleActionResult(phoneControl.setSystemAlarm(command.hour, command.minute, command.label))
+            }
+            is ParsedCommand.CreateReminder -> {
+                val item = ReminderItem(
+                    title = command.title,
+                    triggerAtMillis = command.triggerAtMillis,
+                    repeatInterval = command.repeatInterval,
+                    isAlarm = command.isAlarm
+                )
+                addReminder(item)
+                val formatted = SimpleDateFormat("EEE, MMM d 'at' h:mm a", Locale.getDefault())
+                    .format(Date(item.triggerAtMillis))
+                appendAssistantReply("Reminder scheduled: \"${item.title}\" for $formatted (${item.repeatInterval.label}).")
+            }
+            is ParsedCommand.CreateCalendarEvent -> {
+                _uiState.update {
+                    it.copy(
+                        pendingConfirmation = PendingConfirmation.CreateCalendarEvent(
+                            eventTitle = command.title,
+                            startMillis = command.startMillis,
+                            endMillis = command.startMillis + 60 * 60 * 1000L,
+                            descriptionText = "Created with JARVIS"
+                        )
+                    )
+                }
+                appendAssistantReply("Please confirm before I open Calendar to add \"${command.title}\".")
+            }
+            is ParsedCommand.CheckBattery -> {
+                refreshDeviceInfo()
+                val info = _uiState.value.deviceInfo
+                val msg = if (info != null && info.batteryPercent >= 0) {
+                    "Battery is at ${info.batteryPercent}% (${info.chargingSource})."
+                } else {
+                    "Battery information is unavailable on this device."
+                }
+                appendAssistantReply(msg)
+            }
+            is ParsedCommand.ShowDeviceInfo -> {
+                refreshDeviceInfo()
+                val info = _uiState.value.deviceInfo
+                if (info != null) {
+                    val free = String.format(Locale.US, "%.1f", info.freeStorageGb)
+                    val total = String.format(Locale.US, "%.1f", info.totalStorageGb)
+                    appendAssistantReply(
+                        "${info.manufacturer} ${info.model} • Android ${info.androidVersion} (API ${info.sdkInt})\n" +
+                            "Battery: ${info.batteryPercent}% (${info.chargingSource})\n" +
+                            "Storage: $free GB free of $total GB\n" +
+                            "Network: ${info.networkStatus}"
+                    )
+                }
+            }
+            is ParsedCommand.MediaControl -> handleActionResult(phoneControl.dispatchMediaAction(command.action))
+            is ParsedCommand.ShareText -> handleActionResult(phoneControl.shareText(command.text))
+            is ParsedCommand.SaveMemory -> {
+                _uiState.update {
+                    it.copy(
+                        pendingConfirmation = PendingConfirmation.SaveMemory(
+                            memoryTitle = command.content.take(36),
+                            memoryContent = command.content,
+                            category = command.category
+                        )
+                    )
+                }
+                appendAssistantReply("I'll only save that to local encrypted memory with your permission. Please confirm in the dialog.")
+            }
+            is ParsedCommand.RecallMemory -> {
+                val matches = searchMemories(command.query)
+                if (matches.isEmpty()) {
+                    appendAssistantReply("No saved memories matched your request.")
+                } else {
+                    val formatted = matches.take(5).joinToString("\n") { "• ${it.content}" }
+                    appendAssistantReply("Here is what I remember (approved by you):\n$formatted")
+                }
+            }
+            is ParsedCommand.None -> Unit
+        }
+    }
+
+    private fun handleActionResult(result: PhoneActionResult) {
+        when (result) {
+            is PhoneActionResult.Success -> appendAssistantReply(result.message)
+            is PhoneActionResult.NeedsPermission -> {
+                appendAssistantReply(result.message)
+                showBanner(result.message)
+            }
+            is PhoneActionResult.Failed -> appendAssistantReply(result.message, isError = true)
+            is PhoneActionResult.RequiresConfirmation -> {
+                _uiState.update { it.copy(pendingConfirmation = result.confirmation) }
+                appendAssistantReply("Please confirm: ${result.confirmation.title}")
+            }
+        }
+    }
+
+    private fun sendToAiBackend(userPrompt: String) {
+        val currentState = _uiState.value
+        val onlineNow = phoneControl.getNetworkStatus().second
+        if (!onlineNow) {
+            lastFailedPrompt = userPrompt
+            _uiState.update {
+                it.copy(
+                    backendReachable = false,
+                    status = AssistantStatus.OFFLINE
+                )
+            }
+            appendAssistantReply(
+                "You appear to be offline. Local phone controls, reminders, and saved memories still work. Reconnect to chat with JARVIS AI.",
+                isError = true
+            )
+            return
+        }
+
+        _uiState.update {
+            it.copy(
+                isProcessing = true,
+                status = AssistantStatus.PROCESSING
+            )
+        }
+
+        val historySnapshot = currentState.messages
+        val memoryContext = currentState.memories
+            .take(8)
+            .joinToString("\n") { "- [${it.category.label}] ${it.content}" }
+            .takeIf { it.isNotBlank() }
+
+        viewModelScope.launch {
+            when (val result = apiClient.sendChat(currentState.settings.workerUrl, historySnapshot, memoryContext)) {
+                is ApiResult.Success -> {
+                    lastFailedPrompt = null
+                    _uiState.update {
+                        it.copy(
+                            isProcessing = false,
+                            backendReachable = true,
+                            status = AssistantStatus.ONLINE
+                        )
+                    }
+                    appendAssistantReply(result.reply)
+                }
+                is ApiResult.Error -> {
+                    lastFailedPrompt = userPrompt
+                    _uiState.update {
+                        it.copy(
+                            isProcessing = false,
+                            backendReachable = !result.isOffline,
+                            status = if (result.isOffline) AssistantStatus.OFFLINE else AssistantStatus.ERROR
+                        )
+                    }
+                    appendAssistantReply(result.message, isError = true)
+                }
+            }
+        }
+    }
+
+    private fun appendAssistantReply(text: String, isError: Boolean = false, speak: Boolean = true) {
+        appendMessage(ChatMessage(role = ChatRole.ASSISTANT, content = text, isError = isError))
+        if (speak && !isError && _uiState.value.settings.voiceOutputEnabled) {
+            voiceManager.speak(text, _uiState.value.settings.voiceLanguage)
+        }
+    }
+
+    private fun appendMessage(message: ChatMessage) {
+        _uiState.update { state ->
+            val newMessages = state.messages + message
+            val updatedSessions = state.sessions.map { session ->
+                if (session.id == state.activeSessionId) {
+                    val title = if (session.title == "JARVIS Core Session" && message.role == ChatRole.USER) {
+                        message.content.take(32)
+                    } else {
+                        session.title
+                    }
+                    session.copy(title = title, messages = newMessages, updatedAt = System.currentTimeMillis())
+                } else {
+                    session
+                }
+            }.sortedByDescending { it.updatedAt }
+            repo.saveSessions(updatedSessions)
+            state.copy(messages = newMessages, sessions = updatedSessions)
+        }
+    }
+    // endregion
+
+    // region Confirmations
+    fun dismissConfirmation() {
+        _uiState.update { it.copy(pendingConfirmation = null) }
+    }
+
+    fun confirmPendingAction() {
+        val pending = _uiState.value.pendingConfirmation ?: return
+        _uiState.update { it.copy(pendingConfirmation = null) }
+
+        when (pending) {
+            is PendingConfirmation.PhoneCall -> {
+                handleActionResult(phoneControl.executeConfirmedCall(pending.phoneNumber))
+            }
+            is PendingConfirmation.PrepareSms -> {
+                handleActionResult(phoneControl.executePreparedSms(pending.phoneNumber, pending.messageBody))
+            }
+            is PendingConfirmation.CreateCalendarEvent -> {
+                handleActionResult(
+                    phoneControl.executeCalendarEvent(
+                        pending.eventTitle,
+                        pending.startMillis,
+                        pending.endMillis,
+                        pending.descriptionText
+                    )
+                )
+            }
+            is PendingConfirmation.SaveMemory -> {
+                addMemory(pending.memoryTitle, pending.memoryContent, pending.category)
+                appendAssistantReply("Saved to your encrypted local memory.")
+            }
+            is PendingConfirmation.ClearHistory -> {
+                repo.clearSessions()
+                val fresh = createWelcomeSession()
+                repo.saveSessions(listOf(fresh))
+                _uiState.update {
+                    it.copy(sessions = listOf(fresh), activeSessionId = fresh.id, messages = fresh.messages)
+                }
+                showBanner("Conversation history cleared.")
+            }
+            is PendingConfirmation.ClearMemory -> {
+                repo.clearMemories()
+                _uiState.update { it.copy(memories = emptyList()) }
+                showBanner("All saved local memories cleared.")
+            }
+        }
+    }
+
+    fun requestClearHistory() {
+        _uiState.update { it.copy(pendingConfirmation = PendingConfirmation.ClearHistory) }
+    }
+
+    fun requestClearMemory() {
+        _uiState.update { it.copy(pendingConfirmation = PendingConfirmation.ClearMemory) }
+    }
+
+    fun requestSaveMemoryFromMessage(content: String) {
+        _uiState.update {
+            it.copy(
+                pendingConfirmation = PendingConfirmation.SaveMemory(
+                    memoryTitle = content.take(36),
+                    memoryContent = content,
+                    category = MemoryCategory.NOTE
+                )
+            )
+        }
+    }
+    // endregion
+
+    // region Memory CRUD
+    fun addMemory(title: String, content: String, category: MemoryCategory) {
+        if (content.isBlank()) return
+        val item = MemoryItem(
+            title = title.ifBlank { content.take(36) },
+            content = content.trim(),
+            category = category
+        )
+        val updated = listOf(item) + _uiState.value.memories
+        repo.saveMemories(updated)
+        _uiState.update { it.copy(memories = updated) }
+    }
+
+    fun deleteMemory(id: String) {
+        val updated = _uiState.value.memories.filterNot { it.id == id }
+        repo.saveMemories(updated)
+        _uiState.update { it.copy(memories = updated) }
+    }
+
+    fun searchMemories(query: String): List<MemoryItem> {
+        val q = query.trim().lowercase()
+        if (q.isEmpty()) return _uiState.value.memories
+        return _uiState.value.memories.filter {
+            it.title.lowercase().contains(q) ||
+                it.content.lowercase().contains(q) ||
+                it.category.label.lowercase().contains(q)
+        }
+    }
+    // endregion
+
+    // region Reminders CRUD
+    fun addReminder(item: ReminderItem) {
+        val updated = (_uiState.value.reminders + item).sortedBy { it.triggerAtMillis }
+        repo.saveReminders(updated)
+        if (_uiState.value.settings.notificationsEnabled) {
+            ReminderScheduler.schedule(getApplication(), item)
+        }
+        _uiState.update { it.copy(reminders = updated) }
+    }
+
+    fun updateReminder(updatedItem: ReminderItem) {
+        val previous = _uiState.value.reminders.firstOrNull { it.id == updatedItem.id }
+        previous?.let { ReminderScheduler.cancel(getApplication(), it) }
+        val updated = _uiState.value.reminders
+            .map { if (it.id == updatedItem.id) updatedItem else it }
+            .sortedBy { it.triggerAtMillis }
+        repo.saveReminders(updated)
+        if (!updatedItem.isCompleted && _uiState.value.settings.notificationsEnabled) {
+            ReminderScheduler.schedule(getApplication(), updatedItem)
+        }
+        _uiState.update { it.copy(reminders = updated) }
+    }
+
+    fun toggleReminderCompleted(id: String) {
+        val target = _uiState.value.reminders.firstOrNull { it.id == id } ?: return
+        val toggled = target.copy(isCompleted = !target.isCompleted)
+        updateReminder(toggled)
+    }
+
+    fun deleteReminder(id: String) {
+        val target = _uiState.value.reminders.firstOrNull { it.id == id } ?: return
+        ReminderScheduler.cancel(getApplication(), target)
+        val updated = _uiState.value.reminders.filterNot { it.id == id }
+        repo.saveReminders(updated)
+        _uiState.update { it.copy(reminders = updated) }
+    }
+    // endregion
+
+    // region Phone Control Direct UI Actions
+    fun toggleFlashlight(enabled: Boolean, brightnessPercent: Int? = null) {
+        val res = phoneControl.setFlashlight(enabled, brightnessPercent)
+        _uiState.update { it.copy(flashlightOn = phoneControl.isFlashlightOn) }
+        notifyActionResult(res)
+    }
+
+    fun setMediaVolume(percent: Int) {
+        val res = phoneControl.setMediaVolumePercent(percent)
+        _uiState.update { it.copy(mediaVolumePercent = phoneControl.getMediaVolumePercent()) }
+        if (res is PhoneActionResult.Failed) showBanner(res.message)
+    }
+
+    fun setScreenBrightness(percent: Int) {
+        notifyActionResult(phoneControl.setScreenBrightness(percent))
+    }
+
+    fun openSetting(type: SystemSettingType) = notifyActionResult(phoneControl.openSetting(type))
+    fun openCamera() = notifyActionResult(phoneControl.openCamera())
+    fun openGallery() = notifyActionResult(phoneControl.openGallery())
+    fun openDialer() = notifyActionResult(phoneControl.openDialer())
+    fun openContacts() = notifyActionResult(phoneControl.openContacts())
+    fun mediaAction(action: MediaAction) = notifyActionResult(phoneControl.dispatchMediaAction(action))
+    fun shareText(text: String) = notifyActionResult(phoneControl.shareText(text))
+    fun launchApp(app: InstalledAppInfo) = notifyActionResult(phoneControl.launchApp(app.packageName, app.label))
+
+    private fun notifyActionResult(result: PhoneActionResult) {
+        when (result) {
+            is PhoneActionResult.Success -> showBanner(result.message)
+            is PhoneActionResult.NeedsPermission -> showBanner(result.message)
+            is PhoneActionResult.Failed -> showBanner(result.message)
+            is PhoneActionResult.RequiresConfirmation -> _uiState.update { it.copy(pendingConfirmation = result.confirmation) }
+        }
+    }
+
+    fun refreshDeviceInfo() {
+        val info = phoneControl.getDeviceInfo()
+        _uiState.update {
+            val next = it.copy(deviceInfo = info)
+            next.copy(status = computeStatus(next))
+        }
+    }
+
+    fun loadInstalledApps() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val apps = phoneControl.getInstalledApps()
+            _uiState.update { it.copy(installedApps = apps) }
+        }
+    }
+
+    fun pingBackendHealth() {
+        viewModelScope.launch {
+            val ok = apiClient.checkHealth(_uiState.value.settings.workerUrl)
+            _uiState.update {
+                val next = it.copy(backendReachable = ok)
+                next.copy(status = computeStatus(next))
+            }
+        }
+    }
+    // endregion
+
+    // region Settings
+    fun updateSettings(transform: (AppSettings) -> AppSettings) {
+        val next = transform(_uiState.value.settings)
+        repo.saveSettings(next)
+        voiceManager.configureVoice(next.voiceLanguage, next.speechSpeed, next.speechPitch)
+        _uiState.update { it.copy(settings = next) }
+    }
+
+    fun setVoiceLanguage(language: VoiceLanguage) {
+        updateSettings { it.copy(voiceLanguage = language) }
+    }
+
+    fun testVoice() {
+        val lang = _uiState.value.settings.voiceLanguage
+        val sample = when (lang) {
+            VoiceLanguage.EN_US -> "JARVIS voice system is online and ready."
+            VoiceLanguage.UR_PK -> "Assalam-o-Alaikum. JARVIS tayyar hai."
+            VoiceLanguage.HI_IN -> "Namaste. JARVIS aapki madad ke liye tayyar hai."
+        }
+        voiceManager.speak(sample, lang)
+    }
+
+    fun updateWorkerUrl(rawUrl: String): Boolean {
+        val normalized = JarvisConfig.normalizeHttpsUrl(rawUrl)
+        if (normalized == null) {
+            showBanner("Please enter a valid HTTPS backend URL.")
+            return false
+        }
+        updateSettings { it.copy(workerUrl = normalized) }
+        pingBackendHealth()
+        showBanner("Backend URL updated.")
+        return true
+    }
+
+    fun toastShort(message: String) {
+        Toast.makeText(getApplication(), message, Toast.LENGTH_SHORT).show()
+    }
+    // endregion
+
+    override fun onCleared() {
+        voiceManager.destroy()
+        super.onCleared()
+    }
+}

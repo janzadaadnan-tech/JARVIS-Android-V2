@@ -1,0 +1,360 @@
+package com.jarvis.assistant.ui.screens
+
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
+import android.provider.Settings
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.CloudDone
+import androidx.compose.material.icons.filled.DeleteForever
+import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Security
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
+import com.jarvis.assistant.config.JarvisConfig
+import com.jarvis.assistant.data.model.AppSettings
+import com.jarvis.assistant.data.model.VoiceLanguage
+import com.jarvis.assistant.reminder.ReminderScheduler
+import com.jarvis.assistant.ui.JarvisUiState
+import com.jarvis.assistant.ui.theme.JarvisCyan
+import com.jarvis.assistant.ui.theme.JarvisEmerald
+import com.jarvis.assistant.ui.theme.JarvisRose
+import com.jarvis.assistant.ui.theme.JarvisSurfaceBorder
+import java.util.Locale
+
+@Composable
+fun SettingsScreen(
+    state: JarvisUiState,
+    onUpdateSettings: ((AppSettings) -> AppSettings) -> Unit,
+    onToggleContinuousListening: (Boolean) -> Unit,
+    onTestVoice: () -> Unit,
+    onUpdateWorkerUrl: (String) -> Boolean,
+    onCheckBackend: () -> Unit,
+    onRequestPermissions: () -> Unit,
+    onClearHistory: () -> Unit,
+    onClearMemory: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val settings = state.settings
+    var urlDraft by remember(settings.workerUrl) { mutableStateOf(settings.workerUrl) }
+
+    val hasMic = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+    val hasNotifications = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+    } else true
+    val hasContacts = ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CONTACTS) == PackageManager.PERMISSION_GRANTED
+    val hasCall = ContextCompat.checkSelfPermission(context, Manifest.permission.CALL_PHONE) == PackageManager.PERMISSION_GRANTED
+    val hasWriteSettings = Settings.System.canWrite(context)
+    val hasExactAlarms = ReminderScheduler.canScheduleExactAlarms(context)
+
+    LazyColumn(
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+        modifier = modifier.fillMaxSize()
+    ) {
+        item {
+            Text("Settings", style = MaterialTheme.typography.headlineSmall, color = JarvisCyan)
+            Text(
+                "Voice, backend, privacy & permissions",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+
+        // Voice Preferences
+        item {
+            SettingsCard(title = "Voice Assistant") {
+                ToggleRow(
+                    title = "Speak Responses Automatically",
+                    subtitle = "Use Android Text-to-Speech for replies",
+                    checked = settings.voiceOutputEnabled,
+                    onCheckedChange = { enabled -> onUpdateSettings { it.copy(voiceOutputEnabled = enabled) } }
+                )
+
+                Text("Language", style = MaterialTheme.typography.titleSmall)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    VoiceLanguage.entries.forEach { lang ->
+                        FilterChip(
+                            selected = settings.voiceLanguage == lang,
+                            onClick = { onUpdateSettings { it.copy(voiceLanguage = lang) } },
+                            label = { Text(lang.shortLabel) }
+                        )
+                    }
+                }
+
+                Text(
+                    "Speech Speed: ${String.format(Locale.US, "%.1fx", settings.speechSpeed)}",
+                    style = MaterialTheme.typography.bodyMedium
+                )
+                Slider(
+                    value = settings.speechSpeed,
+                    onValueChange = { speed -> onUpdateSettings { it.copy(speechSpeed = speed) } },
+                    valueRange = 0.6f..1.6f
+                )
+
+                Text(
+                    "Speech Pitch: ${String.format(Locale.US, "%.1fx", settings.speechPitch)}",
+                    style = MaterialTheme.typography.bodyMedium
+                )
+                Slider(
+                    value = settings.speechPitch,
+                    onValueChange = { pitch -> onUpdateSettings { it.copy(speechPitch = pitch) } },
+                    valueRange = 0.7f..1.4f
+                )
+
+                OutlinedButton(
+                    onClick = onTestVoice,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("test_voice_button")
+                ) {
+                    Icon(Icons.Filled.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Test Voice Output")
+                }
+
+                ToggleRow(
+                    title = "Continuous Listening",
+                    subtitle = "Runs a visible foreground service with persistent Stop notification",
+                    checked = state.continuousServiceRunning,
+                    onCheckedChange = onToggleContinuousListening
+                )
+            }
+        }
+
+        // Interface & Notifications
+        item {
+            SettingsCard(title = "Interface & Notifications") {
+                ToggleRow(
+                    title = "Pure OLED Black Mode",
+                    subtitle = "Switch deep navy surface to ultra-dark black",
+                    checked = settings.oledBlackTheme,
+                    onCheckedChange = { oled -> onUpdateSettings { it.copy(oledBlackTheme = oled) } }
+                )
+                ToggleRow(
+                    title = "Reminder Notifications",
+                    subtitle = "Allow scheduled reminders & alarms to alert you",
+                    checked = settings.notificationsEnabled,
+                    onCheckedChange = { enabled -> onUpdateSettings { it.copy(notificationsEnabled = enabled) } }
+                )
+            }
+        }
+
+        // Backend Configuration
+        item {
+            SettingsCard(title = "AI Backend (Cloudflare Worker)") {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = if (state.backendReachable) Icons.Filled.CloudDone else Icons.Filled.ErrorOutline,
+                        contentDescription = null,
+                        tint = if (state.backendReachable) JarvisEmerald else JarvisRose
+                    )
+                    Text(
+                        if (state.backendReachable) "Worker endpoint reachable" else "Backend unreachable / offline",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = if (state.backendReachable) JarvisEmerald else JarvisRose
+                    )
+                }
+
+                OutlinedTextField(
+                    value = urlDraft,
+                    onValueChange = { urlDraft = it },
+                    label = { Text("HTTPS Worker URL") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        onClick = { onUpdateWorkerUrl(urlDraft) },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("Save URL")
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            urlDraft = JarvisConfig.DEFAULT_WORKER_URL
+                            onUpdateWorkerUrl(JarvisConfig.DEFAULT_WORKER_URL)
+                        },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("Reset")
+                    }
+                }
+                OutlinedButton(onClick = onCheckBackend, modifier = Modifier.fillMaxWidth()) {
+                    Text("Test Connection")
+                }
+                Text(
+                    "No API keys are stored inside the APK. Groq credentials stay protected inside the Cloudflare Worker.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+
+        // Permissions Status
+        item {
+            SettingsCard(title = "Permissions Status") {
+                PermissionRow("Microphone (Voice Input)", hasMic)
+                PermissionRow("Notifications (Reminders & Service)", hasNotifications)
+                PermissionRow("Contacts (Call/SMS lookup)", hasContacts)
+                PermissionRow("Direct Phone Call (Confirmed)", hasCall)
+                PermissionRow("Modify System Settings (Brightness)", hasWriteSettings)
+                PermissionRow("Exact Alarms", hasExactAlarms)
+                OutlinedButton(onClick = onRequestPermissions, modifier = Modifier.fillMaxWidth()) {
+                    Icon(Icons.Filled.Security, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Grant Runtime Permissions")
+                }
+            }
+        }
+
+        // Privacy & Data Management
+        item {
+            SettingsCard(title = "Privacy & Memory Controls") {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(Icons.Filled.Lock, contentDescription = null, tint = JarvisEmerald, modifier = Modifier.size(18.dp))
+                    Text(
+                        if (state.isHardwareEncrypted) {
+                            "Local memory & chat history use Android Keystore AES-256-GCM encryption."
+                        } else {
+                            "Local private app storage is active."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                OutlinedButton(
+                    onClick = onClearHistory,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("settings_clear_history")
+                ) {
+                    Icon(Icons.Filled.DeleteForever, contentDescription = null, tint = JarvisRose)
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Clear Conversation History", color = JarvisRose)
+                }
+                Button(
+                    onClick = onClearMemory,
+                    colors = ButtonDefaults.buttonColors(containerColor = JarvisRose),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("settings_clear_memory")
+                ) {
+                    Icon(Icons.Filled.DeleteForever, contentDescription = null)
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Clear All Saved Memory")
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SettingsCard(
+    title: String,
+    content: @Composable () -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, JarvisSurfaceBorder),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Text(title, style = MaterialTheme.typography.titleMedium, color = JarvisCyan)
+            content()
+        }
+    }
+}
+
+@Composable
+private fun ToggleRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+            Text(title, style = MaterialTheme.typography.titleSmall)
+            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Switch(checked = checked, onCheckedChange = onCheckedChange)
+    }
+}
+
+@Composable
+private fun PermissionRow(label: String, granted: Boolean) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Text(label, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            Icon(
+                imageVector = if (granted) Icons.Filled.CheckCircle else Icons.Filled.ErrorOutline,
+                contentDescription = null,
+                tint = if (granted) JarvisEmerald else JarvisRose,
+                modifier = Modifier.size(16.dp)
+            )
+            Text(
+                if (granted) "GRANTED" else "OPTIONAL",
+                style = MaterialTheme.typography.labelSmall,
+                color = if (granted) JarvisEmerald else MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
+}

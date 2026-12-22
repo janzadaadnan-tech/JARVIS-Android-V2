@@ -1,0 +1,615 @@
+package com.jarvis.assistant.ui.screens
+
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material.icons.filled.AddComment
+import androidx.compose.material.icons.filled.BookmarkAdd
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.StopCircle
+import androidx.compose.material3.AssistChip
+import androidx.compose.material3.AssistChipDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.jarvis.assistant.data.model.AssistantStatus
+import com.jarvis.assistant.data.model.ChatMessage
+import com.jarvis.assistant.data.model.ChatRole
+import com.jarvis.assistant.data.model.ConversationSession
+import com.jarvis.assistant.data.model.VoiceLanguage
+import com.jarvis.assistant.ui.JarvisUiState
+import com.jarvis.assistant.ui.components.JarvisOrb
+import com.jarvis.assistant.ui.components.VoiceWaveform
+import com.jarvis.assistant.ui.theme.JarvisAmber
+import com.jarvis.assistant.ui.theme.JarvisCyan
+import com.jarvis.assistant.ui.theme.JarvisEmerald
+import com.jarvis.assistant.ui.theme.JarvisRose
+import com.jarvis.assistant.ui.theme.JarvisSurfaceBorder
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun ChatScreen(
+    state: JarvisUiState,
+    onMicClick: () -> Unit,
+    onStopSpeaking: () -> Unit,
+    onSendMessage: (String) -> Unit,
+    onRetryLast: () -> Unit,
+    onSpeakMessage: (String) -> Unit,
+    onShareMessage: (String) -> Unit,
+    onSaveMemory: (String) -> Unit,
+    onLanguageSelected: (VoiceLanguage) -> Unit,
+    onOpenHistory: () -> Unit,
+    onCloseHistory: () -> Unit,
+    onNewChat: () -> Unit,
+    onSelectSession: (String) -> Unit,
+    onDeleteSession: (String) -> Unit,
+    onCopied: (String) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    var inputText by remember { mutableStateOf("") }
+    val listState = rememberLazyListState()
+    val clipboard = LocalClipboardManager.current
+
+    LaunchedEffect(state.messages.size) {
+        if (state.messages.isNotEmpty()) {
+            listState.animateScrollToItem(state.messages.lastIndex)
+        }
+    }
+
+    val statusColor = when (state.status) {
+        AssistantStatus.ONLINE -> JarvisEmerald
+        AssistantStatus.LISTENING -> JarvisCyan
+        AssistantStatus.PROCESSING -> JarvisAmber
+        AssistantStatus.SPEAKING -> JarvisCyan
+        AssistantStatus.OFFLINE, AssistantStatus.ERROR -> JarvisRose
+    }
+
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .background(
+                Brush.verticalGradient(
+                    colors = listOf(
+                        MaterialTheme.colorScheme.background,
+                        Color(0xFF071326),
+                        MaterialTheme.colorScheme.background
+                    )
+                )
+            )
+    ) {
+        // Futuristic Header
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "J.A.R.V.I.S",
+                    style = MaterialTheme.typography.headlineSmall,
+                    color = MaterialTheme.colorScheme.primary
+                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(8.dp)
+                            .clip(CircleShape)
+                            .background(statusColor)
+                    )
+                    Text(
+                        text = state.status.label + if (state.continuousServiceRunning) " • AUTO" else "",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = statusColor
+                    )
+                }
+            }
+
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (state.isSpeaking) {
+                    IconButton(
+                        onClick = onStopSpeaking,
+                        modifier = Modifier.testTag("stop_speaking_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.StopCircle,
+                            contentDescription = "Stop speaking",
+                            tint = JarvisRose
+                        )
+                    }
+                }
+                IconButton(
+                    onClick = onOpenHistory,
+                    modifier = Modifier.testTag("history_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.History,
+                        contentDescription = "Conversation history",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                IconButton(
+                    onClick = onNewChat,
+                    modifier = Modifier.testTag("new_chat_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.AddComment,
+                        contentDescription = "New conversation",
+                        tint = MaterialTheme.colorScheme.primary
+                    )
+                }
+            }
+        }
+
+        // Animated AI Core + Waveform + Language Pills
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp),
+            shape = RoundedCornerShape(22.dp),
+            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.85f),
+            border = BorderStroke(1.dp, JarvisSurfaceBorder)
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                JarvisOrb(
+                    status = state.status,
+                    audioLevel = state.audioLevel,
+                    size = 96.dp,
+                    onClick = onMicClick,
+                    modifier = Modifier.testTag("jarvis_orb_mic")
+                )
+
+                Column(modifier = Modifier.weight(1f)) {
+                    VoiceWaveform(
+                        isActive = state.isListening || state.isSpeaking || state.isProcessing,
+                        audioLevel = if (state.isSpeaking) 0.72f else if (state.isProcessing) 0.45f else state.audioLevel,
+                        color = statusColor
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    val caption = when {
+                        state.partialTranscript.isNotBlank() -> state.partialTranscript
+                        state.isListening -> "Listening… speak naturally"
+                        state.isProcessing -> "Thinking via Groq Llama…"
+                        state.isSpeaking -> "Speaking response…"
+                        else -> "Tap the core to speak"
+                    }
+                    Text(
+                        text = caption,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        VoiceLanguage.entries.forEach { lang ->
+                            val selected = state.settings.voiceLanguage == lang
+                            FilterChip(
+                                selected = selected,
+                                onClick = { onLanguageSelected(lang) },
+                                label = {
+                                    Text(lang.shortLabel, style = MaterialTheme.typography.labelSmall)
+                                },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.2f),
+                                    selectedLabelColor = MaterialTheme.colorScheme.primary
+                                ),
+                                modifier = Modifier.testTag("lang_chip_${lang.shortLabel.lowercase()}")
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Quick command chips
+        val quickPrompts = remember {
+            listOf(
+                "Battery status",
+                "Flashlight on",
+                "Open Wi-Fi settings",
+                "Remind me in 15 min to drink water",
+                "Device info"
+            )
+        }
+        LazyRow(
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            items(quickPrompts) { prompt ->
+                AssistChip(
+                    onClick = { onSendMessage(prompt) },
+                    label = { Text(prompt, style = MaterialTheme.typography.bodySmall) },
+                    colors = AssistChipDefaults.assistChipColors(
+                        containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                        labelColor = MaterialTheme.colorScheme.onSurface
+                    ),
+                    border = BorderStroke(1.dp, JarvisSurfaceBorder)
+                )
+            }
+        }
+
+        // Conversation list
+        LazyColumn(
+            state = listState,
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+        ) {
+            items(state.messages, key = { it.id }) { message ->
+                ChatMessageBubble(
+                    message = message,
+                    onSpeak = { onSpeakMessage(message.content) },
+                    onCopy = {
+                        clipboard.setText(AnnotatedString(message.content))
+                        onCopied("Copied to clipboard")
+                    },
+                    onShare = { onShareMessage(message.content) },
+                    onSaveMemory = { onSaveMemory(message.content) },
+                    onRetry = onRetryLast
+                )
+            }
+        }
+
+        AnimatedVisibility(visible = state.ttsNote != null) {
+            state.ttsNote?.let { note ->
+                Text(
+                    text = note,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = JarvisAmber,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp)
+                )
+            }
+        }
+
+        // Text input bar + Mic + Send
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            OutlinedTextField(
+                value = inputText,
+                onValueChange = { inputText = it },
+                placeholder = { Text("Ask JARVIS or give a command…", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                singleLine = true,
+                shape = RoundedCornerShape(24.dp),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = MaterialTheme.colorScheme.primary,
+                    unfocusedBorderColor = JarvisSurfaceBorder,
+                    focusedContainerColor = MaterialTheme.colorScheme.surface,
+                    unfocusedContainerColor = MaterialTheme.colorScheme.surface
+                ),
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                keyboardActions = KeyboardActions(
+                    onSend = {
+                        if (inputText.isNotBlank()) {
+                            onSendMessage(inputText)
+                            inputText = ""
+                        }
+                    }
+                ),
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("chat_input_field")
+            )
+
+            Surface(
+                shape = CircleShape,
+                color = if (state.isListening) JarvisRose else MaterialTheme.colorScheme.surfaceVariant,
+                modifier = Modifier
+                    .size(48.dp)
+                    .clickable(onClick = onMicClick)
+                    .testTag("chat_mic_button")
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = if (state.isListening) Icons.Filled.StopCircle else Icons.Filled.Mic,
+                        contentDescription = if (state.isListening) "Stop listening" else "Speak",
+                        tint = if (state.isListening) Color.White else MaterialTheme.colorScheme.primary
+                    )
+                }
+            }
+
+            Surface(
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier
+                    .size(48.dp)
+                    .clickable {
+                        if (inputText.isNotBlank()) {
+                            onSendMessage(inputText)
+                            inputText = ""
+                        }
+                    }
+                    .testTag("chat_send_button")
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.Send,
+                        contentDescription = "Send message",
+                        tint = MaterialTheme.colorScheme.onPrimary
+                    )
+                }
+            }
+        }
+    }
+
+    if (state.showHistorySheet) {
+        ModalBottomSheet(
+            onDismissRequest = onCloseHistory,
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            containerColor = MaterialTheme.colorScheme.surface
+        ) {
+            ConversationHistorySheet(
+                sessions = state.sessions,
+                activeSessionId = state.activeSessionId,
+                onSelect = onSelectSession,
+                onDelete = onDeleteSession,
+                onNewChat = onNewChat
+            )
+        }
+    }
+}
+
+@Composable
+private fun ChatMessageBubble(
+    message: ChatMessage,
+    onSpeak: () -> Unit,
+    onCopy: () -> Unit,
+    onShare: () -> Unit,
+    onSaveMemory: () -> Unit,
+    onRetry: () -> Unit
+) {
+    val isUser = message.role == ChatRole.USER
+    val timeLabel = remember(message.timestamp) {
+        SimpleDateFormat("h:mm a", Locale.getDefault()).format(Date(message.timestamp))
+    }
+
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalAlignment = if (isUser) Alignment.End else Alignment.Start
+    ) {
+        Surface(
+            shape = RoundedCornerShape(
+                topStart = 18.dp,
+                topEnd = 18.dp,
+                bottomStart = if (isUser) 18.dp else 4.dp,
+                bottomEnd = if (isUser) 4.dp else 18.dp
+            ),
+            color = when {
+                message.isError -> JarvisRose.copy(alpha = 0.16f)
+                isUser -> MaterialTheme.colorScheme.primary.copy(alpha = 0.18f)
+                else -> MaterialTheme.colorScheme.surface
+            },
+            border = BorderStroke(
+                1.dp,
+                when {
+                    message.isError -> JarvisRose.copy(alpha = 0.6f)
+                    isUser -> MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+                    else -> JarvisSurfaceBorder
+                }
+            ),
+            modifier = Modifier.fillMaxWidth(0.9f)
+        ) {
+            Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = if (isUser) "YOU" else "JARVIS",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (isUser) MaterialTheme.colorScheme.primary else JarvisCyan
+                    )
+                    Text(
+                        text = timeLabel,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = message.content,
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+
+                if (!isUser) {
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (message.isError) {
+                            TextButton(onClick = onRetry) {
+                                Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Retry")
+                            }
+                        } else {
+                            IconButton(onClick = onSpeak) {
+                                Icon(
+                                    Icons.AutoMirrored.Filled.VolumeUp,
+                                    contentDescription = "Read aloud",
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                            IconButton(onClick = onSaveMemory) {
+                                Icon(
+                                    Icons.Filled.BookmarkAdd,
+                                    contentDescription = "Save to memory",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                            IconButton(onClick = onCopy) {
+                                Icon(
+                                    Icons.Filled.ContentCopy,
+                                    contentDescription = "Copy response",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                            IconButton(onClick = onShare) {
+                                Icon(
+                                    Icons.Filled.Share,
+                                    contentDescription = "Share response",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ConversationHistorySheet(
+    sessions: List<ConversationSession>,
+    activeSessionId: String,
+    onSelect: (String) -> Unit,
+    onDelete: (String) -> Unit,
+    onNewChat: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 8.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text("Conversation History", style = MaterialTheme.typography.headlineSmall)
+            TextButton(onClick = onNewChat) {
+                Text("New Chat")
+            }
+        }
+        Spacer(modifier = Modifier.height(8.dp))
+        LazyColumn(
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            contentPadding = PaddingValues(bottom = 28.dp),
+            modifier = Modifier.height(340.dp)
+        ) {
+            items(sessions, key = { it.id }) { session ->
+                val isActive = session.id == activeSessionId
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = if (isActive) MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+                    else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
+                    border = BorderStroke(1.dp, if (isActive) MaterialTheme.colorScheme.primary else JarvisSurfaceBorder),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onSelect(session.id) }
+                ) {
+                    Row(
+                        modifier = Modifier.padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = session.title,
+                                style = MaterialTheme.typography.titleSmall,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = "${session.messages.size} messages",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        IconButton(onClick = { onDelete(session.id) }) {
+                            Icon(
+                                Icons.Filled.Delete,
+                                contentDescription = "Delete conversation",
+                                tint = JarvisRose
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

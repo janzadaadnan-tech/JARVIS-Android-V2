@@ -1,0 +1,277 @@
+package com.jarvis.assistant
+
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Dashboard
+import androidx.compose.material.icons.filled.Psychology
+import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.outlined.Dashboard
+import androidx.compose.material.icons.outlined.Psychology
+import androidx.compose.material.icons.outlined.Schedule
+import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import com.jarvis.assistant.data.model.JarvisTab
+import com.jarvis.assistant.ui.JarvisViewModel
+import com.jarvis.assistant.ui.components.ConfirmationDialog
+import com.jarvis.assistant.ui.screens.ChatScreen
+import com.jarvis.assistant.ui.screens.ControlsScreen
+import com.jarvis.assistant.ui.screens.MemoryScreen
+import com.jarvis.assistant.ui.screens.SettingsScreen
+import com.jarvis.assistant.ui.screens.TasksScreen
+import com.jarvis.assistant.ui.theme.JarvisCyan
+import com.jarvis.assistant.ui.theme.JarvisSurfaceBorder
+import com.jarvis.assistant.ui.theme.JarvisTheme
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        setContent {
+            val vm: JarvisViewModel = viewModel()
+            val state by vm.uiState.collectAsStateWithLifecycle()
+
+            JarvisTheme(oledBlack = state.settings.oledBlackTheme) {
+                JarvisRootApp(vm = vm, state = state)
+            }
+        }
+    }
+}
+
+@Composable
+private fun JarvisRootApp(
+    vm: JarvisViewModel,
+    state: com.jarvis.assistant.ui.JarvisUiState
+) {
+    val context = LocalContext.current
+    val snackbarHostState = remember { SnackbarHostState() }
+
+    val micPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            vm.startVoiceListening()
+        } else {
+            vm.showBanner("Microphone permission is required for voice commands.")
+        }
+    }
+
+    val multiPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) { results ->
+        val grantedCount = results.values.count { it }
+        vm.showBanner("$grantedCount permission(s) updated.")
+    }
+
+    val continuousPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) { results ->
+        val micGranted = results[Manifest.permission.RECORD_AUDIO] == true ||
+            ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        if (micGranted) {
+            vm.toggleContinuousListening(true)
+        } else {
+            vm.showBanner("Microphone permission is required for continuous listening.")
+        }
+    }
+
+    LaunchedEffect(state.bannerMessage) {
+        state.bannerMessage?.let { msg ->
+            snackbarHostState.showSnackbar(msg)
+            vm.dismissBanner()
+        }
+    }
+
+    BackHandler(enabled = state.selectedTab != JarvisTab.CHAT) {
+        vm.selectTab(JarvisTab.CHAT)
+    }
+
+    val handleMicClick: () -> Unit = {
+        when {
+            state.isListening -> vm.stopVoiceListening()
+            state.isSpeaking -> vm.stopSpeaking()
+            ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED ->
+                vm.startVoiceListening()
+            else -> micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        }
+    }
+
+    val handleContinuousToggle: (Boolean) -> Unit = { enable ->
+        if (!enable) {
+            vm.toggleContinuousListening(false)
+        } else {
+            val needed = buildList {
+                if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                    add(Manifest.permission.RECORD_AUDIO)
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                    ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                ) {
+                    add(Manifest.permission.POST_NOTIFICATIONS)
+                }
+            }
+            if (needed.isEmpty()) vm.toggleContinuousListening(true)
+            else continuousPermissionLauncher.launch(needed.toTypedArray())
+        }
+    }
+
+    val requestAllOptionalPermissions: () -> Unit = {
+        val list = buildList {
+            add(Manifest.permission.RECORD_AUDIO)
+            add(Manifest.permission.READ_CONTACTS)
+            add(Manifest.permission.CALL_PHONE)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                add(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }
+        multiPermissionLauncher.launch(list.toTypedArray())
+    }
+
+    Scaffold(
+        modifier = Modifier
+            .fillMaxSize()
+            .windowInsetsPadding(WindowInsets.safeDrawing),
+        containerColor = MaterialTheme.colorScheme.background,
+        snackbarHost = { SnackbarHost(snackbarHostState) },
+        bottomBar = {
+            NavigationBar(
+                containerColor = MaterialTheme.colorScheme.surface,
+                contentColor = MaterialTheme.colorScheme.onSurface
+            ) {
+                JarvisTab.entries.forEach { tab ->
+                    val selected = state.selectedTab == tab
+                    val icon = when (tab) {
+                        JarvisTab.CHAT -> if (selected) Icons.Filled.AutoAwesome else Icons.Outlined.AutoAwesome
+                        JarvisTab.CONTROLS -> if (selected) Icons.Filled.Dashboard else Icons.Outlined.Dashboard
+                        JarvisTab.MEMORY -> if (selected) Icons.Filled.Psychology else Icons.Outlined.Psychology
+                        JarvisTab.TASKS -> if (selected) Icons.Filled.Schedule else Icons.Outlined.Schedule
+                        JarvisTab.SETTINGS -> if (selected) Icons.Filled.Settings else Icons.Outlined.Settings
+                    }
+                    NavigationBarItem(
+                        selected = selected,
+                        onClick = { vm.selectTab(tab) },
+                        icon = { Icon(icon, contentDescription = tab.label) },
+                        label = { Text(tab.label, style = MaterialTheme.typography.labelSmall, maxLines = 1) },
+                        colors = NavigationBarItemDefaults.colors(
+                            selectedIconColor = JarvisCyan,
+                            selectedTextColor = JarvisCyan,
+                            indicatorColor = JarvisSurfaceBorder.copy(alpha = 0.7f),
+                            unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                            unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
+                        ),
+                        modifier = Modifier.testTag("nav_tab_${tab.name.lowercase()}")
+                    )
+                }
+            }
+        }
+    ) { innerPadding ->
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding)
+        ) {
+            when (state.selectedTab) {
+                JarvisTab.CHAT -> ChatScreen(
+                    state = state,
+                    onMicClick = handleMicClick,
+                    onStopSpeaking = vm::stopSpeaking,
+                    onSendMessage = vm::submitUserMessage,
+                    onRetryLast = vm::retryLastMessage,
+                    onSpeakMessage = vm::speakMessage,
+                    onShareMessage = vm::shareText,
+                    onSaveMemory = vm::requestSaveMemoryFromMessage,
+                    onLanguageSelected = vm::setVoiceLanguage,
+                    onOpenHistory = { vm.setHistorySheetVisible(true) },
+                    onCloseHistory = { vm.setHistorySheetVisible(false) },
+                    onNewChat = vm::startNewSession,
+                    onSelectSession = vm::selectSession,
+                    onDeleteSession = vm::deleteSession,
+                    onCopied = vm::toastShort
+                )
+                JarvisTab.CONTROLS -> ControlsScreen(
+                    state = state,
+                    onToggleFlashlight = vm::toggleFlashlight,
+                    onVolumeChange = vm::setMediaVolume,
+                    onBrightnessChange = vm::setScreenBrightness,
+                    onOpenSetting = vm::openSetting,
+                    onOpenCamera = vm::openCamera,
+                    onOpenGallery = vm::openGallery,
+                    onOpenDialer = vm::openDialer,
+                    onOpenContacts = vm::openContacts,
+                    onMediaAction = vm::mediaAction,
+                    onShareText = vm::shareText,
+                    onLaunchApp = vm::launchApp,
+                    onRefreshDevice = vm::refreshDeviceInfo
+                )
+                JarvisTab.MEMORY -> MemoryScreen(
+                    memories = state.memories,
+                    isHardwareEncrypted = state.isHardwareEncrypted,
+                    onAddMemory = vm::addMemory,
+                    onDeleteMemory = vm::deleteMemory,
+                    onRequestClearAll = vm::requestClearMemory
+                )
+                JarvisTab.TASKS -> TasksScreen(
+                    reminders = state.reminders,
+                    onAddReminder = vm::addReminder,
+                    onUpdateReminder = vm::updateReminder,
+                    onToggleCompleted = vm::toggleReminderCompleted,
+                    onDeleteReminder = vm::deleteReminder
+                )
+                JarvisTab.SETTINGS -> SettingsScreen(
+                    state = state,
+                    onUpdateSettings = vm::updateSettings,
+                    onToggleContinuousListening = handleContinuousToggle,
+                    onTestVoice = vm::testVoice,
+                    onUpdateWorkerUrl = vm::updateWorkerUrl,
+                    onCheckBackend = vm::pingBackendHealth,
+                    onRequestPermissions = requestAllOptionalPermissions,
+                    onClearHistory = vm::requestClearHistory,
+                    onClearMemory = vm::requestClearMemory
+                )
+            }
+        }
+    }
+
+    state.pendingConfirmation?.let { confirmation ->
+        ConfirmationDialog(
+            confirmation = confirmation,
+            onConfirm = vm::confirmPendingAction,
+            onDismiss = vm::dismissConfirmation
+        )
+    }
+}

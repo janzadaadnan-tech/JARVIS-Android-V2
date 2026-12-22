@@ -1,0 +1,263 @@
+package com.jarvis.assistant.data.repository
+
+import android.content.Context
+import android.content.SharedPreferences
+import com.jarvis.assistant.config.JarvisConfig
+import com.jarvis.assistant.data.model.AppSettings
+import com.jarvis.assistant.data.model.ChatMessage
+import com.jarvis.assistant.data.model.ChatRole
+import com.jarvis.assistant.data.model.ConversationSession
+import com.jarvis.assistant.data.model.MemoryCategory
+import com.jarvis.assistant.data.model.MemoryItem
+import com.jarvis.assistant.data.model.ReminderItem
+import com.jarvis.assistant.data.model.RepeatInterval
+import com.jarvis.assistant.data.model.VoiceLanguage
+import com.jarvis.assistant.data.security.SecureStore
+import org.json.JSONArray
+import org.json.JSONObject
+
+class JarvisRepository(context: Context) {
+
+    private val secureStore = SecureStore(context)
+    private val settingsPrefs: SharedPreferences =
+        context.applicationContext.getSharedPreferences(JarvisConfig.SETTINGS_PREFS_NAME, Context.MODE_PRIVATE)
+
+    val isEncryptionHardwareBacked: Boolean
+        get() = secureStore.isKeystoreActive()
+
+    // region Settings
+    fun loadSettings(): AppSettings {
+        val langCode = settingsPrefs.getString(KEY_VOICE_LANG, VoiceLanguage.EN_US.code)
+        val lang = VoiceLanguage.entries.firstOrNull { it.code == langCode } ?: VoiceLanguage.EN_US
+        val rawUrl = settingsPrefs.getString(KEY_WORKER_URL, JarvisConfig.DEFAULT_WORKER_URL)
+            ?: JarvisConfig.DEFAULT_WORKER_URL
+        val safeUrl = JarvisConfig.normalizeHttpsUrl(rawUrl) ?: JarvisConfig.DEFAULT_WORKER_URL
+        return AppSettings(
+            voiceOutputEnabled = settingsPrefs.getBoolean(KEY_VOICE_ENABLED, true),
+            voiceLanguage = lang,
+            speechSpeed = settingsPrefs.getFloat(KEY_SPEECH_SPEED, 1.0f).coerceIn(0.6f, 1.6f),
+            speechPitch = settingsPrefs.getFloat(KEY_SPEECH_PITCH, 1.0f).coerceIn(0.7f, 1.4f),
+            continuousListeningEnabled = settingsPrefs.getBoolean(KEY_CONTINUOUS_LISTEN, false),
+            oledBlackTheme = settingsPrefs.getBoolean(KEY_OLED_THEME, false),
+            notificationsEnabled = settingsPrefs.getBoolean(KEY_NOTIFICATIONS, true),
+            workerUrl = safeUrl
+        )
+    }
+
+    fun saveSettings(settings: AppSettings) {
+        val safeUrl = JarvisConfig.normalizeHttpsUrl(settings.workerUrl) ?: JarvisConfig.DEFAULT_WORKER_URL
+        settingsPrefs.edit()
+            .putBoolean(KEY_VOICE_ENABLED, settings.voiceOutputEnabled)
+            .putString(KEY_VOICE_LANG, settings.voiceLanguage.code)
+            .putFloat(KEY_SPEECH_SPEED, settings.speechSpeed.coerceIn(0.6f, 1.6f))
+            .putFloat(KEY_SPEECH_PITCH, settings.speechPitch.coerceIn(0.7f, 1.4f))
+            .putBoolean(KEY_CONTINUOUS_LISTEN, settings.continuousListeningEnabled)
+            .putBoolean(KEY_OLED_THEME, settings.oledBlackTheme)
+            .putBoolean(KEY_NOTIFICATIONS, settings.notificationsEnabled)
+            .putString(KEY_WORKER_URL, safeUrl)
+            .apply()
+    }
+    // endregion
+
+    // region Conversations
+    fun loadSessions(): List<ConversationSession> {
+        val raw = secureStore.getString(KEY_SESSIONS) ?: return emptyList()
+        return try {
+            val array = JSONArray(raw)
+            buildList {
+                for (i in 0 until array.length()) {
+                    val obj = array.getJSONObject(i)
+                    val msgsArr = obj.optJSONArray("messages") ?: JSONArray()
+                    val messages = buildList {
+                        for (j in 0 until msgsArr.length()) {
+                            val m = msgsArr.getJSONObject(j)
+                            val role = if (m.optString("role") == ChatRole.ASSISTANT.apiValue) {
+                                ChatRole.ASSISTANT
+                            } else {
+                                ChatRole.USER
+                            }
+                            add(
+                                ChatMessage(
+                                    id = m.optString("id"),
+                                    role = role,
+                                    content = m.optString("content"),
+                                    timestamp = m.optLong("timestamp"),
+                                    isError = m.optBoolean("isError", false),
+                                    statusNote = m.optString("statusNote").takeIf { it.isNotBlank() }
+                                )
+                            )
+                        }
+                    }
+                    add(
+                        ConversationSession(
+                            id = obj.optString("id"),
+                            title = obj.optString("title", "Conversation"),
+                            messages = messages,
+                            updatedAt = obj.optLong("updatedAt")
+                        )
+                    )
+                }
+            }.sortedByDescending { it.updatedAt }
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    fun saveSessions(sessions: List<ConversationSession>) {
+        val trimmed = sessions.sortedByDescending { it.updatedAt }.take(MAX_SAVED_SESSIONS)
+        val array = JSONArray()
+        trimmed.forEach { session ->
+            val obj = JSONObject().apply {
+                put("id", session.id)
+                put("title", session.title.take(80))
+                put("updatedAt", session.updatedAt)
+                val msgs = JSONArray()
+                session.messages.takeLast(MAX_MESSAGES_PER_SESSION).forEach { msg ->
+                    msgs.put(JSONObject().apply {
+                        put("id", msg.id)
+                        put("role", msg.role.apiValue)
+                        put("content", msg.content)
+                        put("timestamp", msg.timestamp)
+                        put("isError", msg.isError)
+                        msg.statusNote?.let { put("statusNote", it) }
+                    })
+                }
+                put("messages", msgs)
+            }
+            array.put(obj)
+        }
+        secureStore.putString(KEY_SESSIONS, array.toString())
+    }
+
+    fun clearSessions() {
+        secureStore.remove(KEY_SESSIONS)
+    }
+    // endregion
+
+    // region Memories
+    fun loadMemories(): List<MemoryItem> {
+        val raw = secureStore.getString(KEY_MEMORIES) ?: return emptyList()
+        return try {
+            val array = JSONArray(raw)
+            buildList {
+                for (i in 0 until array.length()) {
+                    val obj = array.getJSONObject(i)
+                    val categoryName = obj.optString("category", MemoryCategory.NOTE.name)
+                    val category = MemoryCategory.entries.firstOrNull { it.name == categoryName }
+                        ?: MemoryCategory.NOTE
+                    add(
+                        MemoryItem(
+                            id = obj.optString("id"),
+                            title = obj.optString("title"),
+                            content = obj.optString("content"),
+                            category = category,
+                            createdAt = obj.optLong("createdAt")
+                        )
+                    )
+                }
+            }.sortedByDescending { it.createdAt }
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    fun saveMemories(memories: List<MemoryItem>) {
+        val array = JSONArray()
+        memories.sortedByDescending { it.createdAt }.take(MAX_MEMORIES).forEach { item ->
+            array.put(JSONObject().apply {
+                put("id", item.id)
+                put("title", item.title.take(100))
+                put("content", item.content.take(2000))
+                put("category", item.category.name)
+                put("createdAt", item.createdAt)
+            })
+        }
+        secureStore.putString(KEY_MEMORIES, array.toString())
+    }
+
+    fun clearMemories() {
+        secureStore.remove(KEY_MEMORIES)
+    }
+    // endregion
+
+    // region Reminders
+    fun loadReminders(): List<ReminderItem> {
+        val raw = secureStore.getString(KEY_REMINDERS) ?: return emptyList()
+        return try {
+            val array = JSONArray(raw)
+            buildList {
+                for (i in 0 until array.length()) {
+                    val obj = array.getJSONObject(i)
+                    val repeatName = obj.optString("repeatInterval", RepeatInterval.ONCE.name)
+                    val repeat = RepeatInterval.entries.firstOrNull { it.name == repeatName }
+                        ?: RepeatInterval.ONCE
+                    add(
+                        ReminderItem(
+                            id = obj.optString("id"),
+                            title = obj.optString("title"),
+                            notes = obj.optString("notes"),
+                            triggerAtMillis = obj.optLong("triggerAtMillis"),
+                            repeatInterval = repeat,
+                            isAlarm = obj.optBoolean("isAlarm", false),
+                            isCompleted = obj.optBoolean("isCompleted", false),
+                            createdAt = obj.optLong("createdAt")
+                        )
+                    )
+                }
+            }.sortedBy { it.triggerAtMillis }
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    fun saveReminders(reminders: List<ReminderItem>) {
+        val array = JSONArray()
+        reminders.sortedBy { it.triggerAtMillis }.take(MAX_REMINDERS).forEach { item ->
+            array.put(JSONObject().apply {
+                put("id", item.id)
+                put("title", item.title.take(140))
+                put("notes", item.notes.take(500))
+                put("triggerAtMillis", item.triggerAtMillis)
+                put("repeatInterval", item.repeatInterval.name)
+                put("isAlarm", item.isAlarm)
+                put("isCompleted", item.isCompleted)
+                put("createdAt", item.createdAt)
+            })
+        }
+        secureStore.putString(KEY_REMINDERS, array.toString())
+    }
+
+    fun markReminderCompleted(reminderId: String) {
+        val updated = loadReminders().map {
+            if (it.id == reminderId) it.copy(isCompleted = true) else it
+        }
+        saveReminders(updated)
+    }
+
+    fun clearAllPrivateData() {
+        secureStore.remove(KEY_SESSIONS)
+        secureStore.remove(KEY_MEMORIES)
+        secureStore.remove(KEY_REMINDERS)
+    }
+    // endregion
+
+    companion object {
+        private const val KEY_VOICE_ENABLED = "voice_enabled"
+        private const val KEY_VOICE_LANG = "voice_language"
+        private const val KEY_SPEECH_SPEED = "speech_speed"
+        private const val KEY_SPEECH_PITCH = "speech_pitch"
+        private const val KEY_CONTINUOUS_LISTEN = "continuous_listen"
+        private const val KEY_OLED_THEME = "oled_theme"
+        private const val KEY_NOTIFICATIONS = "notifications_enabled"
+        private const val KEY_WORKER_URL = "worker_url"
+
+        private const val KEY_SESSIONS = "encrypted_sessions"
+        private const val KEY_MEMORIES = "encrypted_memories"
+        private const val KEY_REMINDERS = "encrypted_reminders"
+
+        private const val MAX_SAVED_SESSIONS = 30
+        private const val MAX_MESSAGES_PER_SESSION = 60
+        private const val MAX_MEMORIES = 200
+        private const val MAX_REMINDERS = 200
+    }
+}
