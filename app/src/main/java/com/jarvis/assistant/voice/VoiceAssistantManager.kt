@@ -2,6 +2,12 @@ package com.jarvis.assistant.voice
 
 import android.content.Context
 import android.content.Intent
+import android.media.AudioAttributes
+import android.media.AudioFocusRequest
+import android.media.AudioManager
+import android.media.MediaPlayer
+import android.media.PlaybackParams
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -10,7 +16,9 @@ import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
+import androidx.annotation.RawRes
 import com.jarvis.assistant.data.model.VoiceLanguage
+import com.jarvis.assistant.data.model.VoicePlaybackSource
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -24,8 +32,12 @@ class VoiceAssistantManager(
 ) : TextToSpeech.OnInitListener {
 
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+    private var audioFocusRequest: AudioFocusRequest? = null
+
     private var speechRecognizer: SpeechRecognizer? = null
     private var tts: TextToSpeech? = null
+    private var mediaPlayer: MediaPlayer? = null
     private var ttsReady = false
 
     private val _isListening = MutableStateFlow(false)
@@ -33,6 +45,15 @@ class VoiceAssistantManager(
 
     private val _isSpeaking = MutableStateFlow(false)
     val isSpeaking: StateFlow<Boolean> = _isSpeaking.asStateFlow()
+
+    private val _activeSource = MutableStateFlow(VoicePlaybackSource.NONE)
+    val activeSource: StateFlow<VoicePlaybackSource> = _activeSource.asStateFlow()
+
+    private val _activeMessageId = MutableStateFlow<String?>(null)
+    val activeMessageId: StateFlow<String?> = _activeMessageId.asStateFlow()
+
+    private val _hasReplayableAudio = MutableStateFlow(true)
+    val hasReplayableAudio: StateFlow<Boolean> = _hasReplayableAudio.asStateFlow()
 
     private val _partialTranscript = MutableStateFlow("")
     val partialTranscript: StateFlow<String> = _partialTranscript.asStateFlow()
@@ -44,8 +65,31 @@ class VoiceAssistantManager(
     val ttsAvailabilityNote: StateFlow<String?> = _ttsAvailabilityNote.asStateFlow()
 
     private var activeLanguage: VoiceLanguage = VoiceLanguage.EN_US
+    private var customVoiceEnabled: Boolean = true
     private var speechRate: Float = 1.0f
     private var speechPitch: Float = 1.0f
+
+    // Track last played item for Play / Replay controls
+    private var lastMessageId: String? = null
+    private var lastText: String = CustomVoiceCatalog.WELCOME_TRANSCRIPT
+    @RawRes
+    private var lastRawResId: Int? = CustomVoiceCatalog.welcomeClip.rawResId
+
+    private val audioAttributes: AudioAttributes by lazy {
+        AudioAttributes.Builder()
+            .setUsage(AudioAttributes.USAGE_ASSISTANT)
+            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+            .build()
+    }
+
+    private val audioFocusChangeListener = AudioManager.OnAudioFocusChangeListener { focusChange ->
+        when (focusChange) {
+            AudioManager.AUDIOFOCUS_LOSS,
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
+                mainHandler.post { stopSpeaking() }
+            }
+        }
+    }
 
     init {
         initTts()
@@ -63,22 +107,38 @@ class VoiceAssistantManager(
     override fun onInit(status: Int) {
         if (status == TextToSpeech.SUCCESS) {
             ttsReady = true
+            tts?.setAudioAttributes(audioAttributes)
             tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                 override fun onStart(utteranceId: String?) {
-                    mainHandler.post { _isSpeaking.value = true }
+                    mainHandler.post {
+                        _isSpeaking.value = true
+                        _activeSource.value = VoicePlaybackSource.SYSTEM_TTS
+                    }
                 }
 
                 override fun onDone(utteranceId: String?) {
-                    mainHandler.post { _isSpeaking.value = false }
+                    mainHandler.post {
+                        if (_activeSource.value == VoicePlaybackSource.SYSTEM_TTS) {
+                            finishPlayback()
+                        }
+                    }
                 }
 
                 @Deprecated("Deprecated in Java")
                 override fun onError(utteranceId: String?) {
-                    mainHandler.post { _isSpeaking.value = false }
+                    mainHandler.post {
+                        if (_activeSource.value == VoicePlaybackSource.SYSTEM_TTS) {
+                            finishPlayback()
+                        }
+                    }
                 }
 
                 override fun onError(utteranceId: String?, errorCode: Int) {
-                    mainHandler.post { _isSpeaking.value = false }
+                    mainHandler.post {
+                        if (_activeSource.value == VoicePlaybackSource.SYSTEM_TTS) {
+                            finishPlayback()
+                        }
+                    }
                 }
             })
             applyLanguageToTts(activeLanguage)
@@ -88,14 +148,35 @@ class VoiceAssistantManager(
         }
     }
 
-    fun configureVoice(language: VoiceLanguage, rate: Float, pitch: Float) {
+    fun configureVoice(
+        language: VoiceLanguage,
+        rate: Float,
+        pitch: Float,
+        useCustomVoice: Boolean = customVoiceEnabled
+    ) {
         activeLanguage = language
         speechRate = rate.coerceIn(0.6f, 1.6f)
         speechPitch = pitch.coerceIn(0.7f, 1.4f)
+        customVoiceEnabled = useCustomVoice
         if (ttsReady) {
             tts?.setSpeechRate(speechRate)
             tts?.setPitch(speechPitch)
             applyLanguageToTts(language)
+        }
+        applyPlaybackParamsIfSupported()
+    }
+
+    private fun applyPlaybackParamsIfSupported() {
+        val player = mediaPlayer ?: return
+        try {
+            if (player.isPlaying) {
+                val params = PlaybackParams()
+                    .setSpeed(speechRate.coerceIn(0.6f, 1.6f))
+                    .setPitch(speechPitch.coerceIn(0.7f, 1.4f))
+                player.playbackParams = params
+            }
+        } catch (_: Exception) {
+            // Some OEM devices reject non-1.0 playbackParams on compressed MP3 streams
         }
     }
 
@@ -104,7 +185,6 @@ class VoiceAssistantManager(
         val locale = Locale.forLanguageTag(language.code)
         val result = engine.setLanguage(locale)
         if (result == TextToSpeech.LANG_MISSING_DATA || result == TextToSpeech.LANG_NOT_SUPPORTED) {
-            // Try language without region, then fallback to English without crashing
             val baseResult = engine.setLanguage(Locale(locale.language))
             if (baseResult == TextToSpeech.LANG_MISSING_DATA || baseResult == TextToSpeech.LANG_NOT_SUPPORTED) {
                 engine.setLanguage(Locale.US)
@@ -164,46 +244,238 @@ class VoiceAssistantManager(
             try {
                 speechRecognizer?.stopListening()
             } catch (_: Exception) {
-                // Ignore if recognizer was not active
             }
             _isListening.value = false
             _audioLevel.value = 0f
         }
     }
 
-    fun speak(text: String, language: VoiceLanguage = activeLanguage) {
+    /**
+     * Plays a response using the matching local ElevenLabs MP3 when enabled and available,
+     * falling back seamlessly to Android Text-to-Speech for all other dynamic AI responses.
+     */
+    fun speak(
+        text: String,
+        language: VoiceLanguage = activeLanguage,
+        messageId: String? = null,
+        clipKey: String? = null
+    ) {
         val cleanText = text
             .replace(Regex("[*_`#]+"), "")
             .replace(Regex("\\s+"), " ")
             .trim()
-        if (cleanText.isEmpty() || !ttsReady) return
+        if (cleanText.isEmpty() && clipKey == null) return
+
+        val matchedClip = if (customVoiceEnabled) {
+            CustomVoiceCatalog.clipByKey(clipKey) ?: CustomVoiceCatalog.findClipForText(cleanText)
+        } else {
+            null
+        }
+
+        lastMessageId = messageId
+        lastText = cleanText
+        lastRawResId = matchedClip?.rawResId
+        _hasReplayableAudio.value = true
+
+        if (matchedClip != null) {
+            playRawClipInternal(
+                rawResId = matchedClip.rawResId,
+                messageId = messageId,
+                fallbackText = cleanText,
+                language = language
+            )
+        } else {
+            speakWithTts(cleanText, language, messageId)
+        }
+    }
+
+    fun playCustomClip(
+        @RawRes rawResId: Int,
+        labelText: String,
+        messageId: String? = null
+    ) {
+        lastMessageId = messageId
+        lastText = labelText
+        lastRawResId = rawResId
+        _hasReplayableAudio.value = true
+        playRawClipInternal(
+            rawResId = rawResId,
+            messageId = messageId,
+            fallbackText = labelText,
+            language = activeLanguage
+        )
+    }
+
+    fun replayLast() {
+        val savedResId = lastRawResId
+        if (customVoiceEnabled && savedResId != null) {
+            playRawClipInternal(
+                rawResId = savedResId,
+                messageId = lastMessageId,
+                fallbackText = lastText,
+                language = activeLanguage
+            )
+        } else if (lastText.isNotBlank()) {
+            speakWithTts(lastText, activeLanguage, lastMessageId)
+        } else {
+            playCustomClip(
+                rawResId = CustomVoiceCatalog.welcomeClip.rawResId,
+                labelText = CustomVoiceCatalog.WELCOME_TRANSCRIPT
+            )
+        }
+    }
+
+    private fun playRawClipInternal(
+        @RawRes rawResId: Int,
+        messageId: String?,
+        fallbackText: String,
+        language: VoiceLanguage
+    ) {
+        mainHandler.post {
+            stopSpeakingInternal()
+            requestAudioFocus()
+
+            try {
+                val afd = context.resources.openRawResourceFd(rawResId)
+                if (afd == null) {
+                    onVoiceError("Custom voice clip missing; falling back to Android TTS.")
+                    speakWithTts(fallbackText, language, messageId)
+                    return@post
+                }
+
+                val player = MediaPlayer()
+                player.setAudioAttributes(audioAttributes)
+                afd.use { descriptor ->
+                    player.setDataSource(descriptor.fileDescriptor, descriptor.startOffset, descriptor.length)
+                }
+
+                player.setOnCompletionListener {
+                    mainHandler.post { finishPlayback() }
+                }
+                player.setOnErrorListener { _, _, _ ->
+                    mainHandler.post {
+                        releaseMediaPlayer()
+                        _ttsAvailabilityNote.value = "MP3 playback failed; falling back to Android TTS."
+                        speakWithTts(fallbackText, language, messageId)
+                    }
+                    true
+                }
+
+                player.prepare()
+                mediaPlayer = player
+                _activeMessageId.value = messageId
+                _activeSource.value = VoicePlaybackSource.CUSTOM_MP3
+                _isSpeaking.value = true
+                _ttsAvailabilityNote.value = null
+                player.start()
+                applyPlaybackParamsIfSupported()
+            } catch (_: Exception) {
+                releaseMediaPlayer()
+                _ttsAvailabilityNote.value = "Could not play custom MP3; using Android TTS fallback."
+                speakWithTts(fallbackText, language, messageId)
+            }
+        }
+    }
+
+    private fun speakWithTts(text: String, language: VoiceLanguage, messageId: String?) {
+        val cleanText = text.trim()
+        if (cleanText.isEmpty() || !ttsReady) {
+            finishPlayback()
+            return
+        }
 
         mainHandler.post {
+            stopSpeakingInternal()
+            requestAudioFocus()
             try {
                 applyLanguageToTts(language)
                 tts?.setSpeechRate(speechRate)
                 tts?.setPitch(speechPitch)
+                _activeMessageId.value = messageId
+                _activeSource.value = VoicePlaybackSource.SYSTEM_TTS
                 val utteranceId = UUID.randomUUID().toString()
                 tts?.speak(cleanText.take(1500), TextToSpeech.QUEUE_FLUSH, null, utteranceId)
             } catch (_: Exception) {
-                _isSpeaking.value = false
+                finishPlayback()
             }
         }
     }
 
     fun stopSpeaking() {
         mainHandler.post {
-            try {
-                tts?.stop()
-            } catch (_: Exception) {
-                // Safe no-op
+            stopSpeakingInternal()
+        }
+    }
+
+    private fun stopSpeakingInternal() {
+        releaseMediaPlayer()
+        try {
+            tts?.stop()
+        } catch (_: Exception) {
+        }
+        finishPlayback()
+    }
+
+    private fun finishPlayback() {
+        releaseMediaPlayer()
+        abandonAudioFocus()
+        _isSpeaking.value = false
+        _activeSource.value = VoicePlaybackSource.NONE
+        _activeMessageId.value = null
+    }
+
+    private fun releaseMediaPlayer() {
+        try {
+            mediaPlayer?.let { player ->
+                if (player.isPlaying) player.stop()
+                player.reset()
+                player.release()
             }
-            _isSpeaking.value = false
+        } catch (_: Exception) {
+        } finally {
+            mediaPlayer = null
+        }
+    }
+
+    private fun requestAudioFocus() {
+        val manager = audioManager ?: return
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+                    .setAudioAttributes(audioAttributes)
+                    .setOnAudioFocusChangeListener(audioFocusChangeListener)
+                    .build()
+                audioFocusRequest = req
+                manager.requestAudioFocus(req)
+            } else {
+                @Suppress("DEPRECATION")
+                manager.requestAudioFocus(
+                    audioFocusChangeListener,
+                    AudioManager.STREAM_MUSIC,
+                    AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK
+                )
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun abandonAudioFocus() {
+        val manager = audioManager ?: return
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                audioFocusRequest?.let { manager.abandonAudioFocusRequest(it) }
+                audioFocusRequest = null
+            } else {
+                @Suppress("DEPRECATION")
+                manager.abandonAudioFocus(audioFocusChangeListener)
+            }
+        } catch (_: Exception) {
         }
     }
 
     fun destroy() {
         mainHandler.post {
+            stopSpeakingInternal()
             try {
                 speechRecognizer?.cancel()
                 speechRecognizer?.destroy()
@@ -217,7 +489,6 @@ class VoiceAssistantManager(
             } catch (_: Exception) {
             }
             _isListening.value = false
-            _isSpeaking.value = false
             _audioLevel.value = 0f
         }
     }
@@ -232,7 +503,6 @@ class VoiceAssistantManager(
         }
 
         override fun onRmsChanged(rmsdB: Float) {
-            // Normalize typical SpeechRecognizer rmsdB range (-2..10) into 0f..1f
             val normalized = ((rmsdB + 2f) / 12f).coerceIn(0.05f, 1f)
             _audioLevel.value = normalized
         }
@@ -255,7 +525,7 @@ class VoiceAssistantManager(
                 SpeechRecognizer.ERROR_NO_MATCH -> "I didn't catch that. Please try speaking again."
                 SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> "Voice engine is busy. Please try again."
                 SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "No speech detected. Tap the mic and speak clearly."
-                SpeechRecognizer.ERROR_CLIENT -> return // User cancelled cleanly
+                SpeechRecognizer.ERROR_CLIENT -> return
                 else -> "Voice input error (code $error)."
             }
             onVoiceError(message)

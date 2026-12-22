@@ -210,6 +210,9 @@ private fun JarvisRootApp(
                     state = state,
                     onMicClick = handleMicClick,
                     onStopSpeaking = vm::stopSpeaking,
+                    onPlayVoiceClip = vm::playPrimaryVoiceClip,
+                    onReplayAudio = vm::replayLastAudio,
+                    onToggleHandsFree = handleContinuousToggle,
                     onSendMessage = vm::submitUserMessage,
                     onRetryLast = vm::retryLastMessage,
                     onSpeakMessage = vm::speakMessage,
@@ -256,6 +259,8 @@ private fun JarvisRootApp(
                     state = state,
                     onUpdateSettings = vm::updateSettings,
                     onToggleContinuousListening = handleContinuousToggle,
+                    onOpenBatteryOptimization = vm::openBatteryOptimizationSettings,
+                    onPlayCustomVoice = vm::testCustomVoice,
                     onTestVoice = vm::testVoice,
                     onUpdateWorkerUrl = vm::updateWorkerUrl,
                     onCheckBackend = vm::pingBackendHealth,
@@ -270,7 +275,7 @@ private fun JarvisRootApp(
     state.pendingConfirmation?.let { confirmation ->
         ConfirmationDialog(
             confirmation = confirmation,
-            onConfirm = vm::confirmPendingAction,
+            onConfirm = { editedMessage -> vm.confirmPendingAction(editedMessage) },
             onDismiss = vm::dismissConfirmation
         )
     }

@@ -1,5 +1,6 @@
 package com.jarvis.assistant.voice
 
+import android.Manifest
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -7,17 +8,20 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.PowerManager
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
+import androidx.core.content.ContextCompat
 import com.jarvis.assistant.MainActivity
 import com.jarvis.assistant.R
 import com.jarvis.assistant.config.JarvisConfig
@@ -29,15 +33,33 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 
 /**
- * Visible foreground service for user-controlled continuous listening.
- * Always displays a persistent notification with a Stop button so audio is never captured silently.
+ * User-controlled, Android 14–compliant foreground service for Hands-Free "Jarvis" wake word.
+ *
+ * Privacy & battery design:
+ * - Always displays a visible persistent microphone notification with a Stop action.
+ * - Prefers on-device offline speech recognition while waiting for the wake word.
+ * - Never streams microphone audio to the AI backend; only the user's command after
+ *   "Jarvis" is detected gets emitted to the assistant.
+ * - Uses cooldown debouncing and adaptive error backoff to avoid accidental triggers
+ *   and excessive battery usage.
+ * - Respects Android lock-screen and background-launch restrictions (posts a tap-to-open
+ *   notification cue instead of bypassing lock screens).
  */
 class ContinuousListeningService : Service() {
 
+    private enum class ListenPhase {
+        WAIT_FOR_WAKE_WORD,
+        AWAIT_COMMAND
+    }
+
     private val handler = Handler(Looper.getMainLooper())
     private var recognizer: SpeechRecognizer? = null
+    private var wakeLock: PowerManager.WakeLock? = null
     private var isStopping = false
     private var activeLanguageCode: String = "en-US"
+    private var phase: ListenPhase = ListenPhase.WAIT_FOR_WAKE_WORD
+    private var lastWakeMillis: Long = 0L
+    private var consecutiveErrors: Int = 0
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -47,22 +69,42 @@ class ContinuousListeningService : Service() {
             return START_NOT_STICKY
         }
 
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO)
+            != PackageManager.PERMISSION_GRANTED
+        ) {
+            _lastError.value = "Microphone permission is required for Hands-Free Mode."
+            stopSelf()
+            return START_NOT_STICKY
+        }
+
         activeLanguageCode = intent?.getStringExtra(EXTRA_LANGUAGE_CODE) ?: "en-US"
+        phase = ListenPhase.WAIT_FOR_WAKE_WORD
+        consecutiveErrors = 0
+        _lastError.value = null
+
         ensureChannel()
-        val notification = buildNotification("Listening for your commands…")
+        val notification = buildNotification("Say \"Jarvis\" to activate hands-free")
         try {
             val fgsType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
             } else {
                 0
             }
-            ServiceCompat.startForeground(this, JarvisConfig.LISTENING_NOTIFICATION_ID, notification, fgsType)
-        } catch (_: Exception) {
+            ServiceCompat.startForeground(
+                this,
+                JarvisConfig.LISTENING_NOTIFICATION_ID,
+                notification,
+                fgsType
+            )
+        } catch (e: Exception) {
+            _lastError.value =
+                "Android prevented starting Hands-Free Mode in the background. Open JARVIS and turn it on again."
             stopSelf()
             return START_NOT_STICKY
         }
 
         _isRunning.value = true
+        _isAwakeForCommand.value = false
         isStopping = false
         startSession()
         return START_NOT_STICKY
@@ -72,24 +114,51 @@ class ContinuousListeningService : Service() {
         if (isStopping) return
         handler.post {
             if (!SpeechRecognizer.isRecognitionAvailable(this)) {
+                _lastError.value = "Speech recognition service isn't available on this device."
                 stopSelf()
                 return@post
             }
+            if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO)
+                != PackageManager.PERMISSION_GRANTED
+            ) {
+                _lastError.value = "Microphone permission was revoked."
+                stopSelf()
+                return@post
+            }
+
             try {
                 if (recognizer == null) {
                     recognizer = SpeechRecognizer.createSpeechRecognizer(applicationContext)
                     recognizer?.setRecognitionListener(listener)
                 }
+
+                val isWakeWait = phase == ListenPhase.WAIT_FOR_WAKE_WORD
                 val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-                    putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                    putExtra(
+                        RecognizerIntent.EXTRA_LANGUAGE_MODEL,
+                        RecognizerIntent.LANGUAGE_MODEL_FREE_FORM
+                    )
                     putExtra(RecognizerIntent.EXTRA_LANGUAGE, activeLanguageCode)
-                    putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false)
+                    putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, activeLanguageCode)
+                    // Keep wake-word detection on-device when supported
+                    putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, isWakeWait)
+                    putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, isWakeWait)
                     putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
                 }
                 recognizer?.startListening(intent)
             } catch (_: Exception) {
-                scheduleRestart(1500L)
+                scheduleRestart(backoffDelayMs())
             }
+        }
+    }
+
+    private fun backoffDelayMs(): Long {
+        consecutiveErrors = (consecutiveErrors + 1).coerceAtMost(5)
+        return when {
+            consecutiveErrors <= 1 -> 1_100L
+            consecutiveErrors == 2 -> 1_800L
+            consecutiveErrors == 3 -> 2_800L
+            else -> 4_500L
         }
     }
 
@@ -99,34 +168,139 @@ class ContinuousListeningService : Service() {
         handler.postDelayed(restartRunnable, delayMs)
     }
 
+    private fun enterAwakeCommandMode() {
+        phase = ListenPhase.AWAIT_COMMAND
+        _isAwakeForCommand.value = true
+        acquireShortWakeLock()
+        updateNotification("Wake word heard — listening for your command…", alert = true)
+        _wakeTriggered.tryEmit(Unit)
+        handler.removeCallbacks(commandTimeoutRunnable)
+        handler.postDelayed(commandTimeoutRunnable, COMMAND_TIMEOUT_MS)
+    }
+
+    private fun returnToWakeWait() {
+        phase = ListenPhase.WAIT_FOR_WAKE_WORD
+        _isAwakeForCommand.value = false
+        handler.removeCallbacks(commandTimeoutRunnable)
+        releaseWakeLock()
+        updateNotification("Say \"Jarvis\" to activate hands-free", alert = false)
+    }
+
     private val restartRunnable = Runnable { startSession() }
 
+    private val commandTimeoutRunnable = Runnable {
+        if (phase == ListenPhase.AWAIT_COMMAND) {
+            returnToWakeWait()
+            scheduleRestart(600L)
+        }
+    }
+
     private val listener = object : RecognitionListener {
-        override fun onReadyForSpeech(params: Bundle?) = Unit
+        override fun onReadyForSpeech(params: Bundle?) {
+            consecutiveErrors = 0
+        }
+
         override fun onBeginningOfSpeech() = Unit
         override fun onRmsChanged(rmsdB: Float) = Unit
         override fun onBufferReceived(buffer: ByteArray?) = Unit
         override fun onEndOfSpeech() = Unit
-        override fun onPartialResults(partialResults: Bundle?) = Unit
         override fun onEvent(eventType: Int, params: Bundle?) = Unit
+
+        override fun onPartialResults(partialResults: Bundle?) {
+            if (phase != ListenPhase.WAIT_FOR_WAKE_WORD) return
+            val partial = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                ?.firstOrNull()
+                ?.trim()
+                .orEmpty()
+            if (partial.isEmpty()) return
+            val now = System.currentTimeMillis()
+            val detection = WakeWordDetector.detect(partial)
+            if (detection.detected && WakeWordDetector.shouldTrigger(now, lastWakeMillis)) {
+                updateNotification("Heard \"Jarvis\"…", alert = false)
+            }
+        }
 
         override fun onError(error: Int) {
             if (error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) {
+                _lastError.value = "Microphone permission is required for Hands-Free Mode."
                 stopSelf()
                 return
             }
-            scheduleRestart(if (error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY) 1800L else 900L)
+            if (phase == ListenPhase.AWAIT_COMMAND &&
+                (error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT)
+            ) {
+                returnToWakeWait()
+            }
+            val delay = if (error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY) 2_000L else backoffDelayMs()
+            scheduleRestart(delay)
         }
 
         override fun onResults(results: Bundle?) {
+            consecutiveErrors = 0
             val best = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                 ?.firstOrNull()
                 ?.trim()
                 .orEmpty()
-            if (best.isNotEmpty()) {
-                _recognizedCommands.tryEmit(best)
+
+            if (best.isEmpty()) {
+                scheduleRestart(800L)
+                return
             }
-            scheduleRestart(1200L)
+
+            if (phase == ListenPhase.WAIT_FOR_WAKE_WORD) {
+                val detection = WakeWordDetector.detect(best)
+                val now = System.currentTimeMillis()
+                if (detection.detected && WakeWordDetector.shouldTrigger(now, lastWakeMillis)) {
+                    lastWakeMillis = now
+                    if (detection.trailingCommand.isNotBlank()) {
+                        // Inline command spoken right after "Jarvis"
+                        acquireShortWakeLock()
+                        _wakeTriggered.tryEmit(Unit)
+                        _recognizedCommands.tryEmit(detection.trailingCommand)
+                        updateNotification("Running command…", alert = true)
+                        handler.postDelayed({
+                            releaseWakeLock()
+                            if (!isStopping) {
+                                updateNotification("Say \"Jarvis\" to activate hands-free", alert = false)
+                            }
+                        }, 2_500L)
+                        scheduleRestart(1_800L)
+                    } else {
+                        enterAwakeCommandMode()
+                        scheduleRestart(500L)
+                    }
+                } else {
+                    // Ignore ambient speech without wake word; never send to backend!
+                    scheduleRestart(700L)
+                }
+            } else {
+                // We are awaiting the command right after the wake word
+                val cleaned = WakeWordDetector.detect(best).let {
+                    if (it.detected && it.trailingCommand.isNotBlank()) it.trailingCommand else best
+                }
+                _recognizedCommands.tryEmit(cleaned)
+                returnToWakeWait()
+                scheduleRestart(1_800L)
+            }
+        }
+    }
+
+    private fun acquireShortWakeLock() {
+        try {
+            if (wakeLock == null) {
+                val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
+                wakeLock = pm?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "jarvis:wake_word_hold")
+                wakeLock?.setReferenceCounted(false)
+            }
+            wakeLock?.acquire(12_000L)
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun releaseWakeLock() {
+        try {
+            wakeLock?.let { if (it.isHeld) it.release() }
+        } catch (_: Exception) {
         }
     }
 
@@ -144,7 +318,12 @@ class ContinuousListeningService : Service() {
         }
     }
 
-    private fun buildNotification(statusText: String): Notification {
+    private fun updateNotification(statusText: String, alert: Boolean) {
+        val manager = getSystemService(NotificationManager::class.java) ?: return
+        manager.notify(JarvisConfig.LISTENING_NOTIFICATION_ID, buildNotification(statusText, alert))
+    }
+
+    private fun buildNotification(statusText: String, alert: Boolean = false): Notification {
         val openIntent = Intent(this, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP
         }
@@ -167,9 +346,11 @@ class ContinuousListeningService : Service() {
 
         return NotificationCompat.Builder(this, JarvisConfig.CHANNEL_LISTENING_ID)
             .setSmallIcon(R.drawable.ic_notification_jarvis)
-            .setContentTitle("JARVIS Voice Active")
+            .setContentTitle(if (alert) "JARVIS Awake" else "JARVIS Hands-Free Active")
             .setContentText(statusText)
             .setOngoing(true)
+            .setOnlyAlertOnce(!alert)
+            .setPriority(if (alert) NotificationCompat.PRIORITY_HIGH else NotificationCompat.PRIORITY_LOW)
             .setContentIntent(openPending)
             .addAction(0, getString(R.string.action_stop), stopPending)
             .build()
@@ -178,6 +359,7 @@ class ContinuousListeningService : Service() {
     override fun onDestroy() {
         isStopping = true
         handler.removeCallbacksAndMessages(null)
+        releaseWakeLock()
         try {
             recognizer?.cancel()
             recognizer?.destroy()
@@ -185,15 +367,26 @@ class ContinuousListeningService : Service() {
         } catch (_: Exception) {
         }
         _isRunning.value = false
+        _isAwakeForCommand.value = false
         super.onDestroy()
     }
 
     companion object {
         const val ACTION_STOP = "com.jarvis.assistant.ACTION_STOP_LISTENING"
         const val EXTRA_LANGUAGE_CODE = "language_code"
+        private const val COMMAND_TIMEOUT_MS = 10_000L
 
         private val _isRunning = MutableStateFlow(false)
         val isRunning: StateFlow<Boolean> = _isRunning.asStateFlow()
+
+        private val _isAwakeForCommand = MutableStateFlow(false)
+        val isAwakeForCommand: StateFlow<Boolean> = _isAwakeForCommand.asStateFlow()
+
+        private val _lastError = MutableStateFlow<String?>(null)
+        val lastError: StateFlow<String?> = _lastError.asStateFlow()
+
+        private val _wakeTriggered = MutableSharedFlow<Unit>(extraBufferCapacity = 4)
+        val wakeTriggered: SharedFlow<Unit> = _wakeTriggered.asSharedFlow()
 
         private val _recognizedCommands = MutableSharedFlow<String>(extraBufferCapacity = 8)
         val recognizedCommands: SharedFlow<String> = _recognizedCommands.asSharedFlow()

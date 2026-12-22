@@ -38,6 +38,7 @@ class JarvisRepositoryRobolectricTest {
         repo.saveSettings(
             AppSettings(
                 voiceOutputEnabled = false,
+                customVoiceEnabled = false,
                 voiceLanguage = VoiceLanguage.UR_PK,
                 speechSpeed = 1.2f,
                 speechPitch = 0.9f,
@@ -47,9 +48,19 @@ class JarvisRepositoryRobolectricTest {
         )
         val loaded = repo.loadSettings()
         assertEquals(false, loaded.voiceOutputEnabled)
+        assertEquals(false, loaded.customVoiceEnabled)
         assertEquals(VoiceLanguage.UR_PK, loaded.voiceLanguage)
         assertEquals(true, loaded.oledBlackTheme)
         assertEquals(JarvisConfig.DEFAULT_WORKER_URL, loaded.workerUrl)
+    }
+
+    @Test
+    fun `custom jarvis_voice mp3 resource exists in raw`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val stream = context.resources.openRawResource(R.raw.jarvis_voice)
+        stream.use { input ->
+            assertTrue(input.read() >= 0)
+        }
     }
 
     @Test
@@ -59,12 +70,19 @@ class JarvisRepositoryRobolectricTest {
 
         val session = ConversationSession(
             title = "Test Chat",
-            messages = listOf(ChatMessage(role = ChatRole.USER, content = "Salam JARVIS"))
+            messages = listOf(
+                ChatMessage(
+                    role = ChatRole.USER,
+                    content = "Salam JARVIS",
+                    audioClipKey = "jarvis_voice"
+                )
+            )
         )
         repo.saveSessions(listOf(session))
         val loadedSessions = repo.loadSessions()
         assertEquals(1, loadedSessions.size)
         assertEquals("Salam JARVIS", loadedSessions.first().messages.first().content)
+        assertEquals("jarvis_voice", loadedSessions.first().messages.first().audioClipKey)
 
         val memory = MemoryItem(
             title = "Language",

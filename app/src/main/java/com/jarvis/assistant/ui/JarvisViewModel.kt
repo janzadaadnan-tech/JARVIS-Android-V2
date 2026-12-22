@@ -21,6 +21,7 @@ import com.jarvis.assistant.data.model.PhoneActionResult
 import com.jarvis.assistant.data.model.ReminderItem
 import com.jarvis.assistant.data.model.RepeatInterval
 import com.jarvis.assistant.data.model.VoiceLanguage
+import com.jarvis.assistant.data.model.VoicePlaybackSource
 import com.jarvis.assistant.data.repository.JarvisRepository
 import com.jarvis.assistant.domain.MediaAction
 import com.jarvis.assistant.domain.NaturalCommandParser
@@ -30,6 +31,7 @@ import com.jarvis.assistant.network.ApiResult
 import com.jarvis.assistant.network.JarvisApiClient
 import com.jarvis.assistant.reminder.ReminderScheduler
 import com.jarvis.assistant.voice.ContinuousListeningService
+import com.jarvis.assistant.voice.CustomVoiceCatalog
 import com.jarvis.assistant.voice.VoiceAssistantManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -58,11 +60,16 @@ data class JarvisUiState(
     val mediaVolumePercent: Int = 50,
     val isListening: Boolean = false,
     val isSpeaking: Boolean = false,
+    val activeVoiceSource: VoicePlaybackSource = VoicePlaybackSource.NONE,
+    val activeAudioMessageId: String? = null,
+    val hasReplayableAudio: Boolean = true,
     val isProcessing: Boolean = false,
     val partialTranscript: String = "",
     val audioLevel: Float = 0f,
     val ttsNote: String? = null,
     val continuousServiceRunning: Boolean = false,
+    val wakeWordAwake: Boolean = false,
+    val batteryOptimizationIgnored: Boolean = true,
     val pendingConfirmation: PendingConfirmation? = null,
     val bannerMessage: String? = null,
     val showHistorySheet: Boolean = false,
@@ -98,7 +105,12 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
 
     private fun loadInitialState() {
         val settings = repo.loadSettings()
-        voiceManager.configureVoice(settings.voiceLanguage, settings.speechSpeed, settings.speechPitch)
+        voiceManager.configureVoice(
+            language = settings.voiceLanguage,
+            rate = settings.speechSpeed,
+            pitch = settings.speechPitch,
+            useCustomVoice = settings.customVoiceEnabled
+        )
 
         val savedSessions = repo.loadSessions()
         val initialSession = savedSessions.firstOrNull() ?: createWelcomeSession()
@@ -117,6 +129,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                 reminders = reminders,
                 torchBrightnessSupported = phoneControl.supportsTorchBrightness(),
                 mediaVolumePercent = phoneControl.getMediaVolumePercent(),
+                batteryOptimizationIgnored = phoneControl.isIgnoringBatteryOptimizations(),
                 isHardwareEncrypted = repo.isEncryptionHardwareBacked
             )
         }
@@ -128,7 +141,8 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
             messages = listOf(
                 ChatMessage(
                     role = ChatRole.ASSISTANT,
-                    content = "Welcome back. I am JARVIS, ready to assist you in English, Urdu, Roman Urdu, or Hindi. Tap the microphone or type a command below."
+                    content = CustomVoiceCatalog.WELCOME_TRANSCRIPT,
+                    audioClipKey = CustomVoiceCatalog.WELCOME_CLIP_KEY
                 )
             )
         )
@@ -160,12 +174,45 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                 _uiState.update { it.copy(ttsNote = note) }
             }
         }
+        viewModelScope.launch {
+            voiceManager.activeSource.collect { source ->
+                _uiState.update { it.copy(activeVoiceSource = source) }
+            }
+        }
+        viewModelScope.launch {
+            voiceManager.activeMessageId.collect { msgId ->
+                _uiState.update { it.copy(activeAudioMessageId = msgId) }
+            }
+        }
+        viewModelScope.launch {
+            voiceManager.hasReplayableAudio.collect { canReplay ->
+                _uiState.update { it.copy(hasReplayableAudio = canReplay) }
+            }
+        }
     }
 
     private fun observeContinuousService() {
         viewModelScope.launch {
             ContinuousListeningService.isRunning.collect { running ->
                 _uiState.update { it.copy(continuousServiceRunning = running) }
+            }
+        }
+        viewModelScope.launch {
+            ContinuousListeningService.isAwakeForCommand.collect { awake ->
+                _uiState.update { it.copy(wakeWordAwake = awake) }
+            }
+        }
+        viewModelScope.launch {
+            ContinuousListeningService.lastError.collect { errorMsg ->
+                if (!errorMsg.isNullOrBlank()) {
+                    showBanner(errorMsg)
+                }
+            }
+        }
+        viewModelScope.launch {
+            ContinuousListeningService.wakeTriggered.collect {
+                stopSpeaking()
+                showBanner("Wake word \"Jarvis\" detected — listening for your command…")
             }
         }
         viewModelScope.launch {
@@ -217,8 +264,31 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         voiceManager.stopSpeaking()
     }
 
-    fun speakMessage(text: String) {
-        voiceManager.speak(text, _uiState.value.settings.voiceLanguage)
+    fun speakMessage(message: ChatMessage) {
+        voiceManager.speak(
+            text = message.content,
+            language = _uiState.value.settings.voiceLanguage,
+            messageId = message.id,
+            clipKey = message.audioClipKey
+        )
+    }
+
+    fun playPrimaryVoiceClip() {
+        val welcome = _uiState.value.messages.firstOrNull {
+            it.audioClipKey == CustomVoiceCatalog.WELCOME_CLIP_KEY
+        }
+        if (welcome != null) {
+            speakMessage(welcome)
+        } else {
+            voiceManager.playCustomClip(
+                rawResId = CustomVoiceCatalog.welcomeClip.rawResId,
+                labelText = CustomVoiceCatalog.WELCOME_TRANSCRIPT
+            )
+        }
+    }
+
+    fun replayLastAudio() {
+        voiceManager.replayLast()
     }
 
     fun toggleContinuousListening(enable: Boolean) {
@@ -333,6 +403,9 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
             is ParsedCommand.OpenContacts -> handleActionResult(phoneControl.openContacts())
             is ParsedCommand.CallContact -> {
                 handleActionResult(phoneControl.prepareConfirmedCall(command.target))
+            }
+            is ParsedCommand.SendWhatsApp -> {
+                handleActionResult(phoneControl.prepareWhatsAppConfirmation(command.recipient, command.message))
             }
             is ParsedCommand.SendSms -> {
                 handleActionResult(phoneControl.prepareSmsConfirmation(command.recipient, command.message))
@@ -491,9 +564,23 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     private fun appendAssistantReply(text: String, isError: Boolean = false, speak: Boolean = true) {
-        appendMessage(ChatMessage(role = ChatRole.ASSISTANT, content = text, isError = isError))
+        val matchedClip = if (!isError && _uiState.value.settings.customVoiceEnabled) {
+            CustomVoiceCatalog.findClipForText(text)
+        } else null
+        val msg = ChatMessage(
+            role = ChatRole.ASSISTANT,
+            content = text,
+            isError = isError,
+            audioClipKey = matchedClip?.key
+        )
+        appendMessage(msg)
         if (speak && !isError && _uiState.value.settings.voiceOutputEnabled) {
-            voiceManager.speak(text, _uiState.value.settings.voiceLanguage)
+            voiceManager.speak(
+                text = msg.content,
+                language = _uiState.value.settings.voiceLanguage,
+                messageId = msg.id,
+                clipKey = msg.audioClipKey
+            )
         }
     }
 
@@ -523,13 +610,23 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         _uiState.update { it.copy(pendingConfirmation = null) }
     }
 
-    fun confirmPendingAction() {
+    fun confirmPendingAction(editedMessage: String? = null) {
         val pending = _uiState.value.pendingConfirmation ?: return
         _uiState.update { it.copy(pendingConfirmation = null) }
 
         when (pending) {
             is PendingConfirmation.PhoneCall -> {
                 handleActionResult(phoneControl.executeConfirmedCall(pending.phoneNumber))
+            }
+            is PendingConfirmation.SendWhatsApp -> {
+                val finalMessage = editedMessage ?: pending.messageBody
+                handleActionResult(
+                    phoneControl.executeOpenWhatsAppChat(
+                        recipientLabel = pending.recipientLabel,
+                        rawPhoneNumber = pending.phoneNumber,
+                        messageBody = finalMessage
+                    )
+                )
             }
             is PendingConfirmation.PrepareSms -> {
                 handleActionResult(phoneControl.executePreparedSms(pending.phoneNumber, pending.messageBody))
@@ -689,10 +786,24 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun openBatteryOptimizationSettings() {
+        notifyActionResult(phoneControl.openBatteryOptimizationSettings())
+        refreshBatteryOptimizationStatus()
+    }
+
+    fun refreshBatteryOptimizationStatus() {
+        _uiState.update {
+            it.copy(batteryOptimizationIgnored = phoneControl.isIgnoringBatteryOptimizations())
+        }
+    }
+
     fun refreshDeviceInfo() {
         val info = phoneControl.getDeviceInfo()
         _uiState.update {
-            val next = it.copy(deviceInfo = info)
+            val next = it.copy(
+                deviceInfo = info,
+                batteryOptimizationIgnored = phoneControl.isIgnoringBatteryOptimizations()
+            )
             next.copy(status = computeStatus(next))
         }
     }
@@ -719,12 +830,24 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     fun updateSettings(transform: (AppSettings) -> AppSettings) {
         val next = transform(_uiState.value.settings)
         repo.saveSettings(next)
-        voiceManager.configureVoice(next.voiceLanguage, next.speechSpeed, next.speechPitch)
+        voiceManager.configureVoice(
+            language = next.voiceLanguage,
+            rate = next.speechSpeed,
+            pitch = next.speechPitch,
+            useCustomVoice = next.customVoiceEnabled
+        )
         _uiState.update { it.copy(settings = next) }
     }
 
     fun setVoiceLanguage(language: VoiceLanguage) {
         updateSettings { it.copy(voiceLanguage = language) }
+    }
+
+    fun testCustomVoice() {
+        voiceManager.playCustomClip(
+            rawResId = CustomVoiceCatalog.welcomeClip.rawResId,
+            labelText = CustomVoiceCatalog.WELCOME_TRANSCRIPT
+        )
     }
 
     fun testVoice() {

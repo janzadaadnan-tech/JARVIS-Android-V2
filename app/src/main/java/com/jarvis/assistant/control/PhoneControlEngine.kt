@@ -260,13 +260,141 @@ class PhoneControlEngine(private val context: Context) {
         )
     }
 
+    fun findWhatsAppPackage(): String? {
+        val pm = context.packageManager
+        val candidates = listOf("com.whatsapp", "com.whatsapp.w4b")
+        return candidates.firstOrNull { pkg ->
+            try {
+                pm.getLaunchIntentForPackage(pkg) != null
+            } catch (_: Exception) {
+                false
+            }
+        }
+    }
+
+    fun isWhatsAppInstalled(): Boolean = findWhatsAppPackage() != null
+
+    fun prepareWhatsAppConfirmation(recipient: String, message: String): PhoneActionResult {
+        if (!isWhatsAppInstalled()) {
+            return PhoneActionResult.Failed(
+                "WhatsApp is not installed on this device. Please install WhatsApp or WhatsApp Business first."
+            )
+        }
+
+        val cleanedRecipient = recipient.trim()
+        val isPhoneInput = cleanedRecipient.all { it.isDigit() || it in "+- ()" } &&
+            cleanedRecipient.count { it.isDigit() } >= 7
+
+        if (isPhoneInput) {
+            val normalized = normalizePhoneForWhatsApp(cleanedRecipient)
+            if (normalized.length < 7) {
+                return PhoneActionResult.Failed(
+                    "The phone number \"$cleanedRecipient\" looks invalid. Please include a valid number with country code."
+                )
+            }
+            return PhoneActionResult.RequiresConfirmation(
+                PendingConfirmation.SendWhatsApp(
+                    recipientLabel = cleanedRecipient,
+                    phoneNumber = normalized,
+                    messageBody = message.trim()
+                )
+            )
+        }
+
+        val resolved = resolveContactNumber(cleanedRecipient)
+        return when {
+            resolved != null -> {
+                val normalized = normalizePhoneForWhatsApp(resolved.second)
+                PhoneActionResult.RequiresConfirmation(
+                    PendingConfirmation.SendWhatsApp(
+                        recipientLabel = resolved.first,
+                        phoneNumber = normalized,
+                        messageBody = message.trim()
+                    )
+                )
+            }
+            !hasPermission(Manifest.permission.READ_CONTACTS) -> {
+                PhoneActionResult.NeedsPermission(
+                    Manifest.permission.READ_CONTACTS,
+                    "Contacts permission is needed to find \"$cleanedRecipient\" for WhatsApp. Please grant Contacts permission or say the phone number."
+                )
+            }
+            else -> {
+                PhoneActionResult.Failed(
+                    "I couldn't find a contact named \"$cleanedRecipient\" with a phone number. Check the name or say the phone number directly."
+                )
+            }
+        }
+    }
+
+    fun executeOpenWhatsAppChat(
+        recipientLabel: String,
+        rawPhoneNumber: String,
+        messageBody: String
+    ): PhoneActionResult {
+        val waPackage = findWhatsAppPackage()
+            ?: return PhoneActionResult.Failed(
+                "WhatsApp is not installed on this device. Nothing was sent."
+            )
+
+        val digits = normalizePhoneForWhatsApp(rawPhoneNumber)
+        if (digits.length < 7) {
+            return PhoneActionResult.Failed(
+                "Please provide a valid phone number (with country code, e.g. 923001234567) for $recipientLabel. Nothing was sent."
+            )
+        }
+
+        val trimmedMsg = messageBody.trim()
+        val urlBuilder = StringBuilder("https://api.whatsapp.com/send?phone=").append(Uri.encode(digits))
+        if (trimmedMsg.isNotEmpty()) {
+            urlBuilder.append("&text=").append(Uri.encode(trimmedMsg))
+        }
+
+        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(urlBuilder.toString())).apply {
+            setPackage(waPackage)
+        }
+
+        return if (startActivitySafe(intent)) {
+            val statusDetail = if (trimmedMsg.isNotEmpty()) {
+                "with your drafted message prefilled"
+            } else {
+                "ready for your message"
+            }
+            PhoneActionResult.Success(
+                "Opened WhatsApp chat for $recipientLabel (+$digits) $statusDetail. Please review and press Send in WhatsApp — JARVIS has not sent it automatically."
+            )
+        } else {
+            PhoneActionResult.Failed(
+                "Android could not open the WhatsApp chat for $recipientLabel. Please make sure WhatsApp is enabled and try again."
+            )
+        }
+    }
+
+    fun isIgnoringBatteryOptimizations(): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            val pm = context.getSystemService(Context.POWER_SERVICE) as? android.os.PowerManager
+            pm?.isIgnoringBatteryOptimizations(context.packageName) ?: false
+        } else {
+            true
+        }
+    }
+
+    fun openBatteryOptimizationSettings(): PhoneActionResult {
+        val intent = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+        return if (startActivitySafe(intent)) {
+            PhoneActionResult.Success("Opened Battery Optimization settings. Set JARVIS to 'Unrestricted' so Hands-Free wake word stays reliable.")
+        } else {
+            openSetting(SystemSettingType.GENERAL)
+        }
+    }
+
     fun executePreparedSms(phoneNumber: String, messageBody: String): PhoneActionResult {
         val uri = Uri.parse("smsto:${Uri.encode(phoneNumber)}")
         val intent = Intent(Intent.ACTION_SENDTO, uri).apply {
             putExtra("sms_body", messageBody)
         }
         return if (startActivitySafe(intent)) {
-            PhoneActionResult.Success("SMS app opened with your prepared message.")
+            PhoneActionResult.Success("SMS app opened with your drafted message. Please review and tap Send in your SMS app.")
         } else {
             PhoneActionResult.Failed("No SMS app available on this device.")
         }
@@ -488,6 +616,23 @@ class PhoneControlEngine(private val context: Context) {
             }
         } catch (_: Exception) {
             false
+        }
+    }
+
+    companion object {
+        /**
+         * Normalizes phone numbers to digits-only international format expected by WhatsApp deep links.
+         * Example: "+92 300-1234567" -> "923001234567", "00923001234567" -> "923001234567",
+         * "03001234567" (Pakistan mobile local) -> "923001234567".
+         */
+        fun normalizePhoneForWhatsApp(raw: String): String {
+            var digits = raw.filter { it.isDigit() }
+            if (digits.startsWith("00")) {
+                digits = digits.drop(2)
+            } else if (digits.length == 11 && digits.startsWith("03")) {
+                digits = "92" + digits.drop(1)
+            }
+            return digits
         }
     }
 }

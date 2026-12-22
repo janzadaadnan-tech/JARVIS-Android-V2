@@ -13,7 +13,8 @@ data class ChatMessage(
     val content: String,
     val timestamp: Long = System.currentTimeMillis(),
     val isError: Boolean = false,
-    val statusNote: String? = null
+    val statusNote: String? = null,
+    val audioClipKey: String? = null
 )
 
 data class ConversationSession(
@@ -82,8 +83,15 @@ enum class JarvisTab(val label: String) {
     SETTINGS("Settings")
 }
 
+enum class VoicePlaybackSource(val label: String) {
+    NONE(""),
+    CUSTOM_MP3("ElevenLabs MP3"),
+    SYSTEM_TTS("Android TTS")
+}
+
 data class AppSettings(
     val voiceOutputEnabled: Boolean = true,
+    val customVoiceEnabled: Boolean = true,
     val voiceLanguage: VoiceLanguage = VoiceLanguage.EN_US,
     val speechSpeed: Float = 1.0f,
     val speechPitch: Float = 1.0f,
@@ -139,6 +147,16 @@ sealed class PendingConfirmation {
         override val title: String = "Confirm SMS Message"
         override val description: String =
             "Open your SMS app to send \"$messageBody\" to $recipientLabel${if (phoneNumber.isNotBlank()) " ($phoneNumber)" else ""}?"
+    }
+
+    data class SendWhatsApp(
+        val recipientLabel: String,
+        val phoneNumber: String,
+        val messageBody: String
+    ) : PendingConfirmation() {
+        override val title: String = "Review WhatsApp Message"
+        override val description: String =
+            "JARVIS will open WhatsApp chat for $recipientLabel ($phoneNumber) with your message prefilled. You must review and tap Send in WhatsApp."
     }
 
     data class CreateCalendarEvent(

@@ -23,6 +23,7 @@ sealed class ParsedCommand {
     data object OpenDialer : ParsedCommand()
     data object OpenContacts : ParsedCommand()
     data class CallContact(val target: String) : ParsedCommand()
+    data class SendWhatsApp(val recipient: String, val message: String) : ParsedCommand()
     data class SendSms(val recipient: String, val message: String) : ParsedCommand()
     data class SetAlarm(val hour: Int, val minute: Int, val label: String) : ParsedCommand()
     data class CreateReminder(
@@ -109,6 +110,9 @@ object NaturalCommandParser {
 
         // Share text
         parseShare(cleaned)?.let { return it }
+
+        // WhatsApp messaging (before SMS/call/open-app so "Hussain ko WhatsApp message karo" never hits AI fallback)
+        parseWhatsApp(cleaned)?.let { return it }
 
         // SMS (before generic open app/call)
         parseSms(cleaned)?.let { return it }
@@ -238,6 +242,70 @@ object NaturalCommandParser {
             val target = cleaned.substringBefore("ko call").trim()
             if (target.isNotEmpty()) return ParsedCommand.CallContact(target)
         }
+        return null
+    }
+
+    private fun parseWhatsApp(cleaned: String): ParsedCommand? {
+        if (!cleaned.contains("whatsapp", ignoreCase = true) && !cleaned.contains("واٹس ایپ")) return null
+        if (cleaned.trim().equals("open whatsapp", ignoreCase = true) ||
+            cleaned.trim().equals("whatsapp kholo", ignoreCase = true) ||
+            cleaned.trim().equals("launch whatsapp", ignoreCase = true) ||
+            cleaned.trim().equals("whatsapp", ignoreCase = true)
+        ) {
+            return null
+        }
+
+        // Roman Urdu with optional message: "Hussain ko WhatsApp message karo salam" / "Hussain ko WhatsApp par message bhejo ..."
+        val urRegex = Regex(
+            """^(.+?)\s+ko\s+(?:whatsapp|واٹس\s*ایپ)\s*(?:par|pe|mein|me)?\s*(?:message|msg|sms)?\s*(?:bhejo|bhej\s*do|karo|kar\s*do|send\s*karo|likho|karna\s*hai)(?:\s+(?:ke|keh|saying|:)?\s*(.+))?$""",
+            RegexOption.IGNORE_CASE
+        )
+        urRegex.find(cleaned)?.let { match ->
+            val recipient = match.groupValues[1].trim()
+            val message = match.groupValues[2].trim()
+            if (recipient.isNotEmpty()) {
+                return ParsedCommand.SendWhatsApp(recipient = recipient, message = message)
+            }
+        }
+
+        // English: "send WhatsApp message to Hussain saying hello" / "send WhatsApp to Hussain"
+        val enSendRegex = Regex(
+            """^(?:send\s+)?(?:a\s+)?whatsapp(?:\s+(?:message|msg|text))?\s+to\s+(.+?)(?:\s+(?:saying|that|:)\s+(.+))?$""",
+            RegexOption.IGNORE_CASE
+        )
+        enSendRegex.find(cleaned)?.let { match ->
+            val recipient = match.groupValues[1].trim()
+            val message = match.groupValues[2].trim()
+            if (recipient.isNotEmpty()) {
+                return ParsedCommand.SendWhatsApp(recipient = recipient, message = message)
+            }
+        }
+
+        // English: "message Hussain on WhatsApp saying hello" / "text Hussain on WhatsApp"
+        val enMsgOnWaRegex = Regex(
+            """^(?:send\s+)?(?:message|msg|text)\s+(.+?)\s+on\s+whatsapp(?:\s+(?:saying|that|:)\s+(.+))?$""",
+            RegexOption.IGNORE_CASE
+        )
+        enMsgOnWaRegex.find(cleaned)?.let { match ->
+            val recipient = match.groupValues[1].trim()
+            val message = match.groupValues[2].trim()
+            if (recipient.isNotEmpty()) {
+                return ParsedCommand.SendWhatsApp(recipient = recipient, message = message)
+            }
+        }
+
+        // Short form: "WhatsApp Hussain hello" / "WhatsApp Hussain: hello"
+        val shortRegex = Regex(
+            """^whatsapp\s+(?:message\s+)?([a-zA-Z0-9+]+)(?:[:\s]+(.+))?$""",
+            RegexOption.IGNORE_CASE
+        )
+        shortRegex.find(cleaned)?.let { match ->
+            val recipient = match.groupValues[1].trim()
+            if (recipient.lowercase() !in setOf("kholo", "open", "on", "chat", "message", "app")) {
+                return ParsedCommand.SendWhatsApp(recipient = recipient, message = match.groupValues[2].trim())
+            }
+        }
+
         return null
     }
 

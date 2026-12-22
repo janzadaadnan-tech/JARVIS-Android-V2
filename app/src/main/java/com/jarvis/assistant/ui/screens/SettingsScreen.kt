@@ -65,6 +65,8 @@ fun SettingsScreen(
     state: JarvisUiState,
     onUpdateSettings: ((AppSettings) -> AppSettings) -> Unit,
     onToggleContinuousListening: (Boolean) -> Unit,
+    onOpenBatteryOptimization: () -> Unit,
+    onPlayCustomVoice: () -> Unit,
     onTestVoice: () -> Unit,
     onUpdateWorkerUrl: (String) -> Boolean,
     onCheckBackend: () -> Unit,
@@ -105,9 +107,16 @@ fun SettingsScreen(
             SettingsCard(title = "Voice Assistant") {
                 ToggleRow(
                     title = "Speak Responses Automatically",
-                    subtitle = "Use Android Text-to-Speech for replies",
+                    subtitle = "Automatically play voice output for JARVIS replies",
                     checked = settings.voiceOutputEnabled,
                     onCheckedChange = { enabled -> onUpdateSettings { it.copy(voiceOutputEnabled = enabled) } }
+                )
+
+                ToggleRow(
+                    title = "Use ElevenLabs MP3 Voice",
+                    subtitle = "Uses jarvis_voice.mp3 for matching replies and Android TTS as fallback",
+                    checked = settings.customVoiceEnabled,
+                    onCheckedChange = { enabled -> onUpdateSettings { it.copy(customVoiceEnabled = enabled) } }
                 )
 
                 Text("Language", style = MaterialTheme.typography.titleSmall)
@@ -141,23 +150,50 @@ fun SettingsScreen(
                     valueRange = 0.7f..1.4f
                 )
 
+                Button(
+                    onClick = onPlayCustomVoice,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("play_custom_mp3_button")
+                ) {
+                    Icon(Icons.Filled.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Play jarvis_voice.mp3")
+                }
+
                 OutlinedButton(
                     onClick = onTestVoice,
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("test_voice_button")
                 ) {
-                    Icon(Icons.Filled.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Icon(Icons.AutoMirrored.Filled.VolumeUp, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text("Test Voice Output")
+                    Text("Test TTS Fallback")
                 }
 
                 ToggleRow(
-                    title = "Continuous Listening",
-                    subtitle = "Runs a visible foreground service with persistent Stop notification",
+                    title = "Hands-Free Mode (\"Jarvis\" Wake Word)",
+                    subtitle = "Listens on-device for \"Jarvis\" with a visible microphone notification. Audio is only sent to AI after wake activation.",
                     checked = state.continuousServiceRunning,
                     onCheckedChange = onToggleContinuousListening
                 )
+
+                if (!state.batteryOptimizationIgnored) {
+                    OutlinedButton(
+                        onClick = onOpenBatteryOptimization,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("battery_optimization_button")
+                    ) {
+                        Text("Allow Unrestricted Battery for Hands-Free")
+                    }
+                    Text(
+                        "Android may pause background wake-word listening unless battery optimization is set to Unrestricted for JARVIS.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
             }
         }
 

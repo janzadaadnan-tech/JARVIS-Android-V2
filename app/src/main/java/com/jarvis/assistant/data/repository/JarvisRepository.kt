@@ -34,6 +34,7 @@ class JarvisRepository(context: Context) {
         val safeUrl = JarvisConfig.normalizeHttpsUrl(rawUrl) ?: JarvisConfig.DEFAULT_WORKER_URL
         return AppSettings(
             voiceOutputEnabled = settingsPrefs.getBoolean(KEY_VOICE_ENABLED, true),
+            customVoiceEnabled = settingsPrefs.getBoolean(KEY_CUSTOM_VOICE_ENABLED, true),
             voiceLanguage = lang,
             speechSpeed = settingsPrefs.getFloat(KEY_SPEECH_SPEED, 1.0f).coerceIn(0.6f, 1.6f),
             speechPitch = settingsPrefs.getFloat(KEY_SPEECH_PITCH, 1.0f).coerceIn(0.7f, 1.4f),
@@ -48,6 +49,7 @@ class JarvisRepository(context: Context) {
         val safeUrl = JarvisConfig.normalizeHttpsUrl(settings.workerUrl) ?: JarvisConfig.DEFAULT_WORKER_URL
         settingsPrefs.edit()
             .putBoolean(KEY_VOICE_ENABLED, settings.voiceOutputEnabled)
+            .putBoolean(KEY_CUSTOM_VOICE_ENABLED, settings.customVoiceEnabled)
             .putString(KEY_VOICE_LANG, settings.voiceLanguage.code)
             .putFloat(KEY_SPEECH_SPEED, settings.speechSpeed.coerceIn(0.6f, 1.6f))
             .putFloat(KEY_SPEECH_PITCH, settings.speechPitch.coerceIn(0.7f, 1.4f))
@@ -83,7 +85,8 @@ class JarvisRepository(context: Context) {
                                     content = m.optString("content"),
                                     timestamp = m.optLong("timestamp"),
                                     isError = m.optBoolean("isError", false),
-                                    statusNote = m.optString("statusNote").takeIf { it.isNotBlank() }
+                                    statusNote = m.optString("statusNote").takeIf { it.isNotBlank() },
+                                    audioClipKey = m.optString("audioClipKey").takeIf { it.isNotBlank() }
                                 )
                             )
                         }
@@ -120,6 +123,7 @@ class JarvisRepository(context: Context) {
                         put("timestamp", msg.timestamp)
                         put("isError", msg.isError)
                         msg.statusNote?.let { put("statusNote", it) }
+                        msg.audioClipKey?.let { put("audioClipKey", it) }
                     })
                 }
                 put("messages", msgs)
@@ -243,6 +247,7 @@ class JarvisRepository(context: Context) {
 
     companion object {
         private const val KEY_VOICE_ENABLED = "voice_enabled"
+        private const val KEY_CUSTOM_VOICE_ENABLED = "custom_voice_enabled"
         private const val KEY_VOICE_LANG = "voice_language"
         private const val KEY_SPEECH_SPEED = "speech_speed"
         private const val KEY_SPEECH_PITCH = "speech_pitch"

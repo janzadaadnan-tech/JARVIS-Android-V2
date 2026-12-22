@@ -33,8 +33,11 @@ import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Replay
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.StopCircle
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.AssistChipDefaults
@@ -73,6 +76,7 @@ import com.jarvis.assistant.data.model.ChatMessage
 import com.jarvis.assistant.data.model.ChatRole
 import com.jarvis.assistant.data.model.ConversationSession
 import com.jarvis.assistant.data.model.VoiceLanguage
+import com.jarvis.assistant.data.model.VoicePlaybackSource
 import com.jarvis.assistant.ui.JarvisUiState
 import com.jarvis.assistant.ui.components.JarvisOrb
 import com.jarvis.assistant.ui.components.VoiceWaveform
@@ -91,9 +95,12 @@ fun ChatScreen(
     state: JarvisUiState,
     onMicClick: () -> Unit,
     onStopSpeaking: () -> Unit,
+    onPlayVoiceClip: () -> Unit,
+    onReplayAudio: () -> Unit,
+    onToggleHandsFree: (Boolean) -> Unit,
     onSendMessage: (String) -> Unit,
     onRetryLast: () -> Unit,
-    onSpeakMessage: (String) -> Unit,
+    onSpeakMessage: (ChatMessage) -> Unit,
     onShareMessage: (String) -> Unit,
     onSaveMemory: (String) -> Unit,
     onLanguageSelected: (VoiceLanguage) -> Unit,
@@ -239,6 +246,8 @@ fun ChatScreen(
                         state.partialTranscript.isNotBlank() -> state.partialTranscript
                         state.isListening -> "Listening… speak naturally"
                         state.isProcessing -> "Thinking via Groq Llama…"
+                        state.isSpeaking && state.activeVoiceSource != VoicePlaybackSource.NONE ->
+                            "Speaking • ${state.activeVoiceSource.label}"
                         state.isSpeaking -> "Speaking response…"
                         else -> "Tap the core to speak"
                     }
@@ -267,6 +276,68 @@ fun ChatScreen(
                             )
                         }
                     }
+                }
+            }
+            // Dedicated Voice Playback Bar: Play, Stop, Replay
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                FilterChip(
+                    selected = state.continuousServiceRunning,
+                    onClick = { onToggleHandsFree(!state.continuousServiceRunning) },
+                    label = {
+                        Text(
+                            text = when {
+                                state.wakeWordAwake -> "AWAKE"
+                                state.continuousServiceRunning -> "HANDS-FREE ON"
+                                else -> "HANDS-FREE"
+                            },
+                            style = MaterialTheme.typography.labelSmall
+                        )
+                    },
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.22f),
+                        selectedLabelColor = MaterialTheme.colorScheme.primary
+                    ),
+                    modifier = Modifier.testTag("hands_free_chip")
+                )
+                Spacer(modifier = Modifier.weight(1f))
+                IconButton(
+                    onClick = onPlayVoiceClip,
+                    modifier = Modifier.testTag("voice_play_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.PlayArrow,
+                        contentDescription = "Play JARVIS voice",
+                        tint = JarvisCyan
+                    )
+                }
+                IconButton(
+                    onClick = onStopSpeaking,
+                    enabled = state.isSpeaking,
+                    modifier = Modifier.testTag("voice_stop_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Stop,
+                        contentDescription = "Stop voice playback",
+                        tint = if (state.isSpeaking) JarvisRose else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
+                    )
+                }
+                IconButton(
+                    onClick = onReplayAudio,
+                    enabled = state.hasReplayableAudio,
+                    modifier = Modifier.testTag("voice_replay_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Replay,
+                        contentDescription = "Replay last voice response",
+                        tint = if (state.hasReplayableAudio) MaterialTheme.colorScheme.primary
+                        else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
+                    )
                 }
             }
         }
@@ -310,7 +381,10 @@ fun ChatScreen(
             items(state.messages, key = { it.id }) { message ->
                 ChatMessageBubble(
                     message = message,
-                    onSpeak = { onSpeakMessage(message.content) },
+                    isCurrentlyPlaying = state.isSpeaking && state.activeAudioMessageId == message.id,
+                    onPlay = { onSpeakMessage(message) },
+                    onStop = onStopSpeaking,
+                    onReplay = { onSpeakMessage(message) },
                     onCopy = {
                         clipboard.setText(AnnotatedString(message.content))
                         onCopied("Copied to clipboard")
@@ -428,7 +502,10 @@ fun ChatScreen(
 @Composable
 private fun ChatMessageBubble(
     message: ChatMessage,
-    onSpeak: () -> Unit,
+    isCurrentlyPlaying: Boolean,
+    onPlay: () -> Unit,
+    onStop: () -> Unit,
+    onReplay: () -> Unit,
     onCopy: () -> Unit,
     onShare: () -> Unit,
     onSaveMemory: () -> Unit,
@@ -471,8 +548,10 @@ private fun ChatMessageBubble(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
+                    val badge = if (!isUser && message.audioClipKey != null) "JARVIS • MP3"
+                    else if (isUser) "YOU" else "JARVIS"
                     Text(
-                        text = if (isUser) "YOU" else "JARVIS",
+                        text = badge,
                         style = MaterialTheme.typography.labelSmall,
                         color = if (isUser) MaterialTheme.colorScheme.primary else JarvisCyan
                     )
@@ -503,10 +582,24 @@ private fun ChatMessageBubble(
                                 Text("Retry")
                             }
                         } else {
-                            IconButton(onClick = onSpeak) {
+                            IconButton(
+                                onClick = if (isCurrentlyPlaying) onStop else onPlay,
+                                modifier = Modifier.testTag("message_play_stop_button")
+                            ) {
                                 Icon(
-                                    Icons.AutoMirrored.Filled.VolumeUp,
-                                    contentDescription = "Read aloud",
+                                    imageVector = if (isCurrentlyPlaying) Icons.Filled.Stop else Icons.Filled.PlayArrow,
+                                    contentDescription = if (isCurrentlyPlaying) "Stop playback" else "Play response",
+                                    tint = if (isCurrentlyPlaying) JarvisRose else MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                            IconButton(
+                                onClick = onReplay,
+                                modifier = Modifier.testTag("message_replay_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Replay,
+                                    contentDescription = "Replay response",
                                     tint = MaterialTheme.colorScheme.primary,
                                     modifier = Modifier.size(18.dp)
                                 )
