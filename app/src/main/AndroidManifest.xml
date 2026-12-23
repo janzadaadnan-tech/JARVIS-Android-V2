@@ -174,6 +174,31 @@
                 android:resource="@xml/file_paths" />
         </provider>
 
+        <!-- Quick Settings tile to summon JARVIS voice mode from the notification shade -->
+        <service
+            android:name=".quickaccess.JarvisQuickTileService"
+            android:exported="true"
+            android:icon="@drawable/ic_tile_jarvis"
+            android:label="@string/qs_tile_label"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
+
+        <!-- Compact home screen widget with task summary and quick actions -->
+        <receiver
+            android:name=".quickaccess.JarvisAppWidgetProvider"
+            android:exported="true"
+            android:label="@string/widget_title">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/jarvis_widget_info" />
+        </receiver>
+
     </application>
 
 </manifest>

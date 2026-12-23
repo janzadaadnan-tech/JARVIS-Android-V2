@@ -26,10 +26,12 @@ import com.jarvis.assistant.data.model.VoicePlaybackSource
 import com.jarvis.assistant.data.repository.JarvisRepository
 import com.jarvis.assistant.domain.MediaAction
 import com.jarvis.assistant.domain.NaturalCommandParser
+import com.jarvis.assistant.domain.OfflineAssistantEngine
 import com.jarvis.assistant.domain.ParsedCommand
 import com.jarvis.assistant.domain.SystemSettingType
 import com.jarvis.assistant.network.ApiResult
 import com.jarvis.assistant.network.JarvisApiClient
+import com.jarvis.assistant.quickaccess.JarvisAppWidgetProvider
 import com.jarvis.assistant.reminder.ReminderScheduler
 import com.jarvis.assistant.update.AppUpdateManager
 import com.jarvis.assistant.update.AppUpdateState
@@ -599,8 +601,33 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
             is ParsedCommand.OpenCalculator -> {
                 handleActionResult(phoneControl.openCalculator())
             }
+            is ParsedCommand.MorningBriefing -> {
+                runMorningBriefing()
+            }
+            is ParsedCommand.Calculate -> {
+                val evaluated = OfflineAssistantEngine.evaluateSimpleMath(command.expression)
+                if (evaluated != null) {
+                    appendAssistantReply("Result: ${command.expression.trim()} = $evaluated")
+                } else {
+                    appendAssistantReply(
+                        "I couldn't evaluate \"${command.expression}\". Please check the numbers or operators.",
+                        isError = true
+                    )
+                }
+            }
             is ParsedCommand.None -> Unit
         }
+    }
+
+    fun runMorningBriefing() {
+        refreshDeviceInfo()
+        val s = _uiState.value
+        val briefing = OfflineAssistantEngine.buildMorningBriefing(
+            deviceInfo = s.deviceInfo,
+            reminders = s.reminders,
+            memories = s.memories
+        )
+        appendAssistantReply(briefing)
     }
 
     private fun handleActionResult(result: PhoneActionResult, retryCommand: ParsedCommand? = null) {
@@ -640,10 +667,20 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                     status = AssistantStatus.OFFLINE
                 )
             }
-            appendAssistantReply(
-                "You appear to be offline. Local phone controls, reminders, and saved memories still work. Reconnect to chat with JARVIS AI.",
-                isError = true
+            val offlineReply = OfflineAssistantEngine.tryOfflineReply(
+                rawPrompt = userPrompt,
+                deviceInfo = currentState.deviceInfo,
+                reminders = currentState.reminders,
+                memories = currentState.memories
             )
+            if (offlineReply != null) {
+                appendAssistantReply(offlineReply, isError = false)
+            } else {
+                appendAssistantReply(
+                    "You appear to be offline. Local phone controls, morning briefing, reminders, simple math, and saved memories still work. Reconnect to chat with JARVIS AI.",
+                    isError = true
+                )
+            }
             return
         }
 
@@ -682,7 +719,18 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                             status = if (result.isOffline) AssistantStatus.OFFLINE else AssistantStatus.ERROR
                         )
                     }
-                    appendAssistantReply(result.message, isError = true)
+                    val latestState = _uiState.value
+                    val offlineReply = OfflineAssistantEngine.tryOfflineReply(
+                        rawPrompt = userPrompt,
+                        deviceInfo = latestState.deviceInfo,
+                        reminders = latestState.reminders,
+                        memories = latestState.memories
+                    )
+                    if (offlineReply != null) {
+                        appendAssistantReply(offlineReply, isError = false)
+                    } else {
+                        appendAssistantReply(result.message, isError = true)
+                    }
                 }
             }
         }
@@ -868,6 +916,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
             ReminderScheduler.schedule(getApplication(), item)
         }
         _uiState.update { it.copy(reminders = updated) }
+        JarvisAppWidgetProvider.refreshAll(getApplication())
     }
 
     fun updateReminder(updatedItem: ReminderItem) {
@@ -881,6 +930,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
             ReminderScheduler.schedule(getApplication(), updatedItem)
         }
         _uiState.update { it.copy(reminders = updated) }
+        JarvisAppWidgetProvider.refreshAll(getApplication())
     }
 
     fun toggleReminderCompleted(id: String) {
@@ -895,6 +945,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         val updated = _uiState.value.reminders.filterNot { it.id == id }
         repo.saveReminders(updated)
         _uiState.update { it.copy(reminders = updated) }
+        JarvisAppWidgetProvider.refreshAll(getApplication())
     }
     // endregion
 

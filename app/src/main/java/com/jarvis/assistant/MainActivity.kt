@@ -1,6 +1,7 @@
 package com.jarvis.assistant
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
@@ -45,6 +46,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
@@ -54,6 +56,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.jarvis.assistant.data.model.JarvisTab
+import com.jarvis.assistant.quickaccess.JarvisQuickAccess
 import com.jarvis.assistant.ui.JarvisViewModel
 import com.jarvis.assistant.ui.components.ConfirmationDialog
 import com.jarvis.assistant.ui.screens.ChatScreen
@@ -66,16 +69,38 @@ import com.jarvis.assistant.ui.theme.JarvisSurfaceBorder
 import com.jarvis.assistant.ui.theme.JarvisTheme
 
 class MainActivity : ComponentActivity() {
+    private val pendingLaunchAction = mutableStateOf<String?>(null)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        consumeLaunchAction(intent)
         setContent {
             val vm: JarvisViewModel = viewModel()
             val state by vm.uiState.collectAsStateWithLifecycle()
 
             JarvisTheme(oledBlack = state.settings.oledBlackTheme) {
-                JarvisRootApp(vm = vm, state = state)
+                JarvisRootApp(
+                    vm = vm,
+                    state = state,
+                    launchAction = pendingLaunchAction.value,
+                    onLaunchActionConsumed = { pendingLaunchAction.value = null }
+                )
             }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        consumeLaunchAction(intent)
+    }
+
+    private fun consumeLaunchAction(intent: Intent?) {
+        val action = intent?.getStringExtra(JarvisQuickAccess.EXTRA_LAUNCH_ACTION)
+        if (!action.isNullOrBlank()) {
+            pendingLaunchAction.value = action
+            intent.removeExtra(JarvisQuickAccess.EXTRA_LAUNCH_ACTION)
         }
     }
 }
@@ -83,7 +108,9 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun JarvisRootApp(
     vm: JarvisViewModel,
-    state: com.jarvis.assistant.ui.JarvisUiState
+    state: com.jarvis.assistant.ui.JarvisUiState,
+    launchAction: String? = null,
+    onLaunchActionConsumed: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val snackbarHostState = remember { SnackbarHostState() }
@@ -135,6 +162,28 @@ private fun JarvisRootApp(
         state.bannerMessage?.let { msg ->
             snackbarHostState.showSnackbar(msg)
             vm.dismissBanner()
+        }
+    }
+
+    LaunchedEffect(launchAction) {
+        val action = launchAction ?: return@LaunchedEffect
+        onLaunchActionConsumed()
+        when (action) {
+            JarvisQuickAccess.ACTION_VOICE_LISTEN -> {
+                vm.selectTab(JarvisTab.CHAT)
+                if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                    vm.startVoiceListening()
+                } else {
+                    micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                }
+            }
+            JarvisQuickAccess.ACTION_MORNING_BRIEFING -> {
+                vm.selectTab(JarvisTab.CHAT)
+                vm.runMorningBriefing()
+            }
+            JarvisQuickAccess.ACTION_OPEN_CONTROLS -> {
+                vm.selectTab(JarvisTab.CONTROLS)
+            }
         }
     }
 
@@ -253,7 +302,8 @@ private fun JarvisRootApp(
                     onNewChat = vm::startNewSession,
                     onSelectSession = vm::selectSession,
                     onDeleteSession = vm::deleteSession,
-                    onCopied = vm::toastShort
+                    onCopied = vm::toastShort,
+                    onOpenTab = vm::selectTab
                 )
                 JarvisTab.CONTROLS -> ControlsScreen(
                     state = state,

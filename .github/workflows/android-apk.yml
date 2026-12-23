@@ -36,6 +36,26 @@ jobs:
       JARVIS_KEY_PASSWORD: ${{ secrets.JARVIS_KEY_PASSWORD }}
 
     steps:
+      - name: Check required signing secrets
+        run: |
+          set -euo pipefail
+          MISSING=0
+          for NAME in JARVIS_KEYSTORE_BASE64 JARVIS_KEYSTORE_PASSWORD JARVIS_KEY_ALIAS JARVIS_KEY_PASSWORD; do
+            if [ -z "${!NAME:-}" ]; then
+              echo "  [MISSING] $NAME"
+              MISSING=1
+            else
+              echo "  [SET]     $NAME"
+            fi
+          done
+          if [ "$MISSING" -ne 0 ]; then
+            echo ""
+            echo "ERROR: Missing one or more GitHub Repository Secrets for APK signing."
+            echo "Add them in GitHub: Settings -> Secrets and variables -> Actions -> New repository secret"
+            echo "Do NOT generate a new random key — reuse the existing repository keystore so in-place updates keep working."
+            exit 1
+          fi
+
       - name: Checkout
         uses: actions/checkout@v4
 
@@ -44,6 +64,45 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
+
+      - name: Restore and verify persistent signing keystore
+        id: keystore
+        run: |
+          set -euo pipefail
+          KS_PATH="$RUNNER_TEMP/jarvis-signing.keystore"
+          # Strip accidental spaces or line breaks from pasted base64 secrets before decoding.
+          if ! printf '%s' "$JARVIS_KEYSTORE_BASE64" | tr -d ' \t\r\n' | base64 --decode > "$KS_PATH" || [ ! -s "$KS_PATH" ]; then
+            echo "ERROR: JARVIS_KEYSTORE_BASE64 could not be decoded into a valid keystore file."
+            exit 1
+          fi
+          chmod 600 "$KS_PATH"
+
+          if ! KEYTOOL_OUT="$(LC_ALL=C keytool -list -v -keystore "$KS_PATH" -storepass "$JARVIS_KEYSTORE_PASSWORD" -alias "$JARVIS_KEY_ALIAS" 2>&1)"; then
+            echo "ERROR: Could not open keystore or find alias '$JARVIS_KEY_ALIAS'."
+            echo "Double-check JARVIS_KEYSTORE_PASSWORD and JARVIS_KEY_ALIAS in GitHub Secrets."
+            exit 1
+          fi
+
+          CERT_SHA256="$(printf '%s\n' "$KEYTOOL_OUT" | awk -F'SHA256: ' '/SHA256:/{print $2; exit}' | tr -d ' \r\n:' | tr '[:lower:]' '[:upper:]')"
+          if [ -z "$CERT_SHA256" ]; then
+            echo "ERROR: Could not read SHA-256 certificate fingerprint for alias '$JARVIS_KEY_ALIAS'."
+            exit 1
+          fi
+
+          if [ -n "${EXPECTED_CERT_SHA256:-}" ]; then
+            EXPECTED_CLEAN="$(printf '%s' "$EXPECTED_CERT_SHA256" | tr -d ' \t\r\n:' | tr '[:lower:]' '[:upper:]')"
+            if [ "$CERT_SHA256" != "$EXPECTED_CLEAN" ]; then
+              echo "ERROR: Signing certificate SHA-256 mismatch!"
+              echo "  Keystore SHA-256: $CERT_SHA256"
+              echo "  Expected SHA-256: $EXPECTED_CLEAN"
+              echo "Refusing to sign with a different certificate so existing app updates are never broken."
+              exit 1
+            fi
+          fi
+
+          echo "JARVIS_KEYSTORE_PATH=$KS_PATH" >> "$GITHUB_ENV"
+          echo "cert_sha256=$CERT_SHA256" >> "$GITHUB_OUTPUT"
+          echo "Verified keystore signing cert SHA-256: ${CERT_SHA256:0:8}...${CERT_SHA256: -8}"
 
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
@@ -91,50 +150,6 @@ jobs:
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "Resolved release: $TAG (versionName=$VERSION_NAME, versionCode=$VERSION_CODE, previous=$PREV_CODE)"
 
-      - name: Restore persistent signing keystore
-        id: keystore
-        run: |
-          set -euo pipefail
-          if [ -z "${JARVIS_KEYSTORE_BASE64:-}" ] || [ -z "${JARVIS_KEYSTORE_PASSWORD:-}" ] || \
-             [ -z "${JARVIS_KEY_ALIAS:-}" ] || [ -z "${JARVIS_KEY_PASSWORD:-}" ]; then
-            echo "ERROR: Missing signing secrets."
-            echo "Configure these 4 GitHub Repository Secrets so every release uses the exact same signing key:"
-            echo "  - JARVIS_KEYSTORE_BASE64"
-            echo "  - JARVIS_KEYSTORE_PASSWORD"
-            echo "  - JARVIS_KEY_ALIAS"
-            echo "  - JARVIS_KEY_PASSWORD"
-            echo "Optional safeguard secret:"
-            echo "  - JARVIS_EXPECTED_CERT_SHA256"
-            echo "Refusing to generate a new random key because that would break in-place app updates."
-            exit 1
-          fi
-
-          KS_PATH="$RUNNER_TEMP/jarvis-signing.keystore"
-          echo "$JARVIS_KEYSTORE_BASE64" | base64 --decode > "$KS_PATH"
-          chmod 600 "$KS_PATH"
-
-          CERT_SHA256="$(keytool -list -v -keystore "$KS_PATH" -storepass "$JARVIS_KEYSTORE_PASSWORD" -alias "$JARVIS_KEY_ALIAS" \
-            | awk -F'SHA256: ' '/SHA256:/{print $2; exit}' | tr -d ':' | tr '[:lower:]' '[:upper:]')"
-
-          if [ -z "$CERT_SHA256" ]; then
-            echo "ERROR: Could not read signing certificate for alias '$JARVIS_KEY_ALIAS'. Check keystore secrets."
-            exit 1
-          fi
-
-          if [ -n "${EXPECTED_CERT_SHA256:-}" ]; then
-            EXPECTED_CLEAN="$(echo "$EXPECTED_CERT_SHA256" | tr -d ': ' | tr '[:lower:]' '[:upper:]')"
-            if [ "$CERT_SHA256" != "$EXPECTED_CLEAN" ]; then
-              echo "ERROR: Signing certificate SHA-256 mismatch!"
-              echo "  Keystore SHA-256: $CERT_SHA256"
-              echo "  Expected SHA-256: $EXPECTED_CLEAN"
-              exit 1
-            fi
-          fi
-
-          echo "JARVIS_KEYSTORE_PATH=$KS_PATH" >> "$GITHUB_ENV"
-          echo "cert_sha256=$CERT_SHA256" >> "$GITHUB_OUTPUT"
-          echo "Verified keystore signing cert SHA-256: ${CERT_SHA256:0:8}...${CERT_SHA256: -8}"
-
       - name: Run unit tests
         run: gradle testDebugUnitTest --no-daemon
 
@@ -156,7 +171,7 @@ jobs:
 
           APKSIGNER="$(find "$ANDROID_SDK_ROOT/build-tools" -name apksigner | sort | tail -n1)"
           "$APKSIGNER" verify --verbose "$SRC_APK" > /dev/null
-          APK_CERT="$( "$APKSIGNER" verify --print-certs "$SRC_APK" | awk -F'SHA-256 digest: ' '/SHA-256 digest:/{print $2; exit}' | tr '[:lower:]' '[:upper:]')"
+          APK_CERT="$("$APKSIGNER" verify --print-certs "$SRC_APK" | awk -F'SHA-256 digest: ' '/SHA-256 digest:/{print $2; exit}' | tr -d ' \r\n:' | tr '[:lower:]' '[:upper:]')"
 
           if [ "$APK_CERT" != "${{ steps.keystore.outputs.cert_sha256 }}" ]; then
             echo "ERROR: Built APK certificate ($APK_CERT) does not match keystore certificate!"

@@ -56,6 +56,8 @@ sealed class ParsedCommand {
     data class OpenMaps(val query: String) : ParsedCommand()
     data class WebSearch(val query: String) : ParsedCommand()
     data object OpenCalculator : ParsedCommand()
+    data object MorningBriefing : ParsedCommand()
+    data class Calculate(val expression: String) : ParsedCommand()
     data object StopSpeaking : ParsedCommand()
     data object None : ParsedCommand()
 }
@@ -159,6 +161,16 @@ object NaturalCommandParser {
         }
         if (text in setOf("open settings", "settings", "setting kholo", "settings kholo", "android settings", "سیٹنگز", "सेटिंग्स", "सेटिंग खोलो", "सेटिंग्स खोलो")) {
             return ParsedCommand.OpenSetting(SystemSettingType.GENERAL)
+        }
+
+        // Morning briefing (works 100% locally and offline)
+        if (matchesAny(text, listOf("morning briefing", "morning brief", "daily briefing", "daily brief", "brief me", "my briefing", "good morning", "subah ki brief", "aaj ka plan", "आज का प्लान"))) {
+            return ParsedCommand.MorningBriefing
+        }
+
+        // Fast safe local arithmetic (works offline)
+        if (OfflineAssistantEngine.evaluateSimpleMath(cleaned) != null) {
+            return ParsedCommand.Calculate(cleaned)
         }
 
         // Termux-style quick phone utilities (time/date, vibrate, ringer mode, clipboard, calculator, maps, web search)

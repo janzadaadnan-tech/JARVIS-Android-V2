@@ -86,6 +86,7 @@ import com.jarvis.assistant.data.model.AssistantStatus
 import com.jarvis.assistant.data.model.ChatMessage
 import com.jarvis.assistant.data.model.ChatRole
 import com.jarvis.assistant.data.model.ConversationSession
+import com.jarvis.assistant.data.model.JarvisTab
 import com.jarvis.assistant.data.model.VoiceLanguage
 import com.jarvis.assistant.data.model.VoicePlaybackSource
 import com.jarvis.assistant.ui.JarvisUiState
@@ -121,6 +122,7 @@ fun ChatScreen(
     onSelectSession: (String) -> Unit,
     onDeleteSession: (String) -> Unit,
     onCopied: (String) -> Unit,
+    onOpenTab: (JarvisTab) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var inputText by remember { mutableStateOf("") }
@@ -372,6 +374,7 @@ fun ChatScreen(
         // Quick command chips
         val quickPrompts = remember {
             listOf(
+                "Morning briefing",
                 "Battery status",
                 "Flashlight on",
                 "Open Wi-Fi settings",
@@ -399,6 +402,10 @@ fun ChatScreen(
         }
 
         // Conversation list
+        val lastAssistantMessageId = remember(state.messages) {
+            state.messages.lastOrNull { it.role == ChatRole.ASSISTANT }?.id
+        }
+        val showRetryChip = state.status == AssistantStatus.OFFLINE || state.status == AssistantStatus.ERROR
         LazyColumn(
             state = listState,
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
@@ -413,6 +420,8 @@ fun ChatScreen(
                     isCurrentlyPlaying = state.isSpeaking && state.activeAudioMessageId == message.id,
                     isCurrentlySynthesizing = state.isSynthesizingVoice && state.activeAudioMessageId == message.id,
                     activeVoiceSource = if (state.activeAudioMessageId == message.id) state.activeVoiceSource else VoicePlaybackSource.NONE,
+                    isLatestAssistant = message.role == ChatRole.ASSISTANT && message.id == lastAssistantMessageId,
+                    showRetryChip = showRetryChip,
                     onPlay = { onSpeakMessage(message) },
                     onStop = onStopSpeaking,
                     onReplay = { onSpeakMessage(message) },
@@ -422,7 +431,9 @@ fun ChatScreen(
                     },
                     onShare = { onShareMessage(message.content) },
                     onSaveMemory = { onSaveMemory(message.content) },
-                    onRetry = onRetryLast
+                    onRetry = onRetryLast,
+                    onFollowUpPrompt = onSendMessage,
+                    onOpenTab = onOpenTab
                 )
             }
         }
@@ -552,13 +563,17 @@ private fun ChatMessageBubble(
     isCurrentlyPlaying: Boolean,
     isCurrentlySynthesizing: Boolean,
     activeVoiceSource: VoicePlaybackSource,
+    isLatestAssistant: Boolean,
+    showRetryChip: Boolean,
     onPlay: () -> Unit,
     onStop: () -> Unit,
     onReplay: () -> Unit,
     onCopy: () -> Unit,
     onShare: () -> Unit,
     onSaveMemory: () -> Unit,
-    onRetry: () -> Unit
+    onRetry: () -> Unit,
+    onFollowUpPrompt: (String) -> Unit,
+    onOpenTab: (JarvisTab) -> Unit
 ) {
     val isUser = message.role == ChatRole.USER
     val timeLabel = remember(message.timestamp) {
@@ -694,6 +709,84 @@ private fun ChatMessageBubble(
                             }
                         }
                     }
+                }
+            }
+        }
+        if (isLatestAssistant && !message.isError) {
+            Spacer(modifier = Modifier.height(6.dp))
+            LazyRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                if (showRetryChip) {
+                    item {
+                        AssistChip(
+                            onClick = onRetry,
+                            label = { Text("Retry AI", style = MaterialTheme.typography.labelSmall) },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Filled.Refresh,
+                                    contentDescription = "Retry AI request",
+                                    modifier = Modifier.size(14.dp),
+                                    tint = JarvisAmber
+                                )
+                            },
+                            colors = AssistChipDefaults.assistChipColors(
+                                containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.85f),
+                                labelColor = JarvisAmber
+                            ),
+                            border = BorderStroke(1.dp, JarvisAmber.copy(alpha = 0.5f)),
+                            modifier = Modifier.testTag("followup_chip_retry")
+                        )
+                    }
+                }
+                item {
+                    AssistChip(
+                        onClick = { onFollowUpPrompt("Morning briefing") },
+                        label = { Text("Morning briefing", style = MaterialTheme.typography.labelSmall) },
+                        colors = AssistChipDefaults.assistChipColors(
+                            containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.85f),
+                            labelColor = MaterialTheme.colorScheme.onSurface
+                        ),
+                        border = BorderStroke(1.dp, JarvisSurfaceBorder),
+                        modifier = Modifier.testTag("followup_chip_briefing")
+                    )
+                }
+                item {
+                    AssistChip(
+                        onClick = { onOpenTab(JarvisTab.CONTROLS) },
+                        label = { Text("Controls", style = MaterialTheme.typography.labelSmall) },
+                        colors = AssistChipDefaults.assistChipColors(
+                            containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.85f),
+                            labelColor = MaterialTheme.colorScheme.onSurface
+                        ),
+                        border = BorderStroke(1.dp, JarvisSurfaceBorder),
+                        modifier = Modifier.testTag("followup_chip_controls")
+                    )
+                }
+                item {
+                    AssistChip(
+                        onClick = { onOpenTab(JarvisTab.TASKS) },
+                        label = { Text("Tasks", style = MaterialTheme.typography.labelSmall) },
+                        colors = AssistChipDefaults.assistChipColors(
+                            containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.85f),
+                            labelColor = MaterialTheme.colorScheme.onSurface
+                        ),
+                        border = BorderStroke(1.dp, JarvisSurfaceBorder),
+                        modifier = Modifier.testTag("followup_chip_tasks")
+                    )
+                }
+                item {
+                    AssistChip(
+                        onClick = { onFollowUpPrompt("Battery status") },
+                        label = { Text("Battery", style = MaterialTheme.typography.labelSmall) },
+                        colors = AssistChipDefaults.assistChipColors(
+                            containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.85f),
+                            labelColor = MaterialTheme.colorScheme.onSurface
+                        ),
+                        border = BorderStroke(1.dp, JarvisSurfaceBorder),
+                        modifier = Modifier.testTag("followup_chip_battery")
+                    )
                 }
             }
         }

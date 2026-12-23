@@ -37,4 +37,13 @@
     <string name="updates_open_releases_button">Open GitHub Releases</string>
     <string name="updates_checking">Checking GitHub Releases…</string>
     <string name="updates_preserve_data_note">Updates install over the existing app via Android\'s installer — your memories, tasks, chats, and settings stay intact when signed with the same key.</string>
+    <string name="qs_tile_label">Ask JARVIS</string>
+    <string name="qs_tile_subtitle">Tap to speak</string>
+    <string name="widget_title">J.A.R.V.I.S</string>
+    <string name="widget_subtitle_badge">QUICK ACCESS</string>
+    <string name="widget_description">Show pending tasks and jump straight to JARVIS voice, morning briefing, or phone controls.</string>
+    <string name="widget_default_status">Ready for voice commands</string>
+    <string name="widget_action_speak">Speak</string>
+    <string name="widget_action_brief">Brief</string>
+    <string name="widget_action_controls">Controls</string>
 </resources>

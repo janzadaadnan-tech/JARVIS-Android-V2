@@ -10,3 +10,4 @@ dist/
 .idea/
 *.jks
 *.keystore
+jarvis-keystore-base64.txt
