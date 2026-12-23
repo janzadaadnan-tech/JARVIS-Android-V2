@@ -1,4 +1,3 @@
-
 name: Deploy JARVIS AI Worker
 
 on:
@@ -11,6 +10,13 @@ on:
       - '.github/workflows/deploy-worker.yml'
   workflow_dispatch:
 
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-jarvis-worker
+  cancel-in-progress: false
+
 jobs:
   deploy:
     runs-on: ubuntu-latest
@@ -19,9 +25,153 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Check Worker syntax
+        run: node --check worker/index.js
+
+      - name: Preflight Cloudflare credentials check (secret-safe)
+        env:
+          CF_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CF_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          node --input-type=module <<'EOF'
+          const rawToken = process.env.CF_TOKEN ?? "";
+          const rawAccountId = process.env.CF_ACCOUNT_ID ?? "";
+          const workerName = "jarvis-ai-backend";
+
+          let failed = false;
+          if (!rawToken.trim()) {
+            console.error("ERROR: GitHub secret CLOUDFLARE_API_TOKEN is missing or empty.");
+            console.error("Fix: Add it under Settings -> Secrets and variables -> Actions -> Repository secrets.");
+            failed = true;
+          } else {
+            if (rawToken !== rawToken.trim() || /\s/.test(rawToken)) {
+              console.error("ERROR: CLOUDFLARE_API_TOKEN contains spaces or newlines. Re-paste only the token value.");
+              failed = true;
+            }
+            if (/^bearer\s+/i.test(rawToken.trim())) {
+              console.error("ERROR: CLOUDFLARE_API_TOKEN must not start with 'Bearer '. Paste only the token itself.");
+              failed = true;
+            }
+            if (/^["'].*["']$/.test(rawToken.trim())) {
+              console.error("ERROR: CLOUDFLARE_API_TOKEN must not be wrapped in quotes.");
+              failed = true;
+            }
+            console.log(`CLOUDFLARE_API_TOKEN length check: ${rawToken.trim().length} characters.`);
+          }
+
+          if (!rawAccountId.trim()) {
+            console.error("ERROR: GitHub secret CLOUDFLARE_ACCOUNT_ID is missing or empty.");
+            console.error("Fix: Copy your 32-character Account ID from Cloudflare Dashboard -> Workers & Pages -> Account ID.");
+            failed = true;
+          } else if (!/^[0-9a-fA-F]{32}$/.test(rawAccountId.trim())) {
+            console.error("ERROR: CLOUDFLARE_ACCOUNT_ID is not a valid 32-character hex ID.");
+            console.error("Fix: Paste the Account ID (32 letters/numbers), not your account name, email, or worker URL.");
+            failed = true;
+          } else {
+            console.log("CLOUDFLARE_ACCOUNT_ID format check: valid 32-char hex ID.");
+          }
+
+          if (failed) process.exit(1);
+
+          const token = rawToken.trim();
+          const accountId = rawAccountId.trim();
+          const authHeaders = { Authorization: `Bearer ${token}` };
+
+          async function checkEndpoint(label, url) {
+            const res = await fetch(url, { headers: authHeaders });
+            let json = null;
+            try { json = await res.json(); } catch {}
+            const codes = Array.isArray(json?.errors)
+              ? json.errors.map((e) => `${e.code}: ${e.message}`).join("; ")
+              : "";
+            const statusText = json?.result?.status ? ` (token status: ${json.result.status})` : "";
+            console.log(`${label}: HTTP ${res.status}, success=${json?.success ?? false}${statusText}${codes ? `, errors=[${codes}]` : ""}`);
+            return { ok: res.ok && json?.success === true, status: res.status, errors: json?.errors || [] };
+          }
+
+          const userVerify = await checkEndpoint("User token verify", "https://api.cloudflare.com/client/v4/user/tokens/verify");
+          const acctVerify = !userVerify.ok
+            ? await checkEndpoint("Account token verify", `https://api.cloudflare.com/client/v4/accounts/${accountId}/tokens/verify`)
+            : { ok: false };
+
+          if (!userVerify.ok && !acctVerify.ok) {
+            console.error("WARNING: Neither user nor account token verify returned success (token may still lack verify scope, continuing to script access check).");
+          }
+
+          const scriptCheck = await checkEndpoint(
+            `Worker script access (${workerName})`,
+            `https://api.cloudflare.com/client/v4/accounts/${accountId}/workers/scripts/${workerName}`
+          );
+          if (!scriptCheck.ok) {
+            console.error("");
+            console.error("CLOUDFLARE AUTH DIAGNOSTIC:");
+            console.error("1. Your API token could not access jarvis-ai-backend on the provided CLOUDFLARE_ACCOUNT_ID.");
+            console.error("2. In Cloudflare Dashboard -> API Tokens, recreate or edit JARVIS-GitHub-Deploy using:");
+            console.error("   - Account -> Workers Scripts -> Edit");
+            console.error("   - Account -> Account Settings -> Read");
+            console.error("   - Account Resources -> Include -> your specific account (or All accounts)");
+            console.error("   - Do NOT restrict to 'Individual Worker' and do NOT add Client IP Address Filtering.");
+            console.error("3. Verify CLOUDFLARE_ACCOUNT_ID belongs to the exact same Cloudflare account as jarvis-ai-backend.");
+            process.exit(1);
+          }
+          EOF
+
       - name: Deploy JARVIS Worker
         uses: cloudflare/wrangler-action@v4
         with:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           command: deploy worker/index.js --name jarvis-ai-backend --keep-vars --compatibility-date=2025-01-01
+
+      - name: Verify live production Worker (/health and /tts route)
+        run: |
+          node --input-type=module <<'EOF'
+          const base = "https://jarvis-ai-backend.jarvisbackend.workers.dev";
+          await new Promise((r) => setTimeout(r, 3000));
+
+          const healthRes = await fetch(`${base}/health`, { cache: "no-store" });
+          const healthText = await healthRes.text();
+          console.log(`GET /health -> HTTP ${healthRes.status}: ${healthText}`);
+
+          let health;
+          try {
+            health = JSON.parse(healthText);
+          } catch {
+            console.error("ERROR: /health did not return valid JSON.");
+            process.exit(1);
+          }
+
+          if (health.status !== "ok" || typeof health.ttsConfigured !== "boolean") {
+            console.error("ERROR: Live Worker is still running a legacy script instead of the new worker/index.js.");
+            process.exit(1);
+          }
+          console.log(`Live provider: ${health.provider}, chat configured: ${health.configured}, ttsConfigured: ${health.ttsConfigured}`);
+
+          // Non-destructive /tts route check (empty text returns 400 without consuming ElevenLabs credits)
+          const ttsRes = await fetch(`${base}/tts`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ text: "" })
+          });
+          const ttsText = await ttsRes.text();
+          console.log(`POST /tts (empty-text probe, 0 credits) -> HTTP ${ttsRes.status}: ${ttsText}`);
+
+          if (ttsRes.status === 200 && ttsText.includes("JARVIS Gemini backend online")) {
+            console.error("ERROR: /tts still hit legacy Worker handler.");
+            process.exit(1);
+          }
+          if (health.ttsConfigured === false || ttsRes.status === 503) {
+            console.error("WARNING: Worker deployed, but ELEVENLABS_API_KEY and/or ELEVENLABS_VOICE_ID is missing or invalid in Cloudflare.");
+            process.exit(1);
+          }
+          if (ttsRes.status !== 400 && ttsRes.status !== 401) {
+            console.error(`ERROR: Unexpected /tts probe status HTTP ${ttsRes.status}.`);
+            process.exit(1);
+          }
+          console.log("SUCCESS: Updated Worker deployed and /tts endpoint is live with ElevenLabs secrets detected.");
+          EOF
