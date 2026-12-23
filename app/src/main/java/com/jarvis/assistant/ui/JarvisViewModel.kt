@@ -56,6 +56,9 @@ data class JarvisUiState(
     val workerTtsConfigured: Boolean? = null,
     val workerProvider: String = "none",
     val workerIsLegacyHealth: Boolean = false,
+    val isTestingBackend: Boolean = false,
+    val backendTestMessage: String? = null,
+    val backendTestSucceeded: Boolean? = null,
     val pendingPermissionRequest: String? = null,
     val settings: AppSettings = AppSettings(),
     val sessions: List<ConversationSession> = emptyList(),
@@ -146,23 +149,32 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     private fun loadInitialState() {
-        val settings = repo.loadSettings()
-        voiceManager.configureVoice(
-            language = settings.voiceLanguage,
-            rate = settings.speechSpeed,
-            pitch = settings.speechPitch,
-            useCustomVoice = settings.customVoiceEnabled
-        )
+        val settings = runCatching { repo.loadSettings() }.getOrElse { AppSettings() }
+        runCatching {
+            voiceManager.configureVoice(
+                language = settings.voiceLanguage,
+                rate = settings.speechSpeed,
+                pitch = settings.speechPitch,
+                useCustomVoice = settings.customVoiceEnabled
+            )
+        }
 
-        val savedSessions = repo.loadSessions()
+        val savedSessions = runCatching { repo.loadSessions() }.getOrElse { emptyList() }
         val initialSession = savedSessions.firstOrNull() ?: createWelcomeSession()
         val allSessions = if (savedSessions.isEmpty()) listOf(initialSession) else savedSessions
 
-        val memories = repo.loadMemories()
-        val reminders = repo.loadReminders()
+        val memories = runCatching { repo.loadMemories() }.getOrElse { emptyList() }
+        val reminders = runCatching { repo.loadReminders() }.getOrElse { emptyList() }
 
-        val (vName, vCode) = updateManager.getInstalledVersionInfo()
-        val certShort = AppUpdateManager.formatCertFingerprintShort(updateManager.getInstalledCertSha256())
+        val (vName, vCode) = runCatching { updateManager.getInstalledVersionInfo() }.getOrElse { "2.1" to 3 }
+        val certShort = runCatching {
+            AppUpdateManager.formatCertFingerprintShort(updateManager.getInstalledCertSha256())
+        }.getOrElse { "Unavailable" }
+        val torchBrightness = runCatching { phoneControl.supportsTorchBrightness() }.getOrElse { false }
+        val mediaVolume = runCatching { phoneControl.getMediaVolumePercent() }.getOrElse { 50 }
+        val batteryIgnored = runCatching { phoneControl.isIgnoringBatteryOptimizations() }.getOrElse { true }
+        val hardwareEncrypted = runCatching { repo.isEncryptionHardwareBacked }.getOrElse { false }
+        val canInstall = runCatching { updateManager.canRequestPackageInstalls() }.getOrElse { false }
 
         _uiState.update {
             it.copy(
@@ -172,14 +184,14 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                 messages = initialSession.messages,
                 memories = memories,
                 reminders = reminders,
-                torchBrightnessSupported = phoneControl.supportsTorchBrightness(),
-                mediaVolumePercent = phoneControl.getMediaVolumePercent(),
-                batteryOptimizationIgnored = phoneControl.isIgnoringBatteryOptimizations(),
-                isHardwareEncrypted = repo.isEncryptionHardwareBacked,
+                torchBrightnessSupported = torchBrightness,
+                mediaVolumePercent = mediaVolume,
+                batteryOptimizationIgnored = batteryIgnored,
+                isHardwareEncrypted = hardwareEncrypted,
                 installedVersionName = vName,
                 installedVersionCode = vCode,
                 installedCertSha256Short = certShort,
-                canInstallUnknownApps = updateManager.canRequestPackageInstalls()
+                canInstallUnknownApps = canInstall
             )
         }
     }
@@ -658,31 +670,6 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
 
     private fun sendToAiBackend(userPrompt: String) {
         val currentState = _uiState.value
-        val onlineNow = phoneControl.getNetworkStatus().second
-        if (!onlineNow) {
-            lastFailedPrompt = userPrompt
-            _uiState.update {
-                it.copy(
-                    backendReachable = false,
-                    status = AssistantStatus.OFFLINE
-                )
-            }
-            val offlineReply = OfflineAssistantEngine.tryOfflineReply(
-                rawPrompt = userPrompt,
-                deviceInfo = currentState.deviceInfo,
-                reminders = currentState.reminders,
-                memories = currentState.memories
-            )
-            if (offlineReply != null) {
-                appendAssistantReply(offlineReply, isError = false)
-            } else {
-                appendAssistantReply(
-                    "You appear to be offline. Local phone controls, morning briefing, reminders, simple math, and saved memories still work. Reconnect to chat with JARVIS AI.",
-                    isError = true
-                )
-            }
-            return
-        }
 
         _uiState.update {
             it.copy(
@@ -727,9 +714,9 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                         memories = latestState.memories
                     )
                     if (offlineReply != null) {
-                        appendAssistantReply(offlineReply, isError = false)
+                        appendAssistantReply(offlineReply, isError = false, speak = false)
                     } else {
-                        appendAssistantReply(result.message, isError = true)
+                        appendAssistantReply(result.message, isError = true, speak = false)
                     }
                 }
             }
@@ -1014,17 +1001,44 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    fun pingBackendHealth() {
+    fun pingBackendHealth(showFeedback: Boolean = false) {
+        if (showFeedback) {
+            _uiState.update {
+                it.copy(
+                    isTestingBackend = true,
+                    backendTestMessage = "Testing /health endpoint…",
+                    backendTestSucceeded = null
+                )
+            }
+        }
         viewModelScope.launch {
             val health = apiClient.checkHealthDetailed(_uiState.value.settings.workerUrl)
+            val resultMessage = if (health.reachable) {
+                val base = "Connected (${health.httpCode}): status=${health.statusLabel ?: "ok"}, " +
+                    "provider=${health.provider}, chat=${if (health.chatConfigured) "OK" else "OFF"}, " +
+                    "TTS=${if (health.ttsConfigured) "ON" else "OFF"}"
+                if (health.isLegacyHealthFormat) "$base (legacy /health — deploy worker/index.js for /tts)" else base
+            } else {
+                health.errorMessage ?: "Could not reach backend /health endpoint."
+            }
             _uiState.update {
                 val next = it.copy(
                     backendReachable = health.reachable,
                     workerTtsConfigured = if (health.reachable) health.ttsConfigured else null,
                     workerProvider = if (health.reachable) health.provider else "none",
-                    workerIsLegacyHealth = health.reachable && health.isLegacyHealthFormat
+                    workerIsLegacyHealth = health.reachable && health.isLegacyHealthFormat,
+                    isTestingBackend = false,
+                    backendTestMessage = if (showFeedback || !health.reachable) resultMessage else it.backendTestMessage,
+                    backendTestSucceeded = if (showFeedback || !health.reachable) {
+                        health.reachable && !health.isLegacyHealthFormat
+                    } else {
+                        it.backendTestSucceeded
+                    }
                 )
                 next.copy(status = computeStatus(next))
+            }
+            if (showFeedback) {
+                showBanner(resultMessage)
             }
         }
     }
@@ -1076,12 +1090,13 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
 
     fun updateWorkerUrl(rawUrl: String): Boolean {
         val normalized = JarvisConfig.normalizeHttpsUrl(rawUrl)
+            ?.let { JarvisConfig.resolveWorkerUrl(it) }
         if (normalized == null) {
             showBanner("Please enter a valid HTTPS backend URL.")
             return false
         }
         updateSettings { it.copy(workerUrl = normalized) }
-        pingBackendHealth()
+        pingBackendHealth(showFeedback = true)
         showBanner("Backend URL updated.")
         return true
     }

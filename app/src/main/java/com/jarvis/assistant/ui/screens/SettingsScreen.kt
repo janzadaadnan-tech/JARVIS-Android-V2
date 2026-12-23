@@ -327,8 +327,26 @@ fun SettingsScreen(
                         Text("Reset")
                     }
                 }
-                OutlinedButton(onClick = onCheckBackend, modifier = Modifier.fillMaxWidth()) {
-                    Text("Test Connection")
+                OutlinedButton(
+                    onClick = onCheckBackend,
+                    enabled = !state.isTestingBackend,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("test_connection_button")
+                ) {
+                    Text(if (state.isTestingBackend) "Testing Connection…" else "Test Connection")
+                }
+                state.backendTestMessage?.let { testMsg ->
+                    Text(
+                        text = testMsg,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = when (state.backendTestSucceeded) {
+                            true -> JarvisEmerald
+                            false -> JarvisRose
+                            null -> MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                        modifier = Modifier.testTag("test_connection_result")
+                    )
                 }
                 Text(
                     "No API keys are stored inside the APK. Groq, Gemini, and ElevenLabs credentials stay protected inside the Cloudflare Worker.",

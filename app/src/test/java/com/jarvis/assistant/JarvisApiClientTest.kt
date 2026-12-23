@@ -106,4 +106,40 @@ class JarvisApiClientTest {
         assertTrue(healthNullProvider.reachable)
         assertEquals("none", healthNullProvider.provider)
     }
+
+    @Test
+    fun `parses detailed health status errors and edge cases`() {
+        val modernHealth = JarvisApiClient.parseHealthResponse(
+            200,
+            """{"status":"ok","service":"JARVIS AI Backend","configured":true,"provider":"gemini","ttsConfigured":true}"""
+        )
+        assertTrue(modernHealth.reachable)
+        assertEquals(200, modernHealth.httpCode)
+        assertEquals("ok", modernHealth.statusLabel)
+        assertEquals("gemini", modernHealth.provider)
+        assertTrue(modernHealth.chatConfigured)
+        assertTrue(modernHealth.ttsConfigured)
+        assertNull(modernHealth.errorMessage)
+
+        val failedHealth = JarvisApiClient.parseHealthResponse(
+            502,
+            """{"error":"Upstream gateway failure"}"""
+        )
+        assertTrue(!failedHealth.reachable)
+        assertEquals(502, failedHealth.httpCode)
+        assertEquals("Upstream gateway failure", failedHealth.errorMessage)
+
+        val embeddedError = JarvisApiClient.parseResponse(200, """{"error":"bad request"}""")
+        assertTrue(embeddedError is ApiResult.Error)
+        assertEquals("bad request", (embeddedError as ApiResult.Error).message)
+
+        val nullTtsError = JarvisApiClient.parseTtsError(500, """{"error":null}""")
+        assertTrue(!nullTtsError.message.equals("null", ignoreCase = true))
+        assertTrue(nullTtsError.message.contains("500"))
+
+        assertEquals(
+            "https://jarvis-ai-backend.jarvisbackend.workers.dev",
+            JarvisConfig.resolveWorkerUrl("https://jarvis-ai-backend.jarvisbackend.workers.dev/tts")
+        )
+    }
 }

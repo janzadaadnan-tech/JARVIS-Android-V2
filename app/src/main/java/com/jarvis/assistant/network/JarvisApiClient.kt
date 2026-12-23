@@ -16,6 +16,7 @@ import java.net.NoRouteToHostException
 import java.net.SocketTimeoutException
 import java.net.URL
 import java.net.UnknownHostException
+import javax.net.ssl.SSLException
 
 sealed class ApiResult {
     data class Success(val reply: String) : ApiResult()
@@ -27,7 +28,10 @@ data class HealthStatus(
     val chatConfigured: Boolean = false,
     val ttsConfigured: Boolean = false,
     val provider: String = "none",
-    val isLegacyHealthFormat: Boolean = false
+    val isLegacyHealthFormat: Boolean = false,
+    val httpCode: Int = 0,
+    val statusLabel: String? = null,
+    val errorMessage: String? = null
 )
 
 sealed class TtsResult {
@@ -62,6 +66,7 @@ class JarvisApiClient {
                 setFixedLengthStreamingMode(payloadBytes.size)
                 setRequestProperty("Content-Type", "application/json; charset=utf-8")
                 setRequestProperty("Accept", "application/json")
+                setRequestProperty("User-Agent", USER_AGENT)
             }
 
             connection.outputStream.use { output ->
@@ -93,6 +98,11 @@ class JarvisApiClient {
             )
         } catch (_: SocketTimeoutException) {
             ApiResult.Error("JARVIS backend timed out. Please tap Retry.")
+        } catch (e: SSLException) {
+            ApiResult.Error(
+                "Secure SSL connection failed (${e.localizedMessage ?: "check your phone date & time or network proxy"}).",
+                isOffline = false
+            )
         } catch (e: Exception) {
             ApiResult.Error(
                 "Unable to reach JARVIS backend: ${e.localizedMessage ?: "Network error"}",
@@ -109,10 +119,12 @@ class JarvisApiClient {
         languageCode: String
     ): TtsResult = withContext(Dispatchers.IO) {
         val safeBase = JarvisConfig.normalizeHttpsUrl(workerBaseUrl)
+            ?.let { JarvisConfig.resolveWorkerUrl(it) }
             ?: return@withContext TtsResult.Error("Invalid backend URL. HTTPS is required.")
 
         val payload = buildTtsPayload(text, languageCode)
             ?: return@withContext TtsResult.Error("No text available for voice synthesis.")
+        val payloadBytes = payload.toByteArray(Charsets.UTF_8)
 
         var connection: HttpURLConnection? = null
         try {
@@ -123,12 +135,14 @@ class JarvisApiClient {
                 readTimeout = 22_000
                 doOutput = true
                 useCaches = false
+                setFixedLengthStreamingMode(payloadBytes.size)
                 setRequestProperty("Content-Type", "application/json; charset=utf-8")
                 setRequestProperty("Accept", "audio/mpeg")
+                setRequestProperty("User-Agent", USER_AGENT)
             }
 
             connection.outputStream.use { output ->
-                output.write(payload.toByteArray(Charsets.UTF_8))
+                output.write(payloadBytes)
                 output.flush()
             }
 
@@ -174,6 +188,8 @@ class JarvisApiClient {
             TtsResult.Error("Offline — cannot reach ElevenLabs voice endpoint.")
         } catch (_: SocketTimeoutException) {
             TtsResult.Error("ElevenLabs voice synthesis timed out.")
+        } catch (e: SSLException) {
+            TtsResult.Error("Secure SSL error reaching voice endpoint (${e.localizedMessage ?: "TLS error"}). ")
         } catch (e: Exception) {
             TtsResult.Error("Could not synthesize ElevenLabs voice: ${e.localizedMessage ?: "Network error"}")
         } finally {
@@ -185,33 +201,66 @@ class JarvisApiClient {
 
     suspend fun checkHealthDetailed(workerBaseUrl: String): HealthStatus = withContext(Dispatchers.IO) {
         val safeBase = JarvisConfig.normalizeHttpsUrl(workerBaseUrl)
-            ?: return@withContext HealthStatus(reachable = false)
+            ?.let { JarvisConfig.resolveWorkerUrl(it) }
+            ?: return@withContext HealthStatus(
+                reachable = false,
+                errorMessage = "Invalid backend URL. HTTPS is required."
+            )
         var connection: HttpURLConnection? = null
         try {
             val endpoint = URL(safeBase + JarvisConfig.HEALTH_ENDPOINT)
             connection = (endpoint.openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
-                connectTimeout = 6_000
-                readTimeout = 6_000
+                connectTimeout = 10_000
+                readTimeout = 12_000
                 useCaches = false
+                setRequestProperty("Accept", "application/json")
+                setRequestProperty("User-Agent", USER_AGENT)
             }
             val code = connection.responseCode
-            val body = if (code in 200..299) {
-                connection.inputStream?.use { input ->
-                    BufferedReader(InputStreamReader(input, Charsets.UTF_8)).readText()
-                }.orEmpty()
-            } else {
-                ""
-            }
+            val stream = if (code in 200..299) connection.inputStream else connection.errorStream
+            val body = stream?.use { input ->
+                BufferedReader(InputStreamReader(input, Charsets.UTF_8)).readText()
+            }.orEmpty()
             parseHealthResponse(code, body)
-        } catch (_: Exception) {
-            HealthStatus(reachable = false)
+        } catch (_: UnknownHostException) {
+            HealthStatus(
+                reachable = false,
+                errorMessage = "DNS lookup failed — check your internet connection or Worker URL."
+            )
+        } catch (_: ConnectException) {
+            HealthStatus(
+                reachable = false,
+                errorMessage = "Could not connect to backend server. Check your internet connection."
+            )
+        } catch (_: NoRouteToHostException) {
+            HealthStatus(
+                reachable = false,
+                errorMessage = "No network route to backend server. Check Wi-Fi, mobile data, or VPN."
+            )
+        } catch (_: SocketTimeoutException) {
+            HealthStatus(
+                reachable = false,
+                errorMessage = "Connection timed out waiting for /health response."
+            )
+        } catch (e: SSLException) {
+            HealthStatus(
+                reachable = false,
+                errorMessage = "SSL handshake failed (${e.localizedMessage ?: "verify phone date & time"})."
+            )
+        } catch (e: Exception) {
+            HealthStatus(
+                reachable = false,
+                errorMessage = "Connection check failed: ${e.localizedMessage ?: e::class.java.simpleName}"
+            )
         } finally {
             connection?.disconnect()
         }
     }
 
     companion object {
+        private const val USER_AGENT = "JARVIS-Android-V2"
+
         internal fun buildRequestPayload(
             history: List<ChatMessage>,
             memoryContext: String?
@@ -254,7 +303,21 @@ class JarvisApiClient {
         }
 
         internal fun parseHealthResponse(httpCode: Int, bodyText: String): HealthStatus {
-            if (httpCode !in 200..299) return HealthStatus(reachable = false)
+            if (httpCode !in 200..299) {
+                val serverError = try {
+                    if (bodyText.isNotBlank()) {
+                        val json = JSONObject(bodyText)
+                        if (!json.isNull("error")) json.optString("error").trim().takeIf { it.isNotEmpty() } else null
+                    } else null
+                } catch (_: Exception) {
+                    null
+                }
+                return HealthStatus(
+                    reachable = false,
+                    httpCode = httpCode,
+                    errorMessage = serverError ?: "Backend /health returned HTTP $httpCode."
+                )
+            }
             return try {
                 val json = if (bodyText.isNotBlank()) JSONObject(bodyText) else null
                 val hasModernSchema = json != null && json.has("ttsConfigured") && json.has("configured")
@@ -263,12 +326,19 @@ class JarvisApiClient {
                 } else {
                     "none"
                 }
+                val statusLabel = if (json != null && !json.isNull("status")) {
+                    json.optString("status").trim().takeIf { it.isNotEmpty() }
+                } else {
+                    null
+                }
                 HealthStatus(
                     reachable = true,
                     chatConfigured = json?.optBoolean("configured", true) ?: true,
                     ttsConfigured = json?.optBoolean("ttsConfigured", false) ?: false,
                     provider = providerValue,
-                    isLegacyHealthFormat = !hasModernSchema
+                    isLegacyHealthFormat = !hasModernSchema,
+                    httpCode = httpCode,
+                    statusLabel = statusLabel
                 )
             } catch (_: Exception) {
                 HealthStatus(
@@ -276,7 +346,8 @@ class JarvisApiClient {
                     chatConfigured = true,
                     ttsConfigured = false,
                     provider = "none",
-                    isLegacyHealthFormat = true
+                    isLegacyHealthFormat = true,
+                    httpCode = httpCode
                 )
             }
         }
@@ -287,7 +358,11 @@ class JarvisApiClient {
             } catch (_: Exception) {
                 null
             }
-            val serverMsg = json?.optString("error")?.takeIf { it.isNotBlank() }
+            val serverMsg = if (json != null && !json.isNull("error")) {
+                json.optString("error").trim().takeIf { it.isNotEmpty() }
+            } else {
+                null
+            }
             return when (httpCode) {
                 404 -> TtsResult.Error(
                     "Your Cloudflare Worker doesn't have the /tts endpoint deployed yet — using Android TTS fallback.",
@@ -316,10 +391,15 @@ class JarvisApiClient {
                 } else {
                     ""
                 }
-                return if (reply.isNotEmpty()) {
-                    ApiResult.Success(reply)
+                val embeddedError = if (json != null && !json.isNull("error")) {
+                    json.optString("error").trim().takeIf { it.isNotEmpty() }
                 } else {
-                    ApiResult.Error("Received an empty response from JARVIS backend.")
+                    null
+                }
+                return when {
+                    reply.isNotEmpty() -> ApiResult.Success(reply)
+                    embeddedError != null -> ApiResult.Error(embeddedError)
+                    else -> ApiResult.Error("Received an empty response from JARVIS backend.")
                 }
             }
 

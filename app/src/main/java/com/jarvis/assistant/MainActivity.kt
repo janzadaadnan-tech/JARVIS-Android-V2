@@ -97,7 +97,10 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun consumeLaunchAction(intent: Intent?) {
-        val action = intent?.getStringExtra(JarvisQuickAccess.EXTRA_LAUNCH_ACTION)
+        if (intent == null || (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0) {
+            return
+        }
+        val action = intent.getStringExtra(JarvisQuickAccess.EXTRA_LAUNCH_ACTION)
         if (!action.isNullOrBlank()) {
             pendingLaunchAction.value = action
             intent.removeExtra(JarvisQuickAccess.EXTRA_LAUNCH_ACTION)
@@ -342,7 +345,7 @@ private fun JarvisRootApp(
                     onPlayCustomVoice = vm::testCustomVoice,
                     onTestVoice = vm::testVoice,
                     onUpdateWorkerUrl = vm::updateWorkerUrl,
-                    onCheckBackend = vm::pingBackendHealth,
+                    onCheckBackend = { vm.pingBackendHealth(showFeedback = true) },
                     onRequestPermissions = requestAllOptionalPermissions,
                     onOpenAppSettings = vm::openAppSettings,
                     onCheckForUpdates = vm::checkForAppUpdates,

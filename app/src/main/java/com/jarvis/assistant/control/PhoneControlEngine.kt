@@ -968,17 +968,50 @@ class PhoneControlEngine(private val context: Context) {
     }
 
     fun getNetworkStatus(): Pair<String, Boolean> {
-        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
-            ?: return "Unavailable" to false
-        val network = cm.activeNetwork ?: return "Offline" to false
-        val caps = cm.getNetworkCapabilities(network) ?: return "Offline" to false
+        return try {
+            val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+                ?: return "Unavailable" to false
+
+            val activeCaps = cm.activeNetwork?.let { cm.getNetworkCapabilities(it) }
+            classifyCapabilities(activeCaps)?.let { return it }
+
+            // Fallback: some VPN, dual-SIM, or OEM builds return null activeNetwork while another network is connected.
+            @Suppress("DEPRECATION")
+            val allNetworks = cm.allNetworks
+            for (network in allNetworks) {
+                val caps = try {
+                    cm.getNetworkCapabilities(network)
+                } catch (_: Exception) {
+                    null
+                }
+                classifyCapabilities(caps)?.let { return it }
+            }
+
+            @Suppress("DEPRECATION")
+            val legacyInfo = cm.activeNetworkInfo
+            @Suppress("DEPRECATION")
+            if (legacyInfo != null && legacyInfo.isConnected) {
+                return (legacyInfo.typeName?.takeIf { it.isNotBlank() } ?: "Connected") to true
+            }
+            "Offline" to false
+        } catch (_: SecurityException) {
+            // Do not falsely block network requests if an OEM denies ConnectivityManager inspection.
+            "Unknown" to true
+        } catch (_: Exception) {
+            "Unknown" to true
+        }
+    }
+
+    private fun classifyCapabilities(caps: NetworkCapabilities?): Pair<String, Boolean>? {
+        if (caps == null) return null
         val hasInternet = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+        if (!hasInternet) return null
         return when {
-            caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) && hasInternet -> "Wi-Fi Connected" to true
-            caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) && hasInternet -> "Mobile Data" to true
-            caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) && hasInternet -> "Ethernet" to true
-            hasInternet -> "Connected" to true
-            else -> "Offline" to false
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> "Wi-Fi Connected" to true
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> "Mobile Data" to true
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> "Ethernet" to true
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) -> "VPN Connected" to true
+            else -> "Connected" to true
         }
     }
 

@@ -70,11 +70,36 @@ jobs:
         run: |
           set -euo pipefail
           KS_PATH="$RUNNER_TEMP/jarvis-signing.keystore"
-          # Strip accidental spaces or line breaks from pasted base64 secrets before decoding.
-          if ! printf '%s' "$JARVIS_KEYSTORE_BASE64" | tr -d ' \t\r\n' | base64 --decode > "$KS_PATH" || [ ! -s "$KS_PATH" ]; then
-            echo "ERROR: JARVIS_KEYSTORE_BASE64 could not be decoded into a valid keystore file."
-            exit 1
-          fi
+          # Clean accidental whitespace, UTF-8 BOM, or mobile copy-paste invisible chars,
+          # then decode safely without ever printing secret content.
+          python3 - "$KS_PATH" <<'PY'
+          import base64, os, re, sys
+
+          ks_path = sys.argv[1]
+          raw = os.environ.get("JARVIS_KEYSTORE_BASE64", "")
+          cleaned = raw.replace("\ufeff", "").replace("\u00a0", "").replace("\u200b", "").replace("\u200c", "").replace("\u200d", "")
+          cleaned = re.sub(r"\s+", "", cleaned)
+          invalid_count = len(re.sub(r"[A-Za-z0-9+/=]", "", cleaned))
+
+          print(f"Keystore secret diagnostics: cleaned_length={len(cleaned)}, mod4={len(cleaned) % 4}, invalid_chars={invalid_count}")
+          if not cleaned or invalid_count > 0 or len(cleaned) % 4 != 0:
+              print("ERROR: JARVIS_KEYSTORE_BASE64 contains invalid Base64 characters, labels, or is truncated/incomplete.")
+              print("Re-paste ONLY the single-line contents of debug.keystore.base64 (no filename, quotes, or extra text).")
+              sys.exit(1)
+
+          try:
+              data = base64.b64decode(cleaned, validate=True)
+          except Exception as exc:
+              print(f"ERROR: JARVIS_KEYSTORE_BASE64 failed strict Base64 decoding ({type(exc).__name__}).")
+              sys.exit(1)
+
+          if not data:
+              print("ERROR: Decoded keystore is empty.")
+              sys.exit(1)
+
+          with open(ks_path, "wb") as f:
+              f.write(data)
+          PY
           chmod 600 "$KS_PATH"
 
           if ! KEYTOOL_OUT="$(LC_ALL=C keytool -list -v -keystore "$KS_PATH" -storepass "$JARVIS_KEYSTORE_PASSWORD" -alias "$JARVIS_KEY_ALIAS" 2>&1)"; then

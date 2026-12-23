@@ -11,3 +11,7 @@ dist/
 *.jks
 *.keystore
 jarvis-keystore-base64.txt
+.build-outputs/debug.keystore.base64
+.build-outputs/jarvis-keystore-backup.zip
+.build-outputs/JARVIS_KEYSTORE_BASE64.txt
+JARVIS_KEYSTORE_BASE64.txt
