@@ -68,6 +68,7 @@ enum class VoiceLanguage(
 
 enum class AssistantStatus(val label: String) {
     ONLINE("SYSTEM ONLINE"),
+    STANDBY("HANDS-FREE STANDBY"),
     LISTENING("LISTENING"),
     PROCESSING("PROCESSING"),
     SPEAKING("SPEAKING"),

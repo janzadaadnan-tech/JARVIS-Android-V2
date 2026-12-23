@@ -265,7 +265,8 @@ class ContinuousListeningService : Service() {
                 .orEmpty()
 
             if (best.isEmpty()) {
-                scheduleRestart(800L)
+                // Each recognizer start makes a system beep; keep restarts sparse while idle.
+                scheduleRestart(IDLE_RESTART_MS)
                 return
             }
 
@@ -293,7 +294,7 @@ class ContinuousListeningService : Service() {
                     }
                 } else {
                     // Ignore ambient speech without wake word; never send to backend!
-                    scheduleRestart(700L)
+                    scheduleRestart(IDLE_RESTART_MS)
                 }
             } else {
                 // We are awaiting the command right after the wake word
@@ -402,6 +403,7 @@ class ContinuousListeningService : Service() {
         const val ACTION_STOP = "com.jarvis.assistant.ACTION_STOP_LISTENING"
         const val EXTRA_LANGUAGE_CODE = "language_code"
         private const val COMMAND_TIMEOUT_MS = 10_000L
+        private const val IDLE_RESTART_MS = 2_500L
 
         private val _isRunning = MutableStateFlow(false)
         val isRunning: StateFlow<Boolean> = _isRunning.asStateFlow()

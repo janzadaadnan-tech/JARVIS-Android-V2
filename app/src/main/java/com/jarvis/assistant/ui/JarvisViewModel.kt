@@ -295,6 +295,8 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         state.isSpeaking -> AssistantStatus.SPEAKING
         !state.backendReachable && state.deviceInfo?.isOnline == false -> AssistantStatus.OFFLINE
         !state.backendReachable -> AssistantStatus.ERROR
+        // Hands-free idle: steady standby label instead of flipping to "ONLINE" between recognizer restarts.
+        state.continuousServiceRunning -> AssistantStatus.STANDBY
         else -> AssistantStatus.ONLINE
     }
 

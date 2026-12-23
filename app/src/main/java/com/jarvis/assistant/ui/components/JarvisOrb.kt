@@ -59,7 +59,7 @@ fun JarvisOrb(
         AssistantStatus.PROCESSING -> JarvisAmber
         AssistantStatus.SPEAKING -> JarvisEmerald
         AssistantStatus.OFFLINE, AssistantStatus.ERROR -> JarvisRose
-        AssistantStatus.ONLINE -> JarvisElectricBlue
+        AssistantStatus.ONLINE, AssistantStatus.STANDBY -> JarvisElectricBlue
     }
 
     val infiniteTransition = rememberInfiniteTransition(label = "jarvis_orb")

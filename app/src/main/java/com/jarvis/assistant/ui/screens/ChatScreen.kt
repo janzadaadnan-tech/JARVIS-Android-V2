@@ -149,7 +149,7 @@ fun ChatScreen(
     }
 
     val statusColor = when (state.status) {
-        AssistantStatus.ONLINE -> JarvisEmerald
+        AssistantStatus.ONLINE, AssistantStatus.STANDBY -> JarvisEmerald
         AssistantStatus.LISTENING -> JarvisCyan
         AssistantStatus.PROCESSING -> JarvisAmber
         AssistantStatus.SPEAKING -> JarvisCyan
