@@ -15,3 +15,6 @@ jarvis-keystore-base64.txt
 .build-outputs/jarvis-keystore-backup.zip
 .build-outputs/JARVIS_KEYSTORE_BASE64.txt
 JARVIS_KEYSTORE_BASE64.txt
+
+# Bundled offline wake-word model (downloaded in CI, too big for git)
+app/src/main/assets/vosk-model-en/
