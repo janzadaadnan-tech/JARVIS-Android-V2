@@ -80,12 +80,15 @@ export default {
     // Health-check endpoint (reports boolean readiness only, never exposes secrets)
     if ((url.pathname === "/" || url.pathname === "/health") && request.method === "GET") {
       const chatProvider = env.GROQ_API_KEY ? "groq" : (env.GEMINI_API_KEY ? "gemini" : "none");
+      const hasElevenKey = typeof env.ELEVENLABS_API_KEY === "string" && env.ELEVENLABS_API_KEY.trim().length > 0;
+      const trimmedVoiceId = typeof env.ELEVENLABS_VOICE_ID === "string" ? env.ELEVENLABS_VOICE_ID.trim() : "";
+      const hasValidVoiceId = SAFE_VOICE_ID_PATTERN.test(trimmedVoiceId);
       return respond({
         status: "ok",
         service: "JARVIS AI Backend",
         configured: chatProvider !== "none",
         provider: chatProvider,
-        ttsConfigured: Boolean(env.ELEVENLABS_API_KEY && env.ELEVENLABS_VOICE_ID)
+        ttsConfigured: hasElevenKey && hasValidVoiceId
       }, 200);
     }
 
@@ -391,14 +394,15 @@ async function handleTtsRequest(request, env, headers, respond) {
     }
   }
 
-  if (!env.ELEVENLABS_API_KEY || !env.ELEVENLABS_VOICE_ID) {
+  const elevenLabsKey = typeof env.ELEVENLABS_API_KEY === "string" ? env.ELEVENLABS_API_KEY.trim() : "";
+  const voiceId = typeof env.ELEVENLABS_VOICE_ID === "string" ? env.ELEVENLABS_VOICE_ID.trim() : "";
+  if (!elevenLabsKey || !voiceId) {
     return respond(
       { error: "Dynamic ElevenLabs TTS is not configured on the Worker.", configured: false },
       503
     );
   }
 
-  const voiceId = String(env.ELEVENLABS_VOICE_ID).trim();
   if (!SAFE_VOICE_ID_PATTERN.test(voiceId)) {
     return respond({ error: "Invalid voice configuration on the Worker." }, 500);
   }
@@ -474,11 +478,11 @@ async function handleTtsRequest(request, env, headers, respond) {
   const timeoutId = setTimeout(() => controller.abort(), TTS_TIMEOUT_MS);
 
   try {
-    const elevenUrl = `https://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(voiceId)}`;
+    const elevenUrl = `https://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(voiceId)}?output_format=mp3_44100_128`;
     const ttsResponse = await fetch(elevenUrl, {
       method: "POST",
       headers: {
-        "xi-api-key": env.ELEVENLABS_API_KEY,
+        "xi-api-key": elevenLabsKey,
         "Content-Type": "application/json",
         "Accept": "audio/mpeg"
       },
@@ -487,12 +491,20 @@ async function handleTtsRequest(request, env, headers, respond) {
     });
 
     if (!ttsResponse.ok) {
+      let message = "Voice synthesis request failed.";
+      if (ttsResponse.status === 401 || ttsResponse.status === 403) {
+        message = "ElevenLabs API key was rejected or lacks text-to-speech permission.";
+      } else if (ttsResponse.status === 404) {
+        message = "Configured ElevenLabs voice ID was not found.";
+      } else if (ttsResponse.status === 422) {
+        message = "ElevenLabs rejected the TTS request parameters.";
+      } else if (ttsResponse.status === 429) {
+        message = "ElevenLabs rate limit reached. Please retry shortly.";
+      }
       const status = ttsResponse.status === 429 ? 429 : 502;
       return respond(
         {
-          error: ttsResponse.status === 429
-            ? "ElevenLabs rate limit reached. Please retry shortly."
-            : "Voice synthesis request failed.",
+          error: message,
           status: ttsResponse.status
         },
         status
