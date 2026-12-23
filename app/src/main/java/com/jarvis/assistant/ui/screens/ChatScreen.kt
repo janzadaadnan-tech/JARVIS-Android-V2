@@ -41,6 +41,7 @@ import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.StopCircle
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.AssistChipDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
@@ -245,7 +246,7 @@ fun ChatScreen(
                     val caption = when {
                         state.partialTranscript.isNotBlank() -> state.partialTranscript
                         state.isListening -> "Listening… speak naturally"
-                        state.isProcessing -> "Thinking via Groq Llama…"
+                        state.isProcessing -> "Thinking via JARVIS AI…"
                         state.isSynthesizingVoice -> "Generating ElevenLabs voice…"
                         state.isSpeaking && state.activeVoiceSource != VoicePlaybackSource.NONE ->
                             "Speaking • ${state.activeVoiceSource.label}"
@@ -383,6 +384,8 @@ fun ChatScreen(
                 ChatMessageBubble(
                     message = message,
                     isCurrentlyPlaying = state.isSpeaking && state.activeAudioMessageId == message.id,
+                    isCurrentlySynthesizing = state.isSynthesizingVoice && state.activeAudioMessageId == message.id,
+                    activeVoiceSource = if (state.activeAudioMessageId == message.id) state.activeVoiceSource else VoicePlaybackSource.NONE,
                     onPlay = { onSpeakMessage(message) },
                     onStop = onStopSpeaking,
                     onReplay = { onSpeakMessage(message) },
@@ -504,6 +507,8 @@ fun ChatScreen(
 private fun ChatMessageBubble(
     message: ChatMessage,
     isCurrentlyPlaying: Boolean,
+    isCurrentlySynthesizing: Boolean,
+    activeVoiceSource: VoicePlaybackSource,
     onPlay: () -> Unit,
     onStop: () -> Unit,
     onReplay: () -> Unit,
@@ -549,8 +554,15 @@ private fun ChatMessageBubble(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    val badge = if (!isUser && message.audioClipKey != null) "JARVIS • MP3"
-                    else if (isUser) "YOU" else "JARVIS"
+                    val badge = when {
+                        isUser -> "YOU"
+                        isCurrentlySynthesizing -> "JARVIS • ELEVENLABS…"
+                        activeVoiceSource == VoicePlaybackSource.ELEVENLABS_TTS -> "JARVIS • ELEVENLABS"
+                        activeVoiceSource == VoicePlaybackSource.CUSTOM_MP3 -> "JARVIS • INTRO MP3"
+                        activeVoiceSource == VoicePlaybackSource.SYSTEM_TTS -> "JARVIS • ANDROID TTS"
+                        message.audioClipKey != null -> "JARVIS • INTRO MP3"
+                        else -> "JARVIS"
+                    }
                     Text(
                         text = badge,
                         style = MaterialTheme.typography.labelSmall,
@@ -584,15 +596,23 @@ private fun ChatMessageBubble(
                             }
                         } else {
                             IconButton(
-                                onClick = if (isCurrentlyPlaying) onStop else onPlay,
+                                onClick = if (isCurrentlyPlaying || isCurrentlySynthesizing) onStop else onPlay,
                                 modifier = Modifier.testTag("message_play_stop_button")
                             ) {
-                                Icon(
-                                    imageVector = if (isCurrentlyPlaying) Icons.Filled.Stop else Icons.Filled.PlayArrow,
-                                    contentDescription = if (isCurrentlyPlaying) "Stop playback" else "Play response",
-                                    tint = if (isCurrentlyPlaying) JarvisRose else MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(18.dp)
-                                )
+                                if (isCurrentlySynthesizing) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(18.dp),
+                                        strokeWidth = 2.dp,
+                                        color = JarvisCyan
+                                    )
+                                } else {
+                                    Icon(
+                                        imageVector = if (isCurrentlyPlaying) Icons.Filled.Stop else Icons.AutoMirrored.Filled.VolumeUp,
+                                        contentDescription = if (isCurrentlyPlaying) "Stop playback" else "Play response with selected voice",
+                                        tint = if (isCurrentlyPlaying) JarvisRose else MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
                             }
                             IconButton(
                                 onClick = onReplay,

@@ -10,6 +10,7 @@ import com.jarvis.assistant.data.model.AppSettings
 import com.jarvis.assistant.data.model.AssistantStatus
 import com.jarvis.assistant.data.model.ChatMessage
 import com.jarvis.assistant.data.model.ChatRole
+import com.jarvis.assistant.data.model.ContactMatch
 import com.jarvis.assistant.data.model.ConversationSession
 import com.jarvis.assistant.data.model.DeviceInfo
 import com.jarvis.assistant.data.model.InstalledAppInfo
@@ -48,6 +49,9 @@ data class JarvisUiState(
     val status: AssistantStatus = AssistantStatus.ONLINE,
     val backendReachable: Boolean = true,
     val workerTtsConfigured: Boolean? = null,
+    val workerProvider: String = "none",
+    val workerIsLegacyHealth: Boolean = false,
+    val pendingPermissionRequest: String? = null,
     val settings: AppSettings = AppSettings(),
     val sessions: List<ConversationSession> = emptyList(),
     val activeSessionId: String = "",
@@ -96,7 +100,8 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
             )
         },
         isDynamicTtsAvailable = {
-            _uiState.value.workerTtsConfigured == true && phoneControl.getNetworkStatus().second
+            // Try Worker POST /tts when online unless /health explicitly confirmed /tts is absent or unconfigured.
+            phoneControl.getNetworkStatus().second && _uiState.value.workerTtsConfigured != false
         }
     )
 
@@ -104,9 +109,23 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     val uiState: StateFlow<JarvisUiState> = _uiState.asStateFlow()
 
     private var lastFailedPrompt: String? = null
+    private var pendingCommandAfterPermission: ParsedCommand? = null
 
     init {
         ReminderScheduler.ensureNotificationChannel(application)
+        voiceManager.setDynamicUnavailableReasonProvider {
+            val s = _uiState.value
+            when {
+                !phoneControl.getNetworkStatus().second ->
+                    "You are offline — using Android TTS fallback instead of ElevenLabs."
+                s.workerIsLegacyHealth ->
+                    "Your live Cloudflare Worker is running an older script without /tts — deploy worker/index.js for ElevenLabs voice. Using Android TTS fallback."
+                s.workerTtsConfigured == false ->
+                    "ElevenLabs TTS secrets (ELEVENLABS_API_KEY / ELEVENLABS_VOICE_ID) aren't configured on your Cloudflare Worker yet — using Android TTS fallback."
+                else ->
+                    "ElevenLabs dynamic TTS is currently unavailable — using Android TTS fallback."
+            }
+        }
         loadInitialState()
         observeVoiceFlows()
         observeContinuousService()
@@ -287,7 +306,8 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
             text = message.content,
             language = _uiState.value.settings.voiceLanguage,
             messageId = message.id,
-            clipKey = message.audioClipKey
+            clipKey = message.audioClipKey,
+            notifyFallback = true
         )
     }
 
@@ -382,8 +402,29 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
             return
         }
 
-        // Otherwise forward to Cloudflare Worker Groq Llama backend with context + approved memory
+        // Otherwise forward to Cloudflare Worker AI backend (Groq primary / Gemini fallback) with approved memory
         sendToAiBackend(text)
+    }
+
+    fun clearPendingPermissionRequest() {
+        _uiState.update { it.copy(pendingPermissionRequest = null) }
+    }
+
+    fun onRuntimePermissionResult(permission: String, granted: Boolean) {
+        _uiState.update { it.copy(pendingPermissionRequest = null) }
+        val queued = pendingCommandAfterPermission
+        pendingCommandAfterPermission = null
+        if (granted && queued != null) {
+            handleParsedCommand(queued)
+        } else if (!granted) {
+            val label = when (permission) {
+                android.Manifest.permission.READ_CONTACTS -> "Contacts permission was denied. Grant it in Settings or say the phone number directly."
+                android.Manifest.permission.CALL_PHONE -> "Phone call permission was denied. JARVIS will open the dialer instead."
+                else -> "Required permission was denied."
+            }
+            appendAssistantReply(label, isError = true)
+            showBanner(label)
+        }
     }
 
     private fun handleParsedCommand(command: ParsedCommand) {
@@ -416,17 +457,17 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                 handleActionResult(phoneControl.launchAppByQuery(command.appQuery))
             }
             is ParsedCommand.PlayOnYouTube -> {
-                handleActionResult(phoneControl.openYouTube(command.query))
+                handleActionResult(phoneControl.openYouTube(command.query, command.mode, command.videoId))
             }
             is ParsedCommand.OpenCamera -> handleActionResult(phoneControl.openCamera())
             is ParsedCommand.OpenGallery -> handleActionResult(phoneControl.openGallery())
             is ParsedCommand.OpenDialer -> handleActionResult(phoneControl.openDialer())
             is ParsedCommand.OpenContacts -> handleActionResult(phoneControl.openContacts())
             is ParsedCommand.CallContact -> {
-                handleActionResult(phoneControl.prepareConfirmedCall(command.target))
+                handleActionResult(phoneControl.prepareConfirmedCall(command.target), retryCommand = command)
             }
             is ParsedCommand.SendWhatsApp -> {
-                handleActionResult(phoneControl.prepareWhatsAppConfirmation(command.recipient, command.message))
+                handleActionResult(phoneControl.prepareWhatsAppConfirmation(command.recipient, command.message), retryCommand = command)
             }
             is ParsedCommand.SendSms -> {
                 handleActionResult(phoneControl.prepareSmsConfirmation(command.recipient, command.message))
@@ -510,17 +551,28 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    private fun handleActionResult(result: PhoneActionResult) {
+    private fun handleActionResult(result: PhoneActionResult, retryCommand: ParsedCommand? = null) {
         when (result) {
             is PhoneActionResult.Success -> appendAssistantReply(result.message)
             is PhoneActionResult.NeedsPermission -> {
                 appendAssistantReply(result.message)
                 showBanner(result.message)
+                if (result.permission == android.Manifest.permission.READ_CONTACTS ||
+                    result.permission == android.Manifest.permission.CALL_PHONE
+                ) {
+                    pendingCommandAfterPermission = retryCommand
+                    _uiState.update { it.copy(pendingPermissionRequest = result.permission) }
+                }
             }
             is PhoneActionResult.Failed -> appendAssistantReply(result.message, isError = true)
             is PhoneActionResult.RequiresConfirmation -> {
                 _uiState.update { it.copy(pendingConfirmation = result.confirmation) }
-                appendAssistantReply("Please confirm: ${result.confirmation.title}")
+                val promptMsg = when (val c = result.confirmation) {
+                    is PendingConfirmation.SelectWhatsAppContact ->
+                        "I found ${c.matches.size} contacts matching \"${c.query}\". Please select one in the dialog."
+                    else -> "Please confirm: ${c.title}"
+                }
+                appendAssistantReply(promptMsg)
             }
         }
     }
@@ -631,11 +683,32 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         _uiState.update { it.copy(pendingConfirmation = null) }
     }
 
+    fun selectWhatsAppContact(contact: ContactMatch) {
+        val pending = _uiState.value.pendingConfirmation as? PendingConfirmation.SelectWhatsAppContact ?: return
+        if (!PhoneControlEngine.isValidWhatsAppNumber(contact.normalizedPhone)) {
+            _uiState.update { it.copy(pendingConfirmation = null) }
+            appendAssistantReply("The saved number for ${contact.displayName} looks invalid for WhatsApp.", isError = true)
+            return
+        }
+        _uiState.update {
+            it.copy(
+                pendingConfirmation = PendingConfirmation.SendWhatsApp(
+                    recipientLabel = contact.displayName,
+                    phoneNumber = contact.normalizedPhone,
+                    messageBody = pending.messageBody
+                )
+            )
+        }
+    }
+
     fun confirmPendingAction(editedMessage: String? = null) {
         val pending = _uiState.value.pendingConfirmation ?: return
         _uiState.update { it.copy(pendingConfirmation = null) }
 
         when (pending) {
+            is PendingConfirmation.SelectWhatsAppContact -> {
+                // Handled via selectWhatsAppContact()
+            }
             is PendingConfirmation.PhoneCall -> {
                 handleActionResult(phoneControl.executeConfirmedCall(pending.phoneNumber))
             }
@@ -842,7 +915,9 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
             _uiState.update {
                 val next = it.copy(
                     backendReachable = health.reachable,
-                    workerTtsConfigured = if (health.reachable) health.ttsConfigured else null
+                    workerTtsConfigured = if (health.reachable) health.ttsConfigured else null,
+                    workerProvider = if (health.reachable) health.provider else "none",
+                    workerIsLegacyHealth = health.reachable && health.isLegacyHealthFormat
                 )
                 next.copy(status = computeStatus(next))
             }
@@ -868,6 +943,9 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
             useCustomVoice = next.customVoiceEnabled
         )
         _uiState.update { it.copy(settings = next) }
+        if (!previous.customVoiceEnabled && next.customVoiceEnabled) {
+            pingBackendHealth()
+        }
     }
 
     fun setVoiceLanguage(language: VoiceLanguage) {

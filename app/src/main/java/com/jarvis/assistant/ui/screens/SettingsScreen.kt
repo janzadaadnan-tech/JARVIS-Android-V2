@@ -112,10 +112,11 @@ fun SettingsScreen(
                     onCheckedChange = { enabled -> onUpdateSettings { it.copy(voiceOutputEnabled = enabled) } }
                 )
 
-                val customVoiceSubtitle = when (state.workerTtsConfigured) {
-                    true -> "Plays jarvis_voice.mp3 for the greeting and ElevenLabs voice for all replies via your Cloudflare Worker (Android TTS fallback on error)."
-                    false -> "Plays jarvis_voice.mp3 for the greeting only. A single 241 KB MP3 cannot speak new sentences—configure ELEVENLABS_API_KEY and ELEVENLABS_VOICE_ID on your Cloudflare Worker for all replies (Android TTS fallback active)."
-                    null -> "Plays jarvis_voice.mp3 for the greeting and uses dynamic ElevenLabs /tts on your Worker when configured, otherwise Android TTS fallback."
+                val customVoiceSubtitle = when {
+                    state.workerIsLegacyHealth -> "Your live Cloudflare Worker is running an older script without /tts. Deploy worker/index.js for dynamic ElevenLabs replies (intro MP3 plays for greeting only; Android TTS fallback active)."
+                    state.workerTtsConfigured == true -> "Plays jarvis_voice.mp3 for the greeting and ElevenLabs voice for all chat replies via your Cloudflare Worker (Android TTS fallback on error)."
+                    state.workerTtsConfigured == false -> "Plays jarvis_voice.mp3 for the greeting only. Configure ELEVENLABS_API_KEY and ELEVENLABS_VOICE_ID on your Cloudflare Worker for all chat replies (Android TTS fallback active)."
+                    else -> "Plays jarvis_voice.mp3 for the greeting and calls dynamic ElevenLabs /tts on your Worker for chat replies (Android TTS fallback on error)."
                 }
                 ToggleRow(
                     title = "Use ElevenLabs MP3 Voice",
@@ -247,9 +248,14 @@ fun SettingsScreen(
                         tint = if (state.backendReachable) JarvisEmerald else JarvisRose
                     )
                     Text(
-                        if (state.backendReachable) "Worker endpoint reachable" else "Backend unreachable / offline",
+                        when {
+                            !state.backendReachable -> "Backend unreachable / offline"
+                            state.workerIsLegacyHealth -> "Worker reachable (legacy script — /tts missing)"
+                            state.workerTtsConfigured == true -> "Worker ready • provider: ${state.workerProvider} • TTS: ON"
+                            else -> "Worker ready • provider: ${state.workerProvider} • TTS: OFF"
+                        },
                         style = MaterialTheme.typography.bodyMedium,
-                        color = if (state.backendReachable) JarvisEmerald else JarvisRose
+                        color = if (state.backendReachable && !state.workerIsLegacyHealth) JarvisEmerald else JarvisRose
                     )
                 }
 

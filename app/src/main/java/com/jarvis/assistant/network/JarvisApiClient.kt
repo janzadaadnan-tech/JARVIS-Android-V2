@@ -23,7 +23,9 @@ sealed class ApiResult {
 data class HealthStatus(
     val reachable: Boolean,
     val chatConfigured: Boolean = false,
-    val ttsConfigured: Boolean = false
+    val ttsConfigured: Boolean = false,
+    val provider: String = "none",
+    val isLegacyHealthFormat: Boolean = false
 )
 
 sealed class TtsResult {
@@ -136,10 +138,16 @@ class JarvisApiClient {
                     }
                 }
                 val bytes = output.toByteArray()
-                return@withContext if (bytes.isNotEmpty()) {
-                    TtsResult.Success(bytes)
-                } else {
-                    TtsResult.Error("Received empty audio from ElevenLabs Worker endpoint.")
+                val looksLikeJson = bytes.isNotEmpty() && (bytes[0] == '{'.code.toByte() || bytes[0] == '<'.code.toByte())
+                val looksLikeMp3 = bytes.size >= 3 && (
+                    (bytes[0] == 'I'.code.toByte() && bytes[1] == 'D'.code.toByte() && bytes[2] == '3'.code.toByte()) ||
+                        ((bytes[0].toInt() and 0xFF) == 0xFF && (bytes[1].toInt() and 0xE0) == 0xE0)
+                    )
+                return@withContext when {
+                    bytes.isEmpty() -> TtsResult.Error("Received empty audio from ElevenLabs Worker endpoint.")
+                    looksLikeJson || (!contentType.contains("audio/") && !looksLikeMp3) ->
+                        TtsResult.Error("Backend returned unexpected data instead of MP3 audio. Make sure the latest worker/index.js is deployed.")
+                    else -> TtsResult.Success(bytes)
                 }
             }
 
@@ -234,13 +242,22 @@ class JarvisApiClient {
             if (httpCode !in 200..299) return HealthStatus(reachable = false)
             return try {
                 val json = if (bodyText.isNotBlank()) JSONObject(bodyText) else null
+                val hasModernSchema = json != null && json.has("ttsConfigured") && json.has("configured")
                 HealthStatus(
                     reachable = true,
                     chatConfigured = json?.optBoolean("configured", true) ?: true,
-                    ttsConfigured = json?.optBoolean("ttsConfigured", false) ?: false
+                    ttsConfigured = json?.optBoolean("ttsConfigured", false) ?: false,
+                    provider = json?.optString("provider", "none")?.takeIf { it.isNotBlank() } ?: "none",
+                    isLegacyHealthFormat = !hasModernSchema
                 )
             } catch (_: Exception) {
-                HealthStatus(reachable = true, chatConfigured = true, ttsConfigured = false)
+                HealthStatus(
+                    reachable = true,
+                    chatConfigured = true,
+                    ttsConfigured = false,
+                    provider = "none",
+                    isLegacyHealthFormat = true
+                )
             }
         }
 

@@ -110,6 +110,19 @@ private fun JarvisRootApp(
         }
     }
 
+    val actionPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        val requested = state.pendingPermissionRequest ?: Manifest.permission.READ_CONTACTS
+        vm.onRuntimePermissionResult(requested, granted)
+    }
+
+    LaunchedEffect(state.pendingPermissionRequest) {
+        state.pendingPermissionRequest?.let { permission ->
+            actionPermissionLauncher.launch(permission)
+        }
+    }
+
     LaunchedEffect(state.bannerMessage) {
         state.bannerMessage?.let { msg ->
             snackbarHostState.showSnackbar(msg)
@@ -276,6 +289,7 @@ private fun JarvisRootApp(
         ConfirmationDialog(
             confirmation = confirmation,
             onConfirm = { editedMessage -> vm.confirmPendingAction(editedMessage) },
+            onSelectContact = { contact -> vm.selectWhatsAppContact(contact) },
             onDismiss = vm::dismissConfirmation
         )
     }

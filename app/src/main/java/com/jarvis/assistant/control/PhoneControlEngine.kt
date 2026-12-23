@@ -23,12 +23,14 @@ import android.provider.MediaStore
 import android.provider.Settings
 import android.view.KeyEvent
 import androidx.core.content.ContextCompat
+import com.jarvis.assistant.data.model.ContactMatch
 import com.jarvis.assistant.data.model.DeviceInfo
 import com.jarvis.assistant.data.model.InstalledAppInfo
 import com.jarvis.assistant.data.model.PendingConfirmation
 import com.jarvis.assistant.data.model.PhoneActionResult
 import com.jarvis.assistant.domain.MediaAction
 import com.jarvis.assistant.domain.SystemSettingType
+import com.jarvis.assistant.domain.YouTubeActionMode
 import kotlin.math.roundToInt
 
 class PhoneControlEngine(private val context: Context) {
@@ -292,44 +294,78 @@ class PhoneControlEngine(private val context: Context) {
         }
 
         val cleanedRecipient = recipient.trim()
+        val trimmedMessage = message.trim()
+
+        // Recipient-less draft: let the user pick the contact directly inside WhatsApp with text prefilled.
+        if (cleanedRecipient.isEmpty()) {
+            if (trimmedMessage.isEmpty()) {
+                return PhoneActionResult.Failed(
+                    "Please say who you want to message on WhatsApp or dictate the message text."
+                )
+            }
+            return PhoneActionResult.RequiresConfirmation(
+                PendingConfirmation.SendWhatsApp(
+                    recipientLabel = "Choose contact in WhatsApp",
+                    phoneNumber = "",
+                    messageBody = trimmedMessage
+                )
+            )
+        }
+
         val isPhoneInput = cleanedRecipient.all { it.isDigit() || it in "+- ()" } &&
             cleanedRecipient.count { it.isDigit() } >= 7
 
         if (isPhoneInput) {
             val normalized = normalizePhoneForWhatsApp(cleanedRecipient)
-            if (normalized.length < 7) {
+            if (!isValidWhatsAppNumber(normalized)) {
                 return PhoneActionResult.Failed(
-                    "The phone number \"$cleanedRecipient\" looks invalid. Please include a valid number with country code."
+                    "The phone number \"$cleanedRecipient\" looks invalid. Please provide 7 to 15 digits with country code."
                 )
             }
             return PhoneActionResult.RequiresConfirmation(
                 PendingConfirmation.SendWhatsApp(
                     recipientLabel = cleanedRecipient,
                     phoneNumber = normalized,
-                    messageBody = message.trim()
+                    messageBody = trimmedMessage
                 )
             )
         }
 
-        val resolved = resolveContactNumber(cleanedRecipient)
-        return when {
-            resolved != null -> {
-                val normalized = normalizePhoneForWhatsApp(resolved.second)
+        if (!hasPermission(Manifest.permission.READ_CONTACTS)) {
+            return PhoneActionResult.NeedsPermission(
+                Manifest.permission.READ_CONTACTS,
+                "Contacts permission is needed to find \"$cleanedRecipient\" for WhatsApp. Please allow Contacts permission or say the phone number."
+            )
+        }
+
+        val matches = resolveContactMatches(cleanedRecipient)
+        return when (val resolution = selectContactResolution(matches, cleanedRecipient)) {
+            is ContactResolution.Single -> {
+                val match = resolution.contact
+                if (!isValidWhatsAppNumber(match.normalizedPhone)) {
+                    PhoneActionResult.Failed(
+                        "The saved number for ${match.displayName} (${match.phoneNumber}) looks invalid for WhatsApp."
+                    )
+                } else {
+                    PhoneActionResult.RequiresConfirmation(
+                        PendingConfirmation.SendWhatsApp(
+                            recipientLabel = match.displayName,
+                            phoneNumber = match.normalizedPhone,
+                            messageBody = trimmedMessage
+                        )
+                    )
+                }
+            }
+            is ContactResolution.Multiple -> {
                 PhoneActionResult.RequiresConfirmation(
-                    PendingConfirmation.SendWhatsApp(
-                        recipientLabel = resolved.first,
-                        phoneNumber = normalized,
-                        messageBody = message.trim()
+                    PendingConfirmation.SelectWhatsAppContact(
+                        query = cleanedRecipient,
+                        matches = resolution.contacts,
+                        messageBody = trimmedMessage
                     )
                 )
             }
-            !hasPermission(Manifest.permission.READ_CONTACTS) -> {
-                PhoneActionResult.NeedsPermission(
-                    Manifest.permission.READ_CONTACTS,
-                    "Contacts permission is needed to find \"$cleanedRecipient\" for WhatsApp. Please grant Contacts permission or say the phone number."
-                )
-            }
-            else -> {
+            ContactResolution.None -> {
                 PhoneActionResult.Failed(
                     "I couldn't find a contact named \"$cleanedRecipient\" with a phone number. Check the name or say the phone number directly."
                 )
@@ -347,14 +383,36 @@ class PhoneControlEngine(private val context: Context) {
                 "WhatsApp is not installed on this device. Nothing was sent."
             )
 
+        val trimmedMsg = messageBody.trim()
+
+        // Recipient-less flow: open WhatsApp's contact picker with the drafted message prefilled.
+        if (rawPhoneNumber.isBlank()) {
+            if (trimmedMsg.isEmpty()) {
+                return PhoneActionResult.Failed("No message text was provided to draft in WhatsApp. Nothing was sent.")
+            }
+            val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(Intent.EXTRA_TEXT, trimmedMsg)
+                setPackage(waPackage)
+            }
+            return if (startActivitySafe(sendIntent)) {
+                PhoneActionResult.Success(
+                    "Opened WhatsApp with your drafted message ready. Choose a contact, review it, and press Send — JARVIS has not sent it automatically."
+                )
+            } else {
+                PhoneActionResult.Failed(
+                    "Android could not open WhatsApp compose screen. Nothing was sent."
+                )
+            }
+        }
+
         val digits = normalizePhoneForWhatsApp(rawPhoneNumber)
-        if (digits.length < 7) {
+        if (!isValidWhatsAppNumber(digits)) {
             return PhoneActionResult.Failed(
-                "Please provide a valid phone number (with country code, e.g. 923001234567) for $recipientLabel. Nothing was sent."
+                "Please provide a valid phone number (7 to 15 digits with country code, e.g. 923001234567) for $recipientLabel. Nothing was sent."
             )
         }
 
-        val trimmedMsg = messageBody.trim()
         val encodedPhone = Uri.encode(digits)
         val encodedMsg = Uri.encode(trimmedMsg)
 
@@ -391,12 +449,18 @@ class PhoneControlEngine(private val context: Context) {
         }
     }
 
-    fun openYouTube(query: String? = null): PhoneActionResult {
+    fun openYouTube(
+        query: String? = null,
+        mode: YouTubeActionMode = YouTubeActionMode.PLAY_VIDEO,
+        videoId: String? = null
+    ): PhoneActionResult {
         val cleanQuery = query?.trim().orEmpty()
+        val safeVideoId = videoId?.trim()?.takeIf { SAFE_YOUTUBE_VIDEO_ID.matches(it) }
         val ytPackage = listOf("com.google.android.youtube", "com.google.android.apps.youtube.music")
             .firstOrNull { isPackageVisibleAndInstalled(context.packageManager, it) }
+        val isOnline = getNetworkStatus().second
 
-        if (cleanQuery.isEmpty()) {
+        if (mode == YouTubeActionMode.OPEN || (cleanQuery.isEmpty() && safeVideoId == null)) {
             if (ytPackage != null) {
                 val launch = context.packageManager.getLaunchIntentForPackage(ytPackage)
                 if (launch != null && startActivitySafe(launch)) {
@@ -405,15 +469,47 @@ class PhoneControlEngine(private val context: Context) {
             }
             val webIntent = Intent(Intent.ACTION_VIEW, Uri.parse("https://www.youtube.com"))
             return if (startActivitySafe(webIntent)) {
-                PhoneActionResult.Success("Opened YouTube in your browser.")
+                PhoneActionResult.Success("YouTube app isn't installed, so I opened YouTube in your browser.")
             } else {
                 PhoneActionResult.Failed("YouTube is not installed and no browser could open it.")
             }
         }
 
-        val searchUrl = "https://www.youtube.com/results?search_query=${Uri.encode(cleanQuery)}"
+        // Direct verified video launch when an exact YouTube video ID is available.
+        if (safeVideoId != null) {
+            val offlineNote = if (!isOnline) " (Note: your device appears offline, so the video may not load.)" else ""
+            val watchUrl = "https://www.youtube.com/watch?v=${Uri.encode(safeVideoId)}"
+            if (ytPackage != null) {
+                val vndIntent = Intent(Intent.ACTION_VIEW, Uri.parse("vnd.youtube:$safeVideoId")).apply {
+                    setPackage(ytPackage)
+                }
+                if (startActivitySafe(vndIntent)) {
+                    return PhoneActionResult.Success("Launched YouTube video ($safeVideoId).$offlineNote")
+                }
+                val targetedWatchIntent = Intent(Intent.ACTION_VIEW, Uri.parse(watchUrl)).apply {
+                    setPackage(ytPackage)
+                }
+                if (startActivitySafe(targetedWatchIntent)) {
+                    return PhoneActionResult.Success("Launched YouTube video ($safeVideoId).$offlineNote")
+                }
+            }
+            val browserWatchIntent = Intent(Intent.ACTION_VIEW, Uri.parse(watchUrl))
+            return if (startActivitySafe(browserWatchIntent)) {
+                val appNote = if (ytPackage == null) " in your browser (YouTube app isn't installed)" else ""
+                PhoneActionResult.Success("Launched YouTube video ($safeVideoId)$appNote.$offlineNote")
+            } else {
+                PhoneActionResult.Failed("Could not open YouTube or a browser to launch that video.")
+            }
+        }
 
-        // Try native YouTube search intent first when YouTube app is installed
+        val searchUrl = "https://www.youtube.com/results?search_query=${Uri.encode(cleanQuery)}"
+        val offlineNote = if (!isOnline) " (Note: your device appears offline, so results may not load.)" else ""
+        val honestyPrefix = if (mode == YouTubeActionMode.PLAY_VIDEO) {
+            "No exact video ID was matched, so I opened YouTube search results"
+        } else {
+            "Opened YouTube search results"
+        }
+
         if (ytPackage != null) {
             val searchIntent = Intent(Intent.ACTION_SEARCH).apply {
                 setPackage(ytPackage)
@@ -421,7 +517,7 @@ class PhoneControlEngine(private val context: Context) {
             }
             if (startActivitySafe(searchIntent)) {
                 return PhoneActionResult.Success(
-                    "Opened YouTube searching for \"$cleanQuery\". Tap a video to start playing."
+                    "$honestyPrefix for \"$cleanQuery\". Tap a video to start playing.$offlineNote"
                 )
             }
 
@@ -430,16 +526,16 @@ class PhoneControlEngine(private val context: Context) {
             }
             if (startActivitySafe(targetedWebIntent)) {
                 return PhoneActionResult.Success(
-                    "Opened YouTube searching for \"$cleanQuery\". Tap a video to start playing."
+                    "$honestyPrefix for \"$cleanQuery\". Tap a video to start playing.$offlineNote"
                 )
             }
         }
 
-        // Fall back to generic YouTube URL (opens YouTube or browser)
         val fallbackIntent = Intent(Intent.ACTION_VIEW, Uri.parse(searchUrl))
         return if (startActivitySafe(fallbackIntent)) {
+            val appNote = if (ytPackage == null) " in your browser (YouTube app isn't installed)" else ""
             PhoneActionResult.Success(
-                "Opened YouTube search results for \"$cleanQuery\". Tap a video to start playing."
+                "$honestyPrefix for \"$cleanQuery\"$appNote. Tap a video to start playing.$offlineNote"
             )
         } else {
             PhoneActionResult.Failed("Could not open YouTube or a browser to search for \"$cleanQuery\".")
@@ -683,8 +779,8 @@ class PhoneControlEngine(private val context: Context) {
     fun hasPermission(permission: String): Boolean =
         ContextCompat.checkSelfPermission(context, permission) == PackageManager.PERMISSION_GRANTED
 
-    internal fun resolveContactNumber(nameQuery: String): Pair<String, String>? {
-        if (!hasPermission(Manifest.permission.READ_CONTACTS)) return null
+    internal fun resolveContactMatches(nameQuery: String): List<ContactMatch> {
+        if (!hasPermission(Manifest.permission.READ_CONTACTS)) return emptyList()
         val projection = arrayOf(
             ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME,
             ContactsContract.CommonDataKinds.Phone.NUMBER
@@ -692,7 +788,8 @@ class PhoneControlEngine(private val context: Context) {
         val selection = "${ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME} LIKE ?"
         val selectionArgs = arrayOf("%${nameQuery.trim()}%")
         return try {
-            val candidates = mutableListOf<Pair<String, String>>()
+            val matches = mutableListOf<ContactMatch>()
+            val seen = mutableSetOf<String>()
             context.contentResolver.query(
                 ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
                 projection,
@@ -703,15 +800,24 @@ class PhoneControlEngine(private val context: Context) {
                 while (cursor.moveToNext()) {
                     val name = cursor.getString(0)?.trim().orEmpty()
                     val number = cursor.getString(1)?.trim().orEmpty()
+                    val normalized = normalizePhoneForWhatsApp(number)
                     if (name.isNotEmpty() && number.count { it.isDigit() } >= 3) {
-                        candidates.add(name to number)
+                        val dedupeKey = "${name.lowercase()}|$normalized"
+                        if (seen.add(dedupeKey)) {
+                            matches.add(ContactMatch(displayName = name, phoneNumber = number, normalizedPhone = normalized))
+                        }
                     }
                 }
             }
-            selectBestContactMatch(candidates, nameQuery)
+            matches
         } catch (_: Exception) {
-            null
+            emptyList()
         }
+    }
+
+    internal fun resolveContactNumber(nameQuery: String): Pair<String, String>? {
+        val matches = resolveContactMatches(nameQuery).map { it.displayName to it.phoneNumber }
+        return selectBestContactMatch(matches, nameQuery)
     }
 
     private fun startActivitySafe(intent: Intent): Boolean {
@@ -769,6 +875,43 @@ class PhoneControlEngine(private val context: Context) {
                 ?: apps.firstOrNull { it.label.lowercase().startsWith(clean) }
                 ?: apps.firstOrNull { it.label.lowercase().contains(clean) || normalizeAppKey(it.label).contains(compact) }
                 ?: apps.firstOrNull { it.packageName.lowercase().contains(compact) }
+        }
+
+        private val SAFE_YOUTUBE_VIDEO_ID = Regex("""^[A-Za-z0-9_-]{11}$""")
+
+        internal fun isValidWhatsAppNumber(normalizedDigits: String): Boolean =
+            normalizedDigits.length in 7..15 && normalizedDigits.all { it.isDigit() }
+
+        sealed class ContactResolution {
+            data class Single(val contact: ContactMatch) : ContactResolution()
+            data class Multiple(val contacts: List<ContactMatch>) : ContactResolution()
+            data object None : ContactResolution()
+        }
+
+        internal fun selectContactResolution(
+            candidates: List<ContactMatch>,
+            rawQuery: String
+        ): ContactResolution {
+            val valid = candidates
+                .filter { it.displayName.isNotBlank() && it.phoneNumber.count { ch -> ch.isDigit() } >= 3 }
+                .distinctBy { "${it.displayName.trim().lowercase()}|${it.normalizedPhone}" }
+            if (valid.isEmpty()) return ContactResolution.None
+            val q = rawQuery.trim().lowercase()
+
+            val exact = valid.filter { it.displayName.trim().lowercase() == q }
+            if (exact.size == 1) return ContactResolution.Single(exact.first())
+            if (exact.size > 1) return ContactResolution.Multiple(exact.take(6))
+
+            val prefix = valid.filter { it.displayName.trim().lowercase().startsWith(q) }
+            if (prefix.size == 1) return ContactResolution.Single(prefix.first())
+            if (prefix.size > 1) return ContactResolution.Multiple(prefix.take(6))
+
+            val contains = valid.filter { it.displayName.trim().lowercase().contains(q) }
+            return when {
+                contains.size == 1 -> ContactResolution.Single(contains.first())
+                contains.size > 1 -> ContactResolution.Multiple(contains.take(6))
+                else -> ContactResolution.None
+            }
         }
 
         internal fun selectBestContactMatch(

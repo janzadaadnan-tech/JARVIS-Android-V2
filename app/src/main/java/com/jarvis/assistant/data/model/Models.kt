@@ -128,6 +128,12 @@ sealed class PhoneActionResult {
     data class RequiresConfirmation(val confirmation: PendingConfirmation) : PhoneActionResult()
 }
 
+data class ContactMatch(
+    val displayName: String,
+    val phoneNumber: String,
+    val normalizedPhone: String
+)
+
 sealed class PendingConfirmation {
     abstract val title: String
     abstract val description: String
@@ -150,14 +156,27 @@ sealed class PendingConfirmation {
             "Open your SMS app to send \"$messageBody\" to $recipientLabel${if (phoneNumber.isNotBlank()) " ($phoneNumber)" else ""}?"
     }
 
+    data class SelectWhatsAppContact(
+        val query: String,
+        val matches: List<ContactMatch>,
+        val messageBody: String
+    ) : PendingConfirmation() {
+        override val title: String = "Choose WhatsApp Contact"
+        override val description: String =
+            "Multiple contacts matched \"$query\". Select the person you want to message in WhatsApp."
+    }
+
     data class SendWhatsApp(
         val recipientLabel: String,
         val phoneNumber: String,
         val messageBody: String
     ) : PendingConfirmation() {
         override val title: String = "Review WhatsApp Message"
-        override val description: String =
-            "JARVIS will open WhatsApp chat for $recipientLabel ($phoneNumber) with your message prefilled. You must review and tap Send in WhatsApp."
+        override val description: String = if (phoneNumber.isNotBlank()) {
+            "JARVIS will open WhatsApp chat for $recipientLabel (+$phoneNumber) with your message prefilled. You must review and tap Send in WhatsApp."
+        } else {
+            "JARVIS will open WhatsApp with your message ready so you can pick the recipient and tap Send manually."
+        }
     }
 
     data class CreateCalendarEvent(

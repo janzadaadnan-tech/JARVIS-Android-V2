@@ -110,6 +110,10 @@ class VoiceAssistantManager(
     private var customVoiceEnabled: Boolean = true
     private var speechRate: Float = 1.0f
     private var speechPitch: Float = 1.0f
+    private var activeTtsUtteranceId: String? = null
+    private var dynamicUnavailableReasonProvider: () -> String = {
+        "ElevenLabs /tts is not configured or deployed on the Worker yet — using Android TTS fallback."
+    }
 
     // Track last played item for Play / Replay controls
     private var lastMessageId: String? = null
@@ -155,14 +159,18 @@ class VoiceAssistantManager(
             tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                 override fun onStart(utteranceId: String?) {
                     mainHandler.post {
-                        _isSpeaking.value = true
-                        _activeSource.value = VoicePlaybackSource.SYSTEM_TTS
+                        if (utteranceId != null && utteranceId == activeTtsUtteranceId) {
+                            _isSpeaking.value = true
+                            _activeSource.value = VoicePlaybackSource.SYSTEM_TTS
+                        }
                     }
                 }
 
                 override fun onDone(utteranceId: String?) {
                     mainHandler.post {
-                        if (_activeSource.value == VoicePlaybackSource.SYSTEM_TTS) {
+                        if (utteranceId != null && utteranceId == activeTtsUtteranceId &&
+                            _activeSource.value == VoicePlaybackSource.SYSTEM_TTS
+                        ) {
                             finishPlayback()
                         }
                     }
@@ -171,7 +179,9 @@ class VoiceAssistantManager(
                 @Deprecated("Deprecated in Java")
                 override fun onError(utteranceId: String?) {
                     mainHandler.post {
-                        if (_activeSource.value == VoicePlaybackSource.SYSTEM_TTS) {
+                        if (utteranceId != null && utteranceId == activeTtsUtteranceId &&
+                            _activeSource.value == VoicePlaybackSource.SYSTEM_TTS
+                        ) {
                             finishPlayback()
                         }
                     }
@@ -179,7 +189,9 @@ class VoiceAssistantManager(
 
                 override fun onError(utteranceId: String?, errorCode: Int) {
                     mainHandler.post {
-                        if (_activeSource.value == VoicePlaybackSource.SYSTEM_TTS) {
+                        if (utteranceId != null && utteranceId == activeTtsUtteranceId &&
+                            _activeSource.value == VoicePlaybackSource.SYSTEM_TTS
+                        ) {
                             finishPlayback()
                         }
                     }
@@ -208,6 +220,10 @@ class VoiceAssistantManager(
             applyLanguageToTts(language)
         }
         applyPlaybackParamsIfSupported()
+    }
+
+    fun setDynamicUnavailableReasonProvider(provider: () -> String) {
+        dynamicUnavailableReasonProvider = provider
     }
 
     private fun applyPlaybackParamsIfSupported() {
@@ -301,7 +317,8 @@ class VoiceAssistantManager(
         text: String,
         language: VoiceLanguage = activeLanguage,
         messageId: String? = null,
-        clipKey: String? = null
+        clipKey: String? = null,
+        notifyFallback: Boolean = false
     ) {
         val cleanText = text
             .replace(Regex("[*_`#]+"), "")
@@ -338,21 +355,24 @@ class VoiceAssistantManager(
                     rawResId = clip.rawResId,
                     messageId = messageId,
                     fallbackText = cleanText,
-                    language = language
+                    language = language,
+                    notifyFallback = notifyFallback
                 )
             }
             VoiceSourcePlan.DYNAMIC_ELEVENLABS -> {
                 synthesizeAndPlayDynamic(
                     text = cleanText,
                     language = language,
-                    messageId = messageId
+                    messageId = messageId,
+                    notifyFallback = notifyFallback
                 )
             }
             VoiceSourcePlan.SYSTEM_TTS -> {
                 lastPlayedSource = VoicePlaybackSource.SYSTEM_TTS
                 if (customVoiceEnabled && matchedClip == null) {
-                    _ttsAvailabilityNote.value =
-                        "Using Android TTS fallback (the bundled jarvis_voice.mp3 only contains the intro greeting, and dynamic ElevenLabs /tts isn't configured on the Worker yet)."
+                    val reason = dynamicUnavailableReasonProvider()
+                    _ttsAvailabilityNote.value = reason
+                    if (notifyFallback) onVoiceError(reason)
                 } else if (!customVoiceEnabled) {
                     _ttsAvailabilityNote.value = null
                 }
@@ -379,7 +399,8 @@ class VoiceAssistantManager(
             rawResId = rawResId,
             messageId = messageId,
             fallbackText = labelText,
-            language = activeLanguage
+            language = activeLanguage,
+            notifyFallback = true
         )
     }
 
@@ -392,16 +413,20 @@ class VoiceAssistantManager(
                     rawResId = savedResId,
                     messageId = lastMessageId,
                     fallbackText = lastText,
-                    language = activeLanguage
+                    language = activeLanguage,
+                    notifyFallback = true
                 )
             }
             customVoiceEnabled && savedDynamic != null && savedDynamic.exists() && savedDynamic.length() > 0L -> {
+                val gen = playbackGeneration.incrementAndGet()
                 playFileInternal(
                     file = savedDynamic,
                     source = VoicePlaybackSource.ELEVENLABS_TTS,
                     messageId = lastMessageId,
                     fallbackText = lastText,
-                    language = activeLanguage
+                    language = activeLanguage,
+                    gen = gen,
+                    notifyFallback = true
                 )
             }
             lastText.isNotBlank() -> {
@@ -411,7 +436,8 @@ class VoiceAssistantManager(
                     messageId = lastMessageId,
                     clipKey = if (savedResId == CustomVoiceCatalog.welcomeClip.rawResId) {
                         CustomVoiceCatalog.WELCOME_CLIP_KEY
-                    } else null
+                    } else null,
+                    notifyFallback = true
                 )
             }
             else -> {
@@ -426,38 +452,51 @@ class VoiceAssistantManager(
     private fun synthesizeAndPlayDynamic(
         text: String,
         language: VoiceLanguage,
-        messageId: String?
+        messageId: String?,
+        notifyFallback: Boolean
     ) {
         val provider = dynamicTtsProvider ?: run {
+            val reason = dynamicUnavailableReasonProvider()
+            _ttsAvailabilityNote.value = reason
+            if (notifyFallback) onVoiceError(reason)
             speakWithTts(text, language, messageId)
             return
         }
         val gen = playbackGeneration.incrementAndGet()
+        dynamicTtsJob?.cancel()
+        dynamicTtsJob = null
         mainHandler.post {
-            stopSpeakingInternal(bumpGeneration = false)
+            if (playbackGeneration.get() != gen) return@post
+            stopSpeakingInternal(bumpGeneration = false, cancelDynamicJob = false)
             _isSynthesizing.value = true
             _activeMessageId.value = messageId
             _ttsAvailabilityNote.value = "Generating ElevenLabs voice…"
         }
 
-        dynamicTtsJob?.cancel()
+        val cappedText = text.take(com.jarvis.assistant.config.JarvisConfig.MAX_TTS_TEXT_LENGTH)
+        val wasTruncated = text.length > cappedText.length
+
         dynamicTtsJob = ioScope.launch {
-            val result = provider(text, language.code)
+            val result = provider(cappedText, language.code)
             if (playbackGeneration.get() != gen) return@launch
 
             when (result) {
                 is TtsResult.Success -> {
                     val tempFile = try {
-                        val file = File(context.cacheDir, "jarvis_tts_last.mp3")
+                        val file = File(context.cacheDir, "jarvis_tts_${gen}.mp3")
                         file.writeBytes(result.audioBytes)
                         file
                     } catch (_: Exception) {
                         null
                     }
                     withContext(Dispatchers.Main) {
-                        if (playbackGeneration.get() != gen) return@withContext
+                        if (playbackGeneration.get() != gen) {
+                            tempFile?.delete()
+                            return@withContext
+                        }
                         _isSynthesizing.value = false
                         if (tempFile != null && tempFile.length() > 0L) {
+                            val previous = lastDynamicAudioFile
                             lastDynamicAudioFile = tempFile
                             lastPlayedSource = VoicePlaybackSource.ELEVENLABS_TTS
                             playFileInternal(
@@ -465,10 +504,20 @@ class VoiceAssistantManager(
                                 source = VoicePlaybackSource.ELEVENLABS_TTS,
                                 messageId = messageId,
                                 fallbackText = text,
-                                language = language
+                                language = language,
+                                gen = gen,
+                                notifyFallback = notifyFallback,
+                                infoNote = if (wasTruncated) "Long reply shortened to ${cappedText.length} characters for ElevenLabs voice." else null
                             )
+                            if (previous != null && previous.absolutePath != tempFile.absolutePath) {
+                                previous.delete()
+                            }
                         } else {
-                            _ttsAvailabilityNote.value = "Could not cache ElevenLabs audio; using Android TTS fallback."
+                            lastDynamicAudioFile = null
+                            lastPlayedSource = VoicePlaybackSource.SYSTEM_TTS
+                            val note = "Could not cache ElevenLabs audio; using Android TTS fallback."
+                            _ttsAvailabilityNote.value = note
+                            if (notifyFallback) onVoiceError(note)
                             speakWithTts(text, language, messageId)
                         }
                     }
@@ -477,8 +526,10 @@ class VoiceAssistantManager(
                     withContext(Dispatchers.Main) {
                         if (playbackGeneration.get() != gen) return@withContext
                         _isSynthesizing.value = false
+                        lastDynamicAudioFile = null
                         lastPlayedSource = VoicePlaybackSource.SYSTEM_TTS
                         _ttsAvailabilityNote.value = result.message
+                        if (notifyFallback) onVoiceError(result.message)
                         speakWithTts(text, language, messageId)
                     }
                 }
@@ -490,7 +541,8 @@ class VoiceAssistantManager(
         @RawRes rawResId: Int,
         messageId: String?,
         fallbackText: String,
-        language: VoiceLanguage
+        language: VoiceLanguage,
+        notifyFallback: Boolean
     ) {
         val gen = playbackGeneration.incrementAndGet()
         mainHandler.post {
@@ -511,9 +563,16 @@ class VoiceAssistantManager(
                     afd.use { descriptor ->
                         player.setDataSource(descriptor.fileDescriptor, descriptor.startOffset, descriptor.length)
                     }
-                    startMediaPlayer(player, VoicePlaybackSource.CUSTOM_MP3, messageId, fallbackText, language)
+                    startMediaPlayer(
+                        player = player,
+                        source = VoicePlaybackSource.CUSTOM_MP3,
+                        messageId = messageId,
+                        fallbackText = fallbackText,
+                        language = language,
+                        gen = gen,
+                        notifyFallback = notifyFallback
+                    )
                 } else {
-                    // Fallback if asset happened to be compressed inside APK
                     val cacheCopy = copyRawResourceToCache(rawResId)
                     if (cacheCopy != null) {
                         playFileInternal(
@@ -521,17 +580,22 @@ class VoiceAssistantManager(
                             source = VoicePlaybackSource.CUSTOM_MP3,
                             messageId = messageId,
                             fallbackText = fallbackText,
-                            language = language
+                            language = language,
+                            gen = gen,
+                            notifyFallback = notifyFallback
                         )
                     } else {
-                        _ttsAvailabilityNote.value = "Custom MP3 resource could not be opened; using Android TTS fallback."
+                        val note = "Custom MP3 resource could not be opened; using Android TTS fallback."
+                        _ttsAvailabilityNote.value = note
+                        if (notifyFallback) onVoiceError(note)
                         speakWithTts(fallbackText, language, messageId)
                     }
                 }
             } catch (e: Exception) {
                 releaseMediaPlayer()
-                _ttsAvailabilityNote.value =
-                    "Custom MP3 playback failed (${e.localizedMessage ?: "MediaPlayer error"}); using Android TTS fallback."
+                val note = "Custom MP3 playback failed (${e.localizedMessage ?: "MediaPlayer error"}); using Android TTS fallback."
+                _ttsAvailabilityNote.value = note
+                if (notifyFallback) onVoiceError(note)
                 speakWithTts(fallbackText, language, messageId)
             }
         }
@@ -556,20 +620,35 @@ class VoiceAssistantManager(
         source: VoicePlaybackSource,
         messageId: String?,
         fallbackText: String,
-        language: VoiceLanguage
+        language: VoiceLanguage,
+        gen: Int,
+        notifyFallback: Boolean,
+        infoNote: String? = null
     ) {
         mainHandler.post {
+            if (playbackGeneration.get() != gen) return@post
             stopSpeakingInternal(bumpGeneration = false)
             requestAudioFocus()
             try {
                 val player = MediaPlayer()
                 player.setAudioAttributes(audioAttributes)
                 player.setDataSource(file.absolutePath)
-                startMediaPlayer(player, source, messageId, fallbackText, language)
+                startMediaPlayer(
+                    player = player,
+                    source = source,
+                    messageId = messageId,
+                    fallbackText = fallbackText,
+                    language = language,
+                    gen = gen,
+                    notifyFallback = notifyFallback,
+                    infoNote = infoNote
+                )
             } catch (e: Exception) {
                 releaseMediaPlayer()
-                _ttsAvailabilityNote.value =
-                    "${source.label} playback failed (${e.localizedMessage ?: "decoder error"}); using Android TTS fallback."
+                if (source == VoicePlaybackSource.ELEVENLABS_TTS) lastDynamicAudioFile = null
+                val note = "${source.label} playback failed (${e.localizedMessage ?: "decoder error"}); using Android TTS fallback."
+                _ttsAvailabilityNote.value = note
+                if (notifyFallback) onVoiceError(note)
                 speakWithTts(fallbackText, language, messageId)
             }
         }
@@ -580,38 +659,66 @@ class VoiceAssistantManager(
         source: VoicePlaybackSource,
         messageId: String?,
         fallbackText: String,
-        language: VoiceLanguage
+        language: VoiceLanguage,
+        gen: Int,
+        notifyFallback: Boolean,
+        infoNote: String? = null
     ) {
         player.setOnCompletionListener {
-            mainHandler.post { finishPlayback() }
+            mainHandler.post {
+                if (playbackGeneration.get() == gen) finishPlayback()
+            }
         }
         player.setOnErrorListener { _, what, extra ->
             mainHandler.post {
+                if (playbackGeneration.get() != gen) return@post
                 releaseMediaPlayer()
-                _ttsAvailabilityNote.value =
-                    "${source.label} playback error ($what/$extra); using Android TTS fallback."
+                if (source == VoicePlaybackSource.ELEVENLABS_TTS) lastDynamicAudioFile = null
+                val note = "${source.label} playback error ($what/$extra); using Android TTS fallback."
+                _ttsAvailabilityNote.value = note
+                if (notifyFallback) onVoiceError(note)
                 speakWithTts(fallbackText, language, messageId)
             }
             true
         }
-        player.prepare()
+        player.setOnPreparedListener { mp ->
+            mainHandler.post {
+                if (playbackGeneration.get() != gen) {
+                    try {
+                        mp.release()
+                    } catch (_: Exception) {
+                    }
+                    return@post
+                }
+                _activeMessageId.value = messageId
+                _activeSource.value = source
+                _isSpeaking.value = true
+                _ttsAvailabilityNote.value = infoNote
+                mp.start()
+                applyPlaybackParamsIfSupported()
+            }
+        }
         mediaPlayer = player
         _activeMessageId.value = messageId
         _activeSource.value = source
-        _isSpeaking.value = true
-        _ttsAvailabilityNote.value = null
-        player.start()
-        applyPlaybackParamsIfSupported()
+        player.prepareAsync()
     }
 
     private fun speakWithTts(text: String, language: VoiceLanguage, messageId: String?) {
         val cleanText = text.trim()
-        if (cleanText.isEmpty() || !ttsReady) {
+        if (cleanText.isEmpty()) {
+            finishPlayback()
+            return
+        }
+        if (!ttsReady) {
+            _ttsAvailabilityNote.value = "Android TTS engine is not ready yet. Please try again in a moment."
             finishPlayback()
             return
         }
 
+        val gen = playbackGeneration.incrementAndGet()
         mainHandler.post {
+            if (playbackGeneration.get() != gen) return@post
             stopSpeakingInternal(bumpGeneration = false)
             requestAudioFocus()
             try {
@@ -620,12 +727,39 @@ class VoiceAssistantManager(
                 tts?.setPitch(speechPitch)
                 _activeMessageId.value = messageId
                 _activeSource.value = VoicePlaybackSource.SYSTEM_TTS
-                val utteranceId = UUID.randomUUID().toString()
-                tts?.speak(cleanText.take(1500), TextToSpeech.QUEUE_FLUSH, null, utteranceId)
+                val maxLen = TextToSpeech.getMaxSpeechInputLength().coerceIn(500, 3500)
+                val chunks = chunkTextForTts(cleanText, maxLen)
+                chunks.forEachIndexed { index, chunk ->
+                    val utteranceId = UUID.randomUUID().toString()
+                    if (index == chunks.lastIndex) {
+                        activeTtsUtteranceId = utteranceId
+                    }
+                    val queueMode = if (index == 0) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
+                    tts?.speak(chunk, queueMode, null, utteranceId)
+                }
             } catch (_: Exception) {
                 finishPlayback()
             }
         }
+    }
+
+    private fun chunkTextForTts(text: String, maxChunkLen: Int): List<String> {
+        if (text.length <= maxChunkLen) return listOf(text)
+        val result = mutableListOf<String>()
+        var start = 0
+        while (start < text.length) {
+            var end = (start + maxChunkLen).coerceAtMost(text.length)
+            if (end < text.length) {
+                val boundary = text.lastIndexOfAny(charArrayOf('.', '?', '!', '।', '۔', ' '), startIndex = end)
+                if (boundary > start + maxChunkLen / 2) {
+                    end = boundary + 1
+                }
+            }
+            val slice = text.substring(start, end).trim()
+            if (slice.isNotEmpty()) result.add(slice)
+            start = end
+        }
+        return result.ifEmpty { listOf(text.take(maxChunkLen)) }
     }
 
     fun stopSpeaking() {
@@ -635,10 +769,12 @@ class VoiceAssistantManager(
         }
     }
 
-    private fun stopSpeakingInternal(bumpGeneration: Boolean = true) {
+    private fun stopSpeakingInternal(bumpGeneration: Boolean = true, cancelDynamicJob: Boolean = true) {
         if (bumpGeneration) playbackGeneration.incrementAndGet()
-        dynamicTtsJob?.cancel()
-        dynamicTtsJob = null
+        if (cancelDynamicJob) {
+            dynamicTtsJob?.cancel()
+            dynamicTtsJob = null
+        }
         _isSynthesizing.value = false
         releaseMediaPlayer()
         try {
@@ -649,6 +785,7 @@ class VoiceAssistantManager(
     }
 
     private fun finishPlayback() {
+        activeTtsUtteranceId = null
         releaseMediaPlayer()
         abandonAudioFocus()
         _isSynthesizing.value = false

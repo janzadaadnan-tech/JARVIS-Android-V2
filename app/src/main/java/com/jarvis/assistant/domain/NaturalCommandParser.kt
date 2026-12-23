@@ -12,13 +12,21 @@ enum class MediaAction {
     PLAY_PAUSE, NEXT, PREVIOUS
 }
 
+enum class YouTubeActionMode {
+    OPEN, SEARCH, PLAY_VIDEO
+}
+
 sealed class ParsedCommand {
     data class ToggleFlashlight(val enabled: Boolean, val brightnessPercent: Int? = null) : ParsedCommand()
     data class AdjustVolume(val delta: Int? = null, val absolutePercent: Int? = null, val mute: Boolean = false) : ParsedCommand()
     data class SetBrightness(val percent: Int) : ParsedCommand()
     data class OpenSetting(val type: SystemSettingType) : ParsedCommand()
     data class OpenApp(val appQuery: String) : ParsedCommand()
-    data class PlayOnYouTube(val query: String) : ParsedCommand()
+    data class PlayOnYouTube(
+        val query: String,
+        val mode: YouTubeActionMode = YouTubeActionMode.PLAY_VIDEO,
+        val videoId: String? = null
+    ) : ParsedCommand()
     data object OpenCamera : ParsedCommand()
     data object OpenGallery : ParsedCommand()
     data object OpenDialer : ParsedCommand()
@@ -172,19 +180,22 @@ object NaturalCommandParser {
         // YouTube play/search (before generic MediaControl and OpenApp)
         parseYouTubeAction(cleaned)?.let { return it }
 
-        // Media playback
+        // Media playback (exact toggles kept before YouTube generic "play <video>" matching)
         if (matchesAny(text, listOf("next song", "next track", "skip song", "agla gana", "अगला गाना"))) {
             return ParsedCommand.MediaControl(MediaAction.NEXT)
         }
         if (matchesAny(text, listOf("previous song", "previous track", "pichla gana", "पिछला गाना"))) {
             return ParsedCommand.MediaControl(MediaAction.PREVIOUS)
         }
-        if (matchesAny(text, listOf("pause music", "play music", "resume music", "gaana band", "gaana chalao", "play pause", "गाना बंद", "गाना चलाओ"))) {
+        if (text in setOf("pause music", "play music", "resume music", "gaana band", "gaana chalao", "play pause", "गाना बंद", "गाना चलाओ")) {
             return ParsedCommand.MediaControl(MediaAction.PLAY_PAUSE)
         }
 
         // Open installed app ("YouTube kholo", "open YouTube", "launch WhatsApp", "व्हाट्सएप खोलो")
         parseOpenApp(cleaned)?.let { return it }
+
+        // Generic video/song play without explicit "YouTube" keyword ("Play a cricket highlights video", "Open this video https://youtu.be/...")
+        parseImplicitYouTubePlay(cleaned)?.let { return it }
 
         return ParsedCommand.None
     }
@@ -232,7 +243,30 @@ object NaturalCommandParser {
         return ParsedCommand.SetBrightness(percent)
     }
 
+    internal fun extractYouTubeVideoId(raw: String): String? {
+        val patterns = listOf(
+            Regex("""(?:https?://)?(?:www\.|m\.)?youtube\.com/watch\?(?:[^#\s]*&)?v=([A-Za-z0-9_-]{11})(?:[&#\s]|$)""", RegexOption.IGNORE_CASE),
+            Regex("""(?:https?://)?(?:www\.)?youtu\.be/([A-Za-z0-9_-]{11})(?:[?&#\s]|$)""", RegexOption.IGNORE_CASE),
+            Regex("""(?:https?://)?(?:www\.|m\.)?youtube\.com/shorts/([A-Za-z0-9_-]{11})(?:[?&#\s]|$)""", RegexOption.IGNORE_CASE),
+            Regex("""vnd\.youtube:([A-Za-z0-9_-]{11})(?:[?&#\s]|$)""", RegexOption.IGNORE_CASE)
+        )
+        for (regex in patterns) {
+            regex.find(raw)?.groupValues?.getOrNull(1)?.let { return it }
+        }
+        return null
+    }
+
     private fun parseYouTubeAction(cleaned: String): ParsedCommand? {
+        extractYouTubeVideoId(cleaned)?.let { videoId ->
+            val label = cleaned
+                .replace(Regex("""https?://\S+|vnd\.youtube:\S+""", RegexOption.IGNORE_CASE), "")
+                .replace(Regex("""(?i)\b(?:open|play|watch|this|video|on|youtube|kholo|chalao|dikhao)\b"""), "")
+                .replace(trailingPunctuationRegex, "")
+                .trim()
+                .ifEmpty { "YouTube video" }
+            return ParsedCommand.PlayOnYouTube(query = label, mode = YouTubeActionMode.PLAY_VIDEO, videoId = videoId)
+        }
+
         val mentionsYouTube = cleaned.contains("youtube", ignoreCase = true) ||
             cleaned.contains("you tube", ignoreCase = true) ||
             cleaned.contains("यूट्यूब") ||
@@ -240,53 +274,108 @@ object NaturalCommandParser {
             cleaned.contains("یوٹیوب")
         if (!mentionsYouTube) return null
 
-        // "open YouTube and play <song>" / "YouTube kholo aur <song> chalao"
-        Regex("""^(?:open|launch)\s+(?:youtube|you\s+tube|यूट्यूब|یوٹیوب)\s+(?:and|aur|और)\s+(?:play|search|watch)\s+(.+)$""", RegexOption.IGNORE_CASE)
+        // "open YouTube and play <song>" / "open YouTube and search for <topic>"
+        Regex("""^(?:open|launch)\s+(?:youtube|you\s+tube|यूट्यूब|یوٹیوب)\s+(?:and|aur|और)\s+(play|search|find|watch)(?:\s+for)?\s+(.+)$""", RegexOption.IGNORE_CASE)
             .find(cleaned)?.let { match ->
-                val q = cleanYouTubeQuery(match.groupValues[1])
-                return ParsedCommand.PlayOnYouTube(q)
+                val verb = match.groupValues[1].lowercase()
+                val mode = if (verb == "search" || verb == "find") YouTubeActionMode.SEARCH else YouTubeActionMode.PLAY_VIDEO
+                val q = cleanYouTubeQuery(match.groupValues[2])
+                return ParsedCommand.PlayOnYouTube(q, mode = mode)
             }
 
-        Regex("""^(?:youtube|you\s+tube|यूट्यूब|یوٹیوب)\s+(?:kholo|खोलो|کھولو)\s+(?:aur|and|और|اور)\s+(.+?)\s*(?:chalao|bajao|play\s+karo|चलाओ|बजाओ|چلاؤ)?$""", RegexOption.IGNORE_CASE)
+        Regex("""^(?:youtube|you\s+tube|यूट्यूब|یوٹیوب)\s+(?:kholo|खोलो|کھولو)\s+(?:aur|and|और|اور)\s+(.+?)\s*(chalao|bajao|play\s+karo|search\s+karo|dhundo|चलाओ|बजाओ|सर्च\s+करो|چلاؤ|سرچ\s+کرو)?$""", RegexOption.IGNORE_CASE)
             .find(cleaned)?.let { match ->
+                val verb = match.groupValues[2].lowercase()
+                val mode = if (verb.contains("search") || verb.contains("dhundo") || verb.contains("सर्च") || verb.contains("سرچ")) {
+                    YouTubeActionMode.SEARCH
+                } else {
+                    YouTubeActionMode.PLAY_VIDEO
+                }
                 val q = cleanYouTubeQuery(match.groupValues[1])
-                return ParsedCommand.PlayOnYouTube(q)
+                return ParsedCommand.PlayOnYouTube(q, mode = mode)
             }
 
         // English: "play a song on YouTube", "play Kesariya on YouTube", "search X on YouTube", "watch X on YouTube"
-        Regex("""^(?:play|search|find|watch|listen\s+to)\s+(.+?)\s+(?:on|in)\s+(?:youtube|you\s+tube|यूट्यूब|یوٹیوب)$""", RegexOption.IGNORE_CASE)
+        Regex("""^(play|search|find|watch|listen\s+to)\s+(.+?)\s+(?:on|in)\s+(?:youtube|you\s+tube|यूट्यूब|یوٹیوب)$""", RegexOption.IGNORE_CASE)
             .find(cleaned)?.let { match ->
-                val q = cleanYouTubeQuery(match.groupValues[1])
-                return ParsedCommand.PlayOnYouTube(q)
+                val verb = match.groupValues[1].lowercase()
+                val mode = if (verb == "search" || verb == "find") YouTubeActionMode.SEARCH else YouTubeActionMode.PLAY_VIDEO
+                val q = cleanYouTubeQuery(match.groupValues[2])
+                return ParsedCommand.PlayOnYouTube(q, mode = mode)
             }
 
         // English: "search YouTube for <query>" / "play on YouTube <query>"
-        Regex("""^(?:search|play)\s+(?:on\s+)?(?:youtube|you\s+tube)(?:\s+for)?\s+(.+)$""", RegexOption.IGNORE_CASE)
+        Regex("""^(search|find|play)\s+(?:on\s+)?(?:youtube|you\s+tube)(?:\s+for)?\s+(.+)$""", RegexOption.IGNORE_CASE)
             .find(cleaned)?.let { match ->
-                val q = cleanYouTubeQuery(match.groupValues[1])
-                if (q.isNotEmpty()) return ParsedCommand.PlayOnYouTube(q)
+                val verb = match.groupValues[1].lowercase()
+                val mode = if (verb == "search" || verb == "find") YouTubeActionMode.SEARCH else YouTubeActionMode.PLAY_VIDEO
+                val q = cleanYouTubeQuery(match.groupValues[2])
+                if (q.isNotEmpty()) return ParsedCommand.PlayOnYouTube(q, mode = mode)
             }
 
-        // Roman Urdu / Hindi / Urdu: "YouTube par <song> chalao", "YouTube pe gana bajao", "यूट्यूब पर गाना चलाओ"
-        Regex("""^(?:youtube|you\s+tube|यूट्यूब|यूटूब|یوٹیوب)\s+(?:par|pe|mein|me|पर|पे|में|پر|میں)\s+(.+?)\s+(?:chalao|chala\s+do|bajao|baja\s+do|lagao|laga\s+do|play\s+karo|play|search\s+karo|dekho|sunao|चलाओ|चला\s+दो|बजाओ|प्ले\s+करो|चला|सर्च\s+करो|چلاؤ|لگاؤ|پلے\s+کرو)$""", RegexOption.IGNORE_CASE)
+        // Roman Urdu / Hindi / Urdu: "YouTube par <song> chalao", "YouTube par AI technology ki video search karo"
+        Regex("""^(?:youtube|you\s+tube|यूट्यूब|यूटूब|یوٹیوب)\s+(?:par|pe|mein|me|पर|पे|में|پر|میں)\s+(.+?)\s+(chalao|chala\s+do|bajao|baja\s+do|lagao|laga\s+do|play\s+karo|play|search\s+karo|search|dhundo|talash\s+karo|dikhao|dekho|sunao|चलाओ|चला\s+दो|बजाओ|प्ले\s+करो|चला|सर्च\s+करो|खोजो|देखो|दिखाओ|چلاؤ|لگاؤ|پلے\s+کرو|سرچ\s+کرو|تلاش\s+کرو|دکھاؤ)$""", RegexOption.IGNORE_CASE)
             .find(cleaned)?.let { match ->
+                val verb = match.groupValues[2].lowercase()
+                val mode = if (matchesAny(verb, listOf("search", "dhundo", "talash", "सर्च", "खोजो", "سرچ", "تلاش"))) {
+                    YouTubeActionMode.SEARCH
+                } else {
+                    YouTubeActionMode.PLAY_VIDEO
+                }
                 val q = cleanYouTubeQuery(match.groupValues[1])
-                return ParsedCommand.PlayOnYouTube(q)
+                return ParsedCommand.PlayOnYouTube(q, mode = mode)
             }
 
-        // Reverse Roman Urdu / Hindi: "<song> YouTube par chalao"
-        Regex("""^(.+?)\s+(?:youtube|you\s+tube|यूट्यूब|یوٹیوب)\s+(?:par|pe|पर|पे|پر)\s+(?:chalao|bajao|lagao|play\s+karo|चलाओ|बजाओ|چلاؤ)$""", RegexOption.IGNORE_CASE)
+        // Reverse Roman Urdu / Hindi / Urdu: "<song> YouTube par chalao" / "<topic> YouTube par search karo"
+        Regex("""^(.+?)\s+(?:youtube|you\s+tube|यूट्यूब|یوٹیوب)\s+(?:par|pe|पर|पे|پر)\s+(chalao|bajao|lagao|play\s+karo|search\s+karo|dhundo|dikhao|चलाओ|बजाओ|सर्च\s+करो|چلاؤ|سرچ\s+کرو)$""", RegexOption.IGNORE_CASE)
             .find(cleaned)?.let { match ->
+                val verb = match.groupValues[2].lowercase()
+                val mode = if (matchesAny(verb, listOf("search", "dhundo", "सर्च", "سرچ"))) {
+                    YouTubeActionMode.SEARCH
+                } else {
+                    YouTubeActionMode.PLAY_VIDEO
+                }
                 val q = cleanYouTubeQuery(match.groupValues[1])
-                return ParsedCommand.PlayOnYouTube(q)
+                return ParsedCommand.PlayOnYouTube(q, mode = mode)
             }
 
         return null
     }
 
+    private fun parseImplicitYouTubePlay(cleaned: String): ParsedCommand? {
+        // Explicit "play <title/video>" or "search video <topic>" without saying "YouTube"
+        Regex("""^(?:play|watch)\s+(.+)$""", RegexOption.IGNORE_CASE).find(cleaned)?.let { match ->
+            val raw = match.groupValues[1].trim()
+            val lowerRaw = raw.lowercase()
+            val isGenericMediaToggle = lowerRaw in setOf("music", "song", "pause", "next", "previous", "audio", "it", "that")
+            val hasMediaApp = matchesAny(lowerRaw, listOf("spotify", "gaana", "wynk", "jiosaavn"))
+            if (!isGenericMediaToggle && !hasMediaApp && raw.length >= 3) {
+                val q = cleanYouTubeQuery(raw)
+                return ParsedCommand.PlayOnYouTube(query = q, mode = YouTubeActionMode.PLAY_VIDEO)
+            }
+        }
+        Regex("""^(?:search|find)\s+(?:a\s+)?(?:video|videos)\s+(?:for|about|of|on)?\s*(.+)$""", RegexOption.IGNORE_CASE)
+            .find(cleaned)?.let { match ->
+                val q = cleanYouTubeQuery(match.groupValues[1])
+                if (q.length >= 2) {
+                    return ParsedCommand.PlayOnYouTube(query = q, mode = YouTubeActionMode.SEARCH)
+                }
+            }
+        Regex("""^(.+?\s+(?:video|song|gaana|gana|naat|nasheed|highlights|trailer|वीडियो|ویڈیو))\s+(?:chalao|chala\s+do|bajao|dikhao|search\s+karo|चलाओ|दिखाओ|सर्च\s+करो|چلاؤ|دکھاؤ)$""", RegexOption.IGNORE_CASE)
+            .find(cleaned)?.let { match ->
+                val verbLower = cleaned.lowercase()
+                val mode = if (matchesAny(verbLower, listOf("search", "सर्च", "سرچ"))) YouTubeActionMode.SEARCH else YouTubeActionMode.PLAY_VIDEO
+                val q = cleanYouTubeQuery(match.groupValues[1])
+                if (q.length >= 2) {
+                    return ParsedCommand.PlayOnYouTube(query = q, mode = mode)
+                }
+            }
+        return null
+    }
+
     private fun cleanYouTubeQuery(raw: String): String {
         val trimmed = raw
-            .replace(Regex("""^(?:a|an|some|any|koi|ek|कोई|एक)\s+""", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("""^(?:for|a|an|some|any|koi|ek|कोई|एक|the\s+video\s+of|video\s+of)\s+""", RegexOption.IGNORE_CASE), "")
             .replace(trailingPunctuationRegex, "")
             .trim()
         return when (trimmed.lowercase()) {
@@ -371,13 +460,6 @@ object NaturalCommandParser {
     }
 
     private fun parseWhatsApp(cleaned: String): ParsedCommand? {
-        val mentionsWa = cleaned.contains("whatsapp", ignoreCase = true) ||
-            cleaned.contains("whats app", ignoreCase = true) ||
-            cleaned.contains("واٹس ایپ") ||
-            cleaned.contains("व्हाट्सएप") ||
-            cleaned.contains("व्हाट्सएप्प")
-        if (!mentionsWa) return null
-
         val lower = cleaned.lowercase().replace(trailingPunctuationRegex, "").trim()
         val pureOpenPhrases = setOf(
             "open whatsapp", "open whats app", "whatsapp kholo", "whatsapp khol do",
@@ -388,9 +470,44 @@ object NaturalCommandParser {
         )
         if (lower in pureOpenPhrases) return null
 
+        val mentionsWa = cleaned.contains("whatsapp", ignoreCase = true) ||
+            cleaned.contains("whats app", ignoreCase = true) ||
+            cleaned.contains("واٹس ایپ") ||
+            cleaned.contains("व्हाट्सएप") ||
+            cleaned.contains("व्हाट्सएप्प")
+
         val waWord = """(?:whatsapp|whats\s+app|واٹس\s*ایپ|व्हाट्स\s*एप|व्हाट्सएप्प)"""
 
-        // Roman Urdu / Urdu / Hindi: "Hussain ko WhatsApp message karo salam" / "Hussain ko WhatsApp karo" / "हुसैन को व्हाट्सएप पर मैसेज भेजो नमस्ते"
+        if (!mentionsWa) {
+            // Roman Urdu / Hindi / Urdu indirect WhatsApp phrasing: "Sajjad ko bolo main ghar aa raha hoon"
+            val tellRegex = Regex(
+                """^(.+?)\s+(?:ko|को|کو)\s+(?:bolo|bol\s*do|batao|bata\s*do|kaho|keh\s*do|बोलो|बताओ|कहो|بولو|بتاؤ|کہو)\s+(?:ke|keh|ki|that|कि|کہ|:)?\s*(.+)$""",
+                RegexOption.IGNORE_CASE
+            )
+            tellRegex.find(cleaned)?.let { match ->
+                val recipient = match.groupValues[1].trim()
+                val message = match.groupValues[2].trim()
+                val badRecipients = setOf("mujhe", "me", "jarvis", "मुझे", "مجھے", "sab")
+                if (recipient.isNotEmpty() && message.isNotEmpty() && recipient.lowercase() !in badRecipients) {
+                    return ParsedCommand.SendWhatsApp(recipient = recipient, message = message)
+                }
+            }
+            return null
+        }
+
+        // Recipient-less WhatsApp draft: "WhatsApp par message karo: Main baad mein call karunga"
+        val draftOnlyRegex = Regex(
+            """^$waWord\s*(?:par|pe|mein|me|पर|पे|में|پر|میں)?\s*(?:message|msg|sms|likho|मैसेज|मेसेज|میسج)\s*(?:bhejo|bhej\s*do|karo|kar\s*do|send\s*karo|likho|भेजो|करो|लिखो|بھیجو|کرو|لکھو)?\s*[:\-]\s*(.+)$""",
+            RegexOption.IGNORE_CASE
+        )
+        draftOnlyRegex.find(cleaned)?.let { match ->
+            val msg = match.groupValues[1].trim()
+            if (msg.isNotEmpty()) {
+                return ParsedCommand.SendWhatsApp(recipient = "", message = msg)
+            }
+        }
+
+        // Roman Urdu / Urdu / Hindi: "Hussain ko WhatsApp message karo salam" / "Sajjad ko WhatsApp message bhejo."
         val urHiRegex = Regex(
             """^(.+?)\s+(?:ko|को|کو)\s+$waWord\s*(?:par|pe|mein|me|पर|पे|में|پر|میں)?\s*(?:message|msg|sms|मैसेज|मेसेज|میسج)?\s*(?:bhejo|bhej\s*do|karo|kar\s*do|send\s*karo|likho|karna\s*hai|भेजो|भेज\s*दो|करो|कर\s*दो|लिखो|بھیجو|کرو|لکھو)?(?:\s+(?:ke|keh|saying|कि|के|کہ|:)?\s*(.+))?$""",
             RegexOption.IGNORE_CASE
