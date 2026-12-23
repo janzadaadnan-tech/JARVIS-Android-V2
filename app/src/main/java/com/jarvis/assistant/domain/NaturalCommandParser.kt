@@ -80,6 +80,14 @@ object NaturalCommandParser {
 
     private val trailingPunctuationRegex = Regex("""[\s.?!,،।;:]+$""")
 
+    private val YOUTUBE_PLAY_VERB = Regex(
+        """(?i)\b(?:play|chalao|chala\s+do|bajao|lagao|sunao)\b|چلاؤ|بجاؤ|چلائیں|चलाओ|बजाओ|प्ले|चला\s+दो"""
+    )
+
+    private val YOUTUBE_FILLER_WORDS = Regex(
+        """(?i)\b(?:jarvis|youtube|you\s+tube|open|kholo|karke|khol\s+ke|kar\s+do|karo|yaar|yar|please|ek|a|an|song|gana|gaana|play|chalao|chala\s+do|bajao|lagao|sunao|kar|do|ka|ki|ko|par|pe|on|in|and|aur|hi|mujhe|se|wala|wali)\b"""
+    )
+
     fun parse(rawInput: String, nowMillis: Long = System.currentTimeMillis()): ParsedCommand {
         val original = rawInput.trim()
         if (original.isEmpty()) return ParsedCommand.None
@@ -443,6 +451,18 @@ object NaturalCommandParser {
                 val q = cleanYouTubeQuery(match.groupValues[1])
                 return ParsedCommand.PlayOnYouTube(if (isDeicticVideoReference(q)) "" else q, mode = mode)
             }
+
+        // Generic fallback: a YouTube mention plus a play verb, in any word order,
+        // e.g. "Jarvis YouTube open karke ek song play kar do yaar". Filler words are stripped,
+        // so an empty leftover asks the user which song to play instead of going to the AI.
+        if (YOUTUBE_PLAY_VERB.containsMatchIn(cleaned)) {
+            val leftover = cleaned
+                .replace(YOUTUBE_FILLER_WORDS, " ")
+                .replace(Regex("""[^\p{L}\p{N}\s'&-]"""), " ")
+                .replace(Regex("""\s+"""), " ")
+                .trim()
+            return ParsedCommand.PlayOnYouTube(query = leftover, mode = YouTubeActionMode.PLAY_VIDEO)
+        }
 
         return null
     }
