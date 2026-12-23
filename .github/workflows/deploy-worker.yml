@@ -82,16 +82,21 @@ jobs:
           const accountId = rawAccountId.trim();
           const authHeaders = { Authorization: `Bearer ${token}` };
 
-          async function checkEndpoint(label, url) {
+          // isRawResponse: endpoints such as GET /workers/scripts/<name> return the script source
+          // (not a JSON envelope), so success is judged by HTTP status alone.
+          async function checkEndpoint(label, url, isRawResponse = false) {
             const res = await fetch(url, { headers: authHeaders });
             let json = null;
-            try { json = await res.json(); } catch {}
+            if (!isRawResponse) {
+              try { json = await res.json(); } catch {}
+            }
             const codes = Array.isArray(json?.errors)
               ? json.errors.map((e) => `${e.code}: ${e.message}`).join("; ")
               : "";
             const statusText = json?.result?.status ? ` (token status: ${json.result.status})` : "";
-            console.log(`${label}: HTTP ${res.status}, success=${json?.success ?? false}${statusText}${codes ? `, errors=[${codes}]` : ""}`);
-            return { ok: res.ok && json?.success === true, status: res.status, errors: json?.errors || [] };
+            const ok = isRawResponse ? res.ok : (res.ok && json?.success === true);
+            console.log(`${label}: HTTP ${res.status}, success=${ok}${statusText}${codes ? `, errors=[${codes}]` : ""}`);
+            return { ok, status: res.status, errors: json?.errors || [] };
           }
 
           const userVerify = await checkEndpoint("User token verify", "https://api.cloudflare.com/client/v4/user/tokens/verify");
@@ -105,7 +110,8 @@ jobs:
 
           const scriptCheck = await checkEndpoint(
             `Worker script access (${workerName})`,
-            `https://api.cloudflare.com/client/v4/accounts/${accountId}/workers/scripts/${workerName}`
+            `https://api.cloudflare.com/client/v4/accounts/${accountId}/workers/scripts/${workerName}`,
+            true
           );
           if (!scriptCheck.ok) {
             console.error("");
