@@ -67,6 +67,9 @@ import com.jarvis.assistant.ui.screens.TasksScreen
 import com.jarvis.assistant.ui.theme.JarvisCyan
 import com.jarvis.assistant.ui.theme.JarvisSurfaceBorder
 import com.jarvis.assistant.ui.theme.JarvisTheme
+import com.jarvis.assistant.voice.AppForegroundTracker
+import com.jarvis.assistant.voice.ContinuousListeningService
+import com.jarvis.assistant.voice.PendingVoiceCommand
 
 class MainActivity : ComponentActivity() {
     private val pendingLaunchAction = mutableStateOf<String?>(null)
@@ -90,6 +93,16 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onStart() {
+        super.onStart()
+        AppForegroundTracker.setForeground(true)
+    }
+
+    override fun onStop() {
+        AppForegroundTracker.setForeground(false)
+        super.onStop()
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
@@ -99,6 +112,11 @@ class MainActivity : ComponentActivity() {
     private fun consumeLaunchAction(intent: Intent?) {
         if (intent == null || (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0) {
             return
+        }
+        val runCommand = intent.getStringExtra(ContinuousListeningService.EXTRA_RUN_COMMAND)
+        if (!runCommand.isNullOrBlank()) {
+            PendingVoiceCommand.set(runCommand)
+            intent.removeExtra(ContinuousListeningService.EXTRA_RUN_COMMAND)
         }
         val action = intent.getStringExtra(JarvisQuickAccess.EXTRA_LAUNCH_ACTION)
         if (!action.isNullOrBlank()) {

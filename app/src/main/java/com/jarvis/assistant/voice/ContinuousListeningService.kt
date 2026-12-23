@@ -279,7 +279,7 @@ class ContinuousListeningService : Service() {
                         // Inline command spoken right after "Jarvis"
                         acquireShortWakeLock()
                         _wakeTriggered.tryEmit(Unit)
-                        _recognizedCommands.tryEmit(detection.trailingCommand)
+                        dispatchCommand(detection.trailingCommand)
                         updateNotification("Running command…", alert = true)
                         handler.postDelayed({
                             releaseWakeLock()
@@ -301,7 +301,7 @@ class ContinuousListeningService : Service() {
                 val cleaned = WakeWordDetector.detect(best).let {
                     if (it.detected && it.trailingCommand.isNotBlank()) it.trailingCommand else best
                 }
-                _recognizedCommands.tryEmit(cleaned)
+                dispatchCommand(cleaned)
                 returnToWakeWait()
                 scheduleRestart(1_800L)
             }
@@ -342,6 +342,42 @@ class ContinuousListeningService : Service() {
             }
             manager.createNotificationChannel(channel)
         }
+    }
+
+    /**
+     * Foreground UI: hand the command to the ViewModel directly.
+     * Background UI: Android blocks launching other apps, so post a tap-to-run notification.
+     */
+    private fun dispatchCommand(command: String) {
+        if (AppForegroundTracker.isForeground.value) {
+            _recognizedCommands.tryEmit(command)
+        } else {
+            postCommandNotification(command)
+        }
+    }
+
+    private fun postCommandNotification(command: String) {
+        val manager = getSystemService(NotificationManager::class.java) ?: return
+        val tapIntent = Intent(this, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_NEW_TASK
+            putExtra(EXTRA_RUN_COMMAND, command)
+        }
+        val tapPending = PendingIntent.getActivity(
+            this,
+            COMMAND_REQUEST_CODE,
+            tapIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val notification = NotificationCompat.Builder(this, JarvisConfig.CHANNEL_LISTENING_ID)
+            .setSmallIcon(R.drawable.ic_notification_jarvis)
+            .setContentTitle("JARVIS: $command")
+            .setContentText("Tap karein to ye command chalaye")
+            .setContentIntent(tapPending)
+            .setAutoCancel(true)
+            .setSilent(true)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .build()
+        manager.notify(COMMAND_NOTIFICATION_ID, notification)
     }
 
     private fun updateNotification(statusText: String, alert: Boolean) {
@@ -402,6 +438,9 @@ class ContinuousListeningService : Service() {
     companion object {
         const val ACTION_STOP = "com.jarvis.assistant.ACTION_STOP_LISTENING"
         const val EXTRA_LANGUAGE_CODE = "language_code"
+        const val EXTRA_RUN_COMMAND = "com.jarvis.assistant.EXTRA_RUN_COMMAND"
+        private const val COMMAND_NOTIFICATION_ID = 1002
+        private const val COMMAND_REQUEST_CODE = 2
         private const val COMMAND_TIMEOUT_MS = 10_000L
         private const val IDLE_RESTART_MS = 2_500L
 

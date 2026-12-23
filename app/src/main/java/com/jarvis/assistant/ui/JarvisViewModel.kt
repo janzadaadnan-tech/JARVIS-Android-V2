@@ -38,6 +38,7 @@ import com.jarvis.assistant.update.AppUpdateState
 import com.jarvis.assistant.update.ReleaseInfo
 import com.jarvis.assistant.voice.ContinuousListeningService
 import com.jarvis.assistant.voice.CustomVoiceCatalog
+import com.jarvis.assistant.voice.PendingVoiceCommand
 import com.jarvis.assistant.voice.VoiceAssistantManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -285,6 +286,15 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             ContinuousListeningService.recognizedCommands.collect { command ->
                 submitUserMessage(command)
+            }
+        }
+        viewModelScope.launch {
+            // Command that was waiting in a tap-to-run notification; runs now that the UI is visible.
+            PendingVoiceCommand.command.collect { command ->
+                if (!command.isNullOrBlank()) {
+                    PendingVoiceCommand.consume()
+                    submitUserMessage(command)
+                }
             }
         }
     }
