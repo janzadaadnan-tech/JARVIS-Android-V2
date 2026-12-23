@@ -501,7 +501,20 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                 } else {
                     null
                 }
-                handleActionResult(phoneControl.openYouTube(command.query, command.mode, resolvedVideoId))
+                val needsLookup = resolvedVideoId == null &&
+                    command.mode == com.jarvis.assistant.domain.YouTubeActionMode.PLAY_VIDEO &&
+                    command.query.isNotBlank()
+                if (needsLookup) {
+                    // Resolve the exact video off the main thread, then open it (search is the fallback).
+                    viewModelScope.launch {
+                        val foundId = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                            phoneControl.resolveFirstYouTubeVideoId(command.query)
+                        }
+                        handleActionResult(phoneControl.openYouTube(command.query, command.mode, foundId))
+                    }
+                } else {
+                    handleActionResult(phoneControl.openYouTube(command.query, command.mode, resolvedVideoId))
+                }
             }
             is ParsedCommand.OpenCamera -> handleActionResult(phoneControl.openCamera())
             is ParsedCommand.OpenGallery -> handleActionResult(phoneControl.openGallery())

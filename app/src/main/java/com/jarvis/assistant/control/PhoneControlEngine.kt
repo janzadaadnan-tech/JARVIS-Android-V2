@@ -630,6 +630,37 @@ class PhoneControlEngine(private val context: Context) {
         )
     }
 
+    /**
+     * Blocking network call: must run off the main thread. Finds the first video ID on the
+     * YouTube results page for [query], so a "play <song>" request can open that exact video.
+     * Returns null on any failure, and the caller falls back to the search flow.
+     */
+    fun resolveFirstYouTubeVideoId(query: String): String? {
+        val cleanQuery = query.trim()
+        if (cleanQuery.isEmpty()) return null
+        return try {
+            val url = java.net.URL("https://www.youtube.com/results?search_query=${Uri.encode(cleanQuery)}")
+            val connection = (url.openConnection() as java.net.HttpURLConnection).apply {
+                connectTimeout = 6_000
+                readTimeout = 6_000
+                setRequestProperty(
+                    "User-Agent",
+                    "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Mobile Safari/537.36"
+                )
+                setRequestProperty("Accept-Language", "en-US,en;q=0.9")
+            }
+            val html = try {
+                connection.inputStream.bufferedReader().use { it.readText() }
+            } finally {
+                connection.disconnect()
+            }
+            VIDEO_ID_IN_RESULTS_PAGE.find(html)?.groupValues?.getOrNull(1)
+                ?.takeIf { SAFE_YOUTUBE_VIDEO_ID.matches(it) }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     fun openYouTube(
         query: String? = null,
         mode: YouTubeActionMode = YouTubeActionMode.PLAY_VIDEO,
@@ -1150,6 +1181,7 @@ class PhoneControlEngine(private val context: Context) {
         )
 
         private val SAFE_YOUTUBE_VIDEO_ID = Regex("""^[A-Za-z0-9_-]{11}$""")
+        private val VIDEO_ID_IN_RESULTS_PAGE = Regex("\"videoId\":\"([A-Za-z0-9_-]{11})\"")
 
         internal fun isValidWhatsAppNumber(normalizedDigits: String): Boolean =
             normalizedDigits.length in 7..15 && normalizedDigits.all { it.isDigit() }
