@@ -31,6 +31,9 @@ import com.jarvis.assistant.domain.SystemSettingType
 import com.jarvis.assistant.network.ApiResult
 import com.jarvis.assistant.network.JarvisApiClient
 import com.jarvis.assistant.reminder.ReminderScheduler
+import com.jarvis.assistant.update.AppUpdateManager
+import com.jarvis.assistant.update.AppUpdateState
+import com.jarvis.assistant.update.ReleaseInfo
 import com.jarvis.assistant.voice.ContinuousListeningService
 import com.jarvis.assistant.voice.CustomVoiceCatalog
 import com.jarvis.assistant.voice.VoiceAssistantManager
@@ -79,7 +82,12 @@ data class JarvisUiState(
     val pendingConfirmation: PendingConfirmation? = null,
     val bannerMessage: String? = null,
     val showHistorySheet: Boolean = false,
-    val isHardwareEncrypted: Boolean = false
+    val isHardwareEncrypted: Boolean = false,
+    val installedVersionName: String = "2.1",
+    val installedVersionCode: Int = 3,
+    val installedCertSha256Short: String = "Unavailable",
+    val canInstallUnknownApps: Boolean = false,
+    val appUpdateState: AppUpdateState = AppUpdateState.Idle
 )
 
 class JarvisViewModel(application: Application) : AndroidViewModel(application) {
@@ -87,6 +95,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     private val repo = JarvisRepository(application)
     private val apiClient = JarvisApiClient()
     val phoneControl = PhoneControlEngine(application)
+    private val updateManager = AppUpdateManager(application)
 
     private val voiceManager = VoiceAssistantManager(
         context = application,
@@ -150,6 +159,9 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         val memories = repo.loadMemories()
         val reminders = repo.loadReminders()
 
+        val (vName, vCode) = updateManager.getInstalledVersionInfo()
+        val certShort = AppUpdateManager.formatCertFingerprintShort(updateManager.getInstalledCertSha256())
+
         _uiState.update {
             it.copy(
                 settings = settings,
@@ -161,7 +173,11 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                 torchBrightnessSupported = phoneControl.supportsTorchBrightness(),
                 mediaVolumePercent = phoneControl.getMediaVolumePercent(),
                 batteryOptimizationIgnored = phoneControl.isIgnoringBatteryOptimizations(),
-                isHardwareEncrypted = repo.isEncryptionHardwareBacked
+                isHardwareEncrypted = repo.isEncryptionHardwareBacked,
+                installedVersionName = vName,
+                installedVersionCode = vCode,
+                installedCertSha256Short = certShort,
+                canInstallUnknownApps = updateManager.canRequestPackageInstalls()
             )
         }
     }
@@ -1021,6 +1037,119 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
 
     fun toastShort(message: String) {
         Toast.makeText(getApplication(), message, Toast.LENGTH_SHORT).show()
+    }
+    // endregion
+
+    // region In-App Updates (GitHub Releases)
+    fun checkForAppUpdates() {
+        if (_uiState.value.appUpdateState is AppUpdateState.Checking ||
+            _uiState.value.appUpdateState is AppUpdateState.Downloading
+        ) return
+        val (vName, vCode) = updateManager.getInstalledVersionInfo()
+        _uiState.update {
+            it.copy(
+                installedVersionName = vName,
+                installedVersionCode = vCode,
+                appUpdateState = AppUpdateState.Checking
+            )
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            val result = updateManager.checkForUpdates(vName, vCode)
+            _uiState.update { it.copy(appUpdateState = result) }
+            when (result) {
+                is AppUpdateState.UpdateAvailable ->
+                    showBanner("Update available: v${result.latest.versionName}")
+                is AppUpdateState.UpToDate ->
+                    showBanner("JARVIS is up to date (v$vName).")
+                is AppUpdateState.NoReleasesYet ->
+                    showBanner(result.message)
+                is AppUpdateState.Error ->
+                    showBanner(result.message)
+                else -> Unit
+            }
+        }
+    }
+
+    fun downloadAndPrepareUpdate(release: ReleaseInfo) {
+        if (_uiState.value.appUpdateState is AppUpdateState.Downloading) return
+        val (_, vCode) = updateManager.getInstalledVersionInfo()
+        _uiState.update {
+            it.copy(appUpdateState = AppUpdateState.Downloading(release, 0L, release.apkSizeBytes))
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            var lastReported = 0L
+            val result = updateManager.downloadAndVerifyApk(release, vCode) { downloaded, total ->
+                if (downloaded - lastReported >= 64 * 1024L || (total > 0 && downloaded >= total)) {
+                    lastReported = downloaded
+                    _uiState.update {
+                        it.copy(appUpdateState = AppUpdateState.Downloading(release, downloaded, total))
+                    }
+                }
+            }
+            result.fold(
+                onSuccess = { (apkFile, verification) ->
+                    val canInstall = updateManager.canRequestPackageInstalls()
+                    _uiState.update {
+                        it.copy(
+                            canInstallUnknownApps = canInstall,
+                            appUpdateState = AppUpdateState.ReadyToInstall(
+                                latest = release,
+                                apkFilePath = apkFile.absolutePath,
+                                needsInstallPermission = !canInstall,
+                                verifiedCertMatch = verification.certMatched
+                            )
+                        )
+                    }
+                    showBanner(
+                        if (canInstall) "Update v${release.versionName} is ready. Tap Install Update to confirm."
+                        else "Update downloaded. Allow \"Install unknown apps\" for JARVIS, then tap Install Update."
+                    )
+                },
+                onFailure = { err ->
+                    val msg = err.localizedMessage ?: "Failed to download or verify the update APK."
+                    _uiState.update { it.copy(appUpdateState = AppUpdateState.Error(msg)) }
+                    showBanner(msg)
+                }
+            )
+        }
+    }
+
+    fun installPreparedUpdate() {
+        val ready = _uiState.value.appUpdateState as? AppUpdateState.ReadyToInstall ?: return
+        val result = updateManager.launchApkInstaller(ready.apkFilePath)
+        val canInstall = updateManager.canRequestPackageInstalls()
+        _uiState.update {
+            it.copy(
+                canInstallUnknownApps = canInstall,
+                appUpdateState = ready.copy(needsInstallPermission = !canInstall)
+            )
+        }
+        notifyActionResult(result)
+    }
+
+    fun grantUpdateInstallPermission() {
+        notifyActionResult(updateManager.openInstallPermissionSettings())
+    }
+
+    fun refreshUpdateInstallPermission() {
+        val canInstall = updateManager.canRequestPackageInstalls()
+        _uiState.update { state ->
+            val updatedAppState = when (val current = state.appUpdateState) {
+                is AppUpdateState.ReadyToInstall -> current.copy(needsInstallPermission = !canInstall)
+                else -> current
+            }
+            state.copy(canInstallUnknownApps = canInstall, appUpdateState = updatedAppState)
+        }
+    }
+
+    fun openReleasesPage() {
+        val current = _uiState.value.appUpdateState
+        val url = when (current) {
+            is AppUpdateState.UpdateAvailable -> current.latest.htmlUrl
+            is AppUpdateState.UpToDate -> current.latest.htmlUrl
+            else -> JarvisConfig.GITHUB_RELEASES_PAGE_URL
+        }
+        notifyActionResult(updateManager.openReleasesPage(url))
     }
     // endregion
 

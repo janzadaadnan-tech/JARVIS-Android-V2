@@ -85,8 +85,8 @@ class JarvisRepository(context: Context) {
                                     content = m.optString("content"),
                                     timestamp = m.optLong("timestamp"),
                                     isError = m.optBoolean("isError", false),
-                                    statusNote = m.optString("statusNote").takeIf { it.isNotBlank() },
-                                    audioClipKey = m.optString("audioClipKey").takeIf { it.isNotBlank() }
+                                    statusNote = if (!m.isNull("statusNote")) m.optString("statusNote").takeIf { it.isNotBlank() } else null,
+                                    audioClipKey = if (!m.isNull("audioClipKey")) m.optString("audioClipKey").takeIf { it.isNotBlank() } else null
                                 )
                             )
                         }

@@ -295,6 +295,12 @@ private fun JarvisRootApp(
                     onCheckBackend = vm::pingBackendHealth,
                     onRequestPermissions = requestAllOptionalPermissions,
                     onOpenAppSettings = vm::openAppSettings,
+                    onCheckForUpdates = vm::checkForAppUpdates,
+                    onDownloadUpdate = vm::downloadAndPrepareUpdate,
+                    onInstallUpdate = vm::installPreparedUpdate,
+                    onGrantInstallPermission = vm::grantUpdateInstallPermission,
+                    onOpenReleasesPage = vm::openReleasesPage,
+                    onRefreshUpdatePermission = vm::refreshUpdateInstallPermission,
                     onClearHistory = vm::requestClearHistory,
                     onClearMemory = vm::requestClearMemory
                 )

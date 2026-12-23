@@ -29,4 +29,12 @@
     <string name="action_retry">Retry</string>
     <string name="action_save">Save</string>
     <string name="action_delete">Delete</string>
+    <string name="updates_card_title">App Updates</string>
+    <string name="updates_check_button">Check for Updates</string>
+    <string name="updates_download_button">Download Update</string>
+    <string name="updates_install_button">Install Update</string>
+    <string name="updates_allow_install_button">Allow Install Permission</string>
+    <string name="updates_open_releases_button">Open GitHub Releases</string>
+    <string name="updates_checking">Checking GitHub Releases…</string>
+    <string name="updates_preserve_data_note">Updates install over the existing app via Android\'s installer — your memories, tasks, chats, and settings stay intact when signed with the same key.</string>
 </resources>

@@ -287,25 +287,92 @@ async function callGroqChat(env, systemPrompt, safeMessages, timeoutMs) {
   }
 }
 
-async function callGeminiChat(env, systemPrompt, safeMessages, timeoutMs) {
+let cachedGeminiModel = null;
+
+function normalizeGeminiContents(safeMessages) {
+  const normalized = [];
+  for (const m of safeMessages) {
+    const role = m.role === "assistant" ? "model" : "user";
+    if (normalized.length === 0 && role === "model") {
+      continue;
+    }
+    const last = normalized[normalized.length - 1];
+    if (last && last.role === role) {
+      last.parts[0].text += `\n\n${m.content}`;
+    } else {
+      normalized.push({ role, parts: [{ text: m.content }] });
+    }
+  }
+  while (normalized.length > 0 && normalized[normalized.length - 1].role === "model") {
+    normalized.pop();
+  }
+  return normalized;
+}
+
+async function discoverFallbackGeminiModel(apiKey, excludedModels, timeoutMs) {
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), Math.min(timeoutMs, 8_000));
+  try {
+    const res = await fetch("https://generativelanguage.googleapis.com/v1beta/models?pageSize=100", {
+      method: "GET",
+      headers: { "x-goog-api-key": apiKey },
+      signal: controller.signal
+    });
+    if (!res.ok) return null;
+    const data = await res.json();
+    const models = Array.isArray(data?.models) ? data.models : [];
+    const candidates = models
+      .filter((m) =>
+        typeof m?.name === "string" &&
+        Array.isArray(m?.supportedGenerationMethods) &&
+        m.supportedGenerationMethods.includes("generateContent")
+      )
+      .map((m) => m.name.replace(/^models\//, ""))
+      .filter((name) =>
+        /^[a-zA-Z0-9._-]{3,64}$/.test(name) &&
+        name.toLowerCase().includes("gemini") &&
+        name.toLowerCase().includes("flash") &&
+        !name.toLowerCase().includes("image") &&
+        !name.toLowerCase().includes("audio") &&
+        !name.toLowerCase().includes("tts") &&
+        !name.toLowerCase().includes("live") &&
+        !excludedModels.has(name)
+      );
+
+    if (candidates.length === 0) return null;
+
+    // Prefer stable newer flash models over lite/preview variants.
+    const score = (name) => {
+      const lower = name.toLowerCase();
+      const verMatch = lower.match(/gemini-(\d+)(?:\.(\d+))?/);
+      const major = verMatch ? Number(verMatch[1]) : 0;
+      const minor = verMatch && verMatch[2] ? Number(verMatch[2]) : 0;
+      let s = major * 1000 + minor * 100;
+      if (lower.includes("lite")) s -= 15;
+      if (lower.includes("preview") || lower.includes("exp")) s -= 25;
+      if (lower.endsWith("-latest")) s -= 5;
+      return s;
+    };
+
+    candidates.sort((a, b) => score(b) - score(a));
+    return candidates[0];
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timeoutId);
+  }
+}
+
+async function invokeGeminiGenerateContent(apiKey, modelName, systemPrompt, geminiContents, timeoutMs) {
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const geminiModel = typeof env.GEMINI_MODEL === "string" && /^[a-zA-Z0-9._-]{3,64}$/.test(env.GEMINI_MODEL.trim())
-      ? env.GEMINI_MODEL.trim()
-      : "gemini-2.5-flash";
-
-    const geminiContents = safeMessages.map((m) => ({
-      role: m.role === "assistant" ? "model" : "user",
-      parts: [{ text: m.content }]
-    }));
-
     const geminiResponse = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(geminiModel)}:generateContent`,
+      `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(modelName)}:generateContent`,
       {
         method: "POST",
         headers: {
-          "x-goog-api-key": env.GEMINI_API_KEY,
+          "x-goog-api-key": apiKey,
           "Content-Type": "application/json"
         },
         body: JSON.stringify({
@@ -331,13 +398,20 @@ async function callGeminiChat(env, systemPrompt, safeMessages, timeoutMs) {
 
     if (!geminiResponse.ok) {
       const mappedStatus = geminiResponse.status === 429 ? 429 : 502;
+      let message = "AI service request failed.";
+      if (geminiResponse.status === 429) {
+        message = "AI provider is rate limited. Please retry shortly.";
+      } else if (geminiResponse.status === 404) {
+        message = "Configured Gemini model was not found. Update GEMINI_MODEL in Cloudflare Worker.";
+      } else if (geminiResponse.status === 401 || geminiResponse.status === 403) {
+        message = "Gemini API key was rejected or lacks permission.";
+      }
       return {
         ok: false,
         status: mappedStatus,
+        upstreamStatus: geminiResponse.status,
         errorBody: {
-          error: geminiResponse.status === 429
-            ? "AI provider is rate limited. Please retry shortly."
-            : "AI service request failed.",
+          error: message,
           status: geminiResponse.status
         }
       };
@@ -372,6 +446,62 @@ async function callGeminiChat(env, systemPrompt, safeMessages, timeoutMs) {
   } finally {
     clearTimeout(timeoutId);
   }
+}
+
+async function callGeminiChat(env, systemPrompt, safeMessages, timeoutMs) {
+  const geminiContents = normalizeGeminiContents(safeMessages);
+  if (geminiContents.length === 0) {
+    return {
+      ok: false,
+      status: 400,
+      errorBody: { error: "At least one user message is required." }
+    };
+  }
+
+  const configuredModel = typeof env.GEMINI_MODEL === "string" && /^[a-zA-Z0-9._-]{3,64}$/.test(env.GEMINI_MODEL.trim())
+    ? env.GEMINI_MODEL.trim()
+    : null;
+  const primaryModel = cachedGeminiModel || configuredModel || "gemini-2.5-flash";
+
+  const startedAt = Date.now();
+  const triedModels = new Set([primaryModel]);
+  const firstAttempt = await invokeGeminiGenerateContent(
+    env.GEMINI_API_KEY,
+    primaryModel,
+    systemPrompt,
+    geminiContents,
+    timeoutMs
+  );
+  if (firstAttempt.ok || firstAttempt.upstreamStatus !== 404) {
+    return firstAttempt;
+  }
+
+  // If the configured or default model returned 404 (e.g. retired model), discover an active Flash model once.
+  const remainingMs = Math.max(4_000, timeoutMs - (Date.now() - startedAt));
+  if (remainingMs <= 4_500) {
+    return firstAttempt;
+  }
+
+  if (cachedGeminiModel === primaryModel) {
+    cachedGeminiModel = null;
+  }
+  const discovered = await discoverFallbackGeminiModel(env.GEMINI_API_KEY, triedModels, remainingMs);
+  if (!discovered) {
+    return firstAttempt;
+  }
+
+  const finalTimeoutMs = Math.max(4_000, timeoutMs - (Date.now() - startedAt));
+  const retryResult = await invokeGeminiGenerateContent(
+    env.GEMINI_API_KEY,
+    discovered,
+    systemPrompt,
+    geminiContents,
+    finalTimeoutMs
+  );
+  if (retryResult.ok) {
+    cachedGeminiModel = discovered;
+  }
+  return retryResult;
 }
 
 const MAX_TTS_BODY_BYTES = 8_000;

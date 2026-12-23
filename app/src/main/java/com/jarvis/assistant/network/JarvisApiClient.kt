@@ -10,7 +10,9 @@ import org.json.JSONObject
 import java.io.BufferedReader
 import java.io.ByteArrayOutputStream
 import java.io.InputStreamReader
+import java.net.ConnectException
 import java.net.HttpURLConnection
+import java.net.NoRouteToHostException
 import java.net.SocketTimeoutException
 import java.net.URL
 import java.net.UnknownHostException
@@ -41,10 +43,12 @@ class JarvisApiClient {
         memoryContext: String? = null
     ): ApiResult = withContext(Dispatchers.IO) {
         val safeBase = JarvisConfig.normalizeHttpsUrl(workerBaseUrl)
+            ?.let { JarvisConfig.resolveWorkerUrl(it) }
             ?: return@withContext ApiResult.Error("Invalid backend URL. HTTPS is required.")
 
         val payload = buildRequestPayload(history, memoryContext)
             ?: return@withContext ApiResult.Error("No valid messages to send.")
+        val payloadBytes = payload.toByteArray(Charsets.UTF_8)
 
         var connection: HttpURLConnection? = null
         try {
@@ -55,12 +59,13 @@ class JarvisApiClient {
                 readTimeout = JarvisConfig.READ_TIMEOUT_MS
                 doOutput = true
                 useCaches = false
+                setFixedLengthStreamingMode(payloadBytes.size)
                 setRequestProperty("Content-Type", "application/json; charset=utf-8")
                 setRequestProperty("Accept", "application/json")
             }
 
             connection.outputStream.use { output ->
-                output.write(payload.toByteArray(Charsets.UTF_8))
+                output.write(payloadBytes)
                 output.flush()
             }
 
@@ -76,12 +81,22 @@ class JarvisApiClient {
                 "No internet connection or backend unreachable. Check your connection and retry.",
                 isOffline = true
             )
+        } catch (_: ConnectException) {
+            ApiResult.Error(
+                "Could not connect to JARVIS backend. Check your internet connection and retry.",
+                isOffline = true
+            )
+        } catch (_: NoRouteToHostException) {
+            ApiResult.Error(
+                "Network route to JARVIS backend unavailable. Check your internet connection and retry.",
+                isOffline = true
+            )
         } catch (_: SocketTimeoutException) {
             ApiResult.Error("JARVIS backend timed out. Please tap Retry.")
         } catch (e: Exception) {
             ApiResult.Error(
                 "Unable to reach JARVIS backend: ${e.localizedMessage ?: "Network error"}",
-                isOffline = true
+                isOffline = false
             )
         } finally {
             connection?.disconnect()
@@ -205,7 +220,7 @@ class JarvisApiClient {
                 .filter { !it.isError && it.content.isNotBlank() }
                 .takeLast(JarvisConfig.MAX_HISTORY_MESSAGES)
 
-            if (validMessages.isEmpty()) return null
+            if (validMessages.isEmpty() || validMessages.none { it.role == ChatRole.USER }) return null
 
             val messagesArray = JSONArray()
             validMessages.forEach { msg ->
@@ -243,11 +258,16 @@ class JarvisApiClient {
             return try {
                 val json = if (bodyText.isNotBlank()) JSONObject(bodyText) else null
                 val hasModernSchema = json != null && json.has("ttsConfigured") && json.has("configured")
+                val providerValue = if (json != null && !json.isNull("provider")) {
+                    json.optString("provider", "none").takeIf { it.isNotBlank() } ?: "none"
+                } else {
+                    "none"
+                }
                 HealthStatus(
                     reachable = true,
                     chatConfigured = json?.optBoolean("configured", true) ?: true,
                     ttsConfigured = json?.optBoolean("ttsConfigured", false) ?: false,
-                    provider = json?.optString("provider", "none")?.takeIf { it.isNotBlank() } ?: "none",
+                    provider = providerValue,
                     isLegacyHealthFormat = !hasModernSchema
                 )
             } catch (_: Exception) {
@@ -291,20 +311,40 @@ class JarvisApiClient {
             }
 
             if (httpCode in 200..299) {
-                val reply = json?.optString("reply")?.trim()
-                return if (!reply.isNullOrEmpty()) {
+                val reply = if (json != null && !json.isNull("reply")) {
+                    json.optString("reply").trim()
+                } else {
+                    ""
+                }
+                return if (reply.isNotEmpty()) {
                     ApiResult.Success(reply)
                 } else {
                     ApiResult.Error("Received an empty response from JARVIS backend.")
                 }
             }
 
-            val serverError = json?.optString("error")?.takeIf { it.isNotBlank() }
-            return when (httpCode) {
-                401 -> ApiResult.Error(serverError ?: "Backend authentication required.")
-                429 -> ApiResult.Error(serverError ?: "Rate limit reached. Please wait a moment and retry.")
-                504 -> ApiResult.Error(serverError ?: "AI service timed out. Please retry.")
-                in 500..599 -> ApiResult.Error(serverError ?: "JARVIS AI service is temporarily unavailable.")
+            val serverError = if (json != null && !json.isNull("error")) {
+                json.optString("error").trim().takeIf { it.isNotEmpty() }
+            } else {
+                null
+            }
+            val upstreamStatus = if (json != null && json.has("status") && !json.isNull("status")) {
+                json.optInt("status", 0).takeIf { it > 0 }
+            } else {
+                null
+            }
+            return when {
+                httpCode == 401 -> ApiResult.Error(serverError ?: "Backend authentication required.")
+                httpCode == 404 -> ApiResult.Error(serverError ?: "Chat endpoint (/chat) not found on the backend.")
+                httpCode == 429 || upstreamStatus == 429 ->
+                    ApiResult.Error(serverError ?: "Rate limit reached. Please wait a moment and retry.")
+                httpCode == 504 -> ApiResult.Error(serverError ?: "AI service timed out. Please retry.")
+                upstreamStatus == 404 ->
+                    ApiResult.Error("AI model was not found (upstream 404). Update GEMINI_MODEL on your Cloudflare Worker or deploy the latest worker/index.js.")
+                upstreamStatus == 401 || upstreamStatus == 403 ->
+                    ApiResult.Error("AI provider rejected credentials (upstream $upstreamStatus). Verify your Worker API key secret.")
+                httpCode in 500..599 ->
+                    ApiResult.Error(serverError ?: "JARVIS AI service is temporarily unavailable.")
                 else -> ApiResult.Error(serverError ?: "Request failed (HTTP $httpCode).")
             }
         }

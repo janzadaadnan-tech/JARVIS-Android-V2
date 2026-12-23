@@ -73,5 +73,37 @@ class JarvisApiClientTest {
         val timeout = JarvisApiClient.parseResponse(504, "")
         assertTrue(timeout is ApiResult.Error)
         assertTrue((timeout as ApiResult.Error).message.contains("timed out", ignoreCase = true))
+
+        val nullReply = JarvisApiClient.parseResponse(200, """{"reply":null}""")
+        assertTrue(nullReply is ApiResult.Error)
+
+        val upstream404 = JarvisApiClient.parseResponse(502, """{"error":"AI service request failed.","status":404}""")
+        assertTrue(upstream404 is ApiResult.Error)
+        assertTrue((upstream404 as ApiResult.Error).message.contains("404"))
+
+        val upstream401 = JarvisApiClient.parseResponse(502, """{"error":"AI service request failed.","status":401}""")
+        assertTrue(upstream401 is ApiResult.Error)
+        assertTrue((upstream401 as ApiResult.Error).message.contains("401"))
+    }
+
+    @Test
+    fun `strips accidental endpoint suffixes and rejects assistant-only payloads`() {
+        assertEquals(
+            "https://jarvis-ai-backend.jarvisbackend.workers.dev",
+            JarvisConfig.resolveWorkerUrl("https://jarvis-ai-backend.jarvisbackend.workers.dev/chat")
+        )
+        assertEquals(
+            "https://jarvis-ai-backend.jarvisbackend.workers.dev",
+            JarvisConfig.resolveWorkerUrl("https://jarvis-ai-backend.jarvisbackend.workers.dev/health")
+        )
+        val assistantOnly = listOf(ChatMessage(role = ChatRole.ASSISTANT, content = "Hello"))
+        assertNull(JarvisApiClient.buildRequestPayload(assistantOnly, null))
+
+        val healthNullProvider = JarvisApiClient.parseHealthResponse(
+            200,
+            """{"status":"ok","configured":true,"ttsConfigured":true,"provider":null}"""
+        )
+        assertTrue(healthNullProvider.reachable)
+        assertEquals("none", healthNullProvider.provider)
     }
 }

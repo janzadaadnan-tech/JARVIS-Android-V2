@@ -59,10 +59,12 @@ import com.jarvis.assistant.data.model.AppSettings
 import com.jarvis.assistant.data.model.VoiceLanguage
 import com.jarvis.assistant.reminder.ReminderScheduler
 import com.jarvis.assistant.ui.JarvisUiState
+import com.jarvis.assistant.ui.components.AppUpdatesCard
 import com.jarvis.assistant.ui.theme.JarvisCyan
 import com.jarvis.assistant.ui.theme.JarvisEmerald
 import com.jarvis.assistant.ui.theme.JarvisRose
 import com.jarvis.assistant.ui.theme.JarvisSurfaceBorder
+import com.jarvis.assistant.update.ReleaseInfo
 import java.util.Locale
 
 @Composable
@@ -77,6 +79,12 @@ fun SettingsScreen(
     onCheckBackend: () -> Unit,
     onRequestPermissions: () -> Unit,
     onOpenAppSettings: () -> Unit = {},
+    onCheckForUpdates: () -> Unit = {},
+    onDownloadUpdate: (ReleaseInfo) -> Unit = {},
+    onInstallUpdate: () -> Unit = {},
+    onGrantInstallPermission: () -> Unit = {},
+    onOpenReleasesPage: () -> Unit = {},
+    onRefreshUpdatePermission: () -> Unit = {},
     onClearHistory: () -> Unit,
     onClearMemory: () -> Unit,
     modifier: Modifier = Modifier
@@ -91,6 +99,7 @@ fun SettingsScreen(
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 permRefreshTick++
+                onRefreshUpdatePermission()
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -116,6 +125,11 @@ fun SettingsScreen(
     }
     val hasExactAlarms = remember(permRefreshTick, state.bannerMessage) {
         ReminderScheduler.canScheduleExactAlarms(context)
+    }
+    val hasInstallUnknownApps = remember(permRefreshTick, state.canInstallUnknownApps, state.bannerMessage) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            context.packageManager.canRequestPackageInstalls()
+        } else true
     }
 
     LazyColumn(
@@ -333,6 +347,7 @@ fun SettingsScreen(
                 PermissionRow("Direct Phone Call (Confirmed)", hasCall)
                 PermissionRow("Modify System Settings (Brightness)", hasWriteSettings)
                 PermissionRow("Exact Alarms", hasExactAlarms)
+                PermissionRow("Install App Updates", hasInstallUnknownApps)
                 OutlinedButton(onClick = onRequestPermissions, modifier = Modifier.fillMaxWidth()) {
                     Icon(Icons.Filled.Security, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(6.dp))
@@ -347,6 +362,22 @@ fun SettingsScreen(
                     Text("Open Android App Settings")
                 }
             }
+        }
+
+        // App Updates (GitHub Releases)
+        item {
+            AppUpdatesCard(
+                installedVersionName = state.installedVersionName,
+                installedVersionCode = state.installedVersionCode,
+                installedCertShort = state.installedCertSha256Short,
+                canInstallPackages = hasInstallUnknownApps,
+                updateState = state.appUpdateState,
+                onCheckForUpdates = onCheckForUpdates,
+                onDownloadUpdate = onDownloadUpdate,
+                onInstallUpdate = onInstallUpdate,
+                onGrantInstallPermission = onGrantInstallPermission,
+                onOpenReleasesPage = onOpenReleasesPage
+            )
         }
 
         // Privacy & Data Management

@@ -1,14 +1,39 @@
-name: JARVIS Android APK Build
+name: JARVIS Android Release APK
 
 on:
   workflow_dispatch:
+    inputs:
+      version_name:
+        description: 'Optional versionName override (e.g. 2.2)'
+        required: false
+        type: string
+      version_code:
+        description: 'Optional versionCode override (must exceed previous release)'
+        required: false
+        type: string
+      publish_release:
+        description: 'Publish GitHub Release asset'
+        required: false
+        default: true
+        type: boolean
   push:
     branches:
       - main
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
 
 jobs:
-  build:
+  build-and-release:
     runs-on: ubuntu-latest
+    env:
+      EXPECTED_CERT_SHA256: ${{ secrets.JARVIS_EXPECTED_CERT_SHA256 }}
+      JARVIS_KEYSTORE_BASE64: ${{ secrets.JARVIS_KEYSTORE_BASE64 }}
+      JARVIS_KEYSTORE_PASSWORD: ${{ secrets.JARVIS_KEYSTORE_PASSWORD }}
+      JARVIS_KEY_ALIAS: ${{ secrets.JARVIS_KEY_ALIAS }}
+      JARVIS_KEY_PASSWORD: ${{ secrets.JARVIS_KEY_PASSWORD }}
 
     steps:
       - name: Checkout
@@ -30,11 +55,160 @@ jobs:
         with:
           packages: 'platform-tools platforms;android-35 build-tools;35.0.0'
 
-      - name: Build APK
-        run: gradle assembleDebug
+      - name: Resolve and validate monotonic version
+        id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_VERSION_NAME: ${{ inputs.version_name }}
+          INPUT_VERSION_CODE: ${{ inputs.version_code }}
+          GITHUB_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          DEFAULT_CODE="$(grep -E '^[[:space:]]*versionCode[[:space:]]' app/build.gradle | head -n1 | awk -F':' '{print $NF}' | tr -dc '0-9')"
+          DEFAULT_NAME="$(grep -E '^[[:space:]]*versionName[[:space:]]' app/build.gradle | head -n1 | awk -F':' '{print $NF}' | sed -E "s/^[[:space:]]*['\"]([^'\"]+)['\"][[:space:]]*$/\1/")"
+          VERSION_CODE="${INPUT_VERSION_CODE:-$DEFAULT_CODE}"
+          VERSION_NAME="${INPUT_VERSION_NAME:-$DEFAULT_NAME}"
 
-      - name: Upload APK
+          if [ -z "$VERSION_CODE" ] || [ -z "$VERSION_NAME" ]; then
+            echo "ERROR: Could not resolve versionCode or versionName."
+            exit 1
+          fi
+
+          # Check latest GitHub Release to prevent shipping a non-increasing versionCode.
+          PREV_BODY="$(curl -sfS -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/$GITHUB_REPO/releases/latest" | jq -r '.body // ""' 2>/dev/null || true)"
+          PREV_CODE="$(echo "$PREV_BODY" | grep -oiE 'versionCode\s*[:=#]?\s*[0-9]+' | grep -oE '[0-9]+' | head -n1 || true)"
+
+          if [ -n "$PREV_CODE" ] && [ "$VERSION_CODE" -le "$PREV_CODE" ]; then
+            echo "ERROR: versionCode ($VERSION_CODE) must be strictly greater than latest release versionCode ($PREV_CODE)."
+            echo "Bump versionCode in app/build.gradle (or pass a higher version_code input) before releasing."
+            exit 1
+          fi
+
+          TAG="v${VERSION_NAME}-b${VERSION_CODE}"
+          echo "code=$VERSION_CODE" >> "$GITHUB_OUTPUT"
+          echo "name=$VERSION_NAME" >> "$GITHUB_OUTPUT"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "Resolved release: $TAG (versionName=$VERSION_NAME, versionCode=$VERSION_CODE, previous=$PREV_CODE)"
+
+      - name: Restore persistent signing keystore
+        id: keystore
+        run: |
+          set -euo pipefail
+          if [ -z "${JARVIS_KEYSTORE_BASE64:-}" ] || [ -z "${JARVIS_KEYSTORE_PASSWORD:-}" ] || \
+             [ -z "${JARVIS_KEY_ALIAS:-}" ] || [ -z "${JARVIS_KEY_PASSWORD:-}" ]; then
+            echo "ERROR: Missing signing secrets."
+            echo "Configure these 4 GitHub Repository Secrets so every release uses the exact same signing key:"
+            echo "  - JARVIS_KEYSTORE_BASE64"
+            echo "  - JARVIS_KEYSTORE_PASSWORD"
+            echo "  - JARVIS_KEY_ALIAS"
+            echo "  - JARVIS_KEY_PASSWORD"
+            echo "Optional safeguard secret:"
+            echo "  - JARVIS_EXPECTED_CERT_SHA256"
+            echo "Refusing to generate a new random key because that would break in-place app updates."
+            exit 1
+          fi
+
+          KS_PATH="$RUNNER_TEMP/jarvis-signing.keystore"
+          echo "$JARVIS_KEYSTORE_BASE64" | base64 --decode > "$KS_PATH"
+          chmod 600 "$KS_PATH"
+
+          CERT_SHA256="$(keytool -list -v -keystore "$KS_PATH" -storepass "$JARVIS_KEYSTORE_PASSWORD" -alias "$JARVIS_KEY_ALIAS" \
+            | awk -F'SHA256: ' '/SHA256:/{print $2; exit}' | tr -d ':' | tr '[:lower:]' '[:upper:]')"
+
+          if [ -z "$CERT_SHA256" ]; then
+            echo "ERROR: Could not read signing certificate for alias '$JARVIS_KEY_ALIAS'. Check keystore secrets."
+            exit 1
+          fi
+
+          if [ -n "${EXPECTED_CERT_SHA256:-}" ]; then
+            EXPECTED_CLEAN="$(echo "$EXPECTED_CERT_SHA256" | tr -d ': ' | tr '[:lower:]' '[:upper:]')"
+            if [ "$CERT_SHA256" != "$EXPECTED_CLEAN" ]; then
+              echo "ERROR: Signing certificate SHA-256 mismatch!"
+              echo "  Keystore SHA-256: $CERT_SHA256"
+              echo "  Expected SHA-256: $EXPECTED_CLEAN"
+              exit 1
+            fi
+          fi
+
+          echo "JARVIS_KEYSTORE_PATH=$KS_PATH" >> "$GITHUB_ENV"
+          echo "cert_sha256=$CERT_SHA256" >> "$GITHUB_OUTPUT"
+          echo "Verified keystore signing cert SHA-256: ${CERT_SHA256:0:8}...${CERT_SHA256: -8}"
+
+      - name: Run unit tests
+        run: gradle testDebugUnitTest --no-daemon
+
+      - name: Build signed release APK
+        run: |
+          gradle assembleRelease --no-daemon \
+            -PjarvisVersionCode="${{ steps.version.outputs.code }}" \
+            -PjarvisVersionName="${{ steps.version.outputs.name }}"
+
+      - name: Verify APK signature and package identity
+        id: apk
+        run: |
+          set -euo pipefail
+          SRC_APK="app/build/outputs/apk/release/app-release.apk"
+          if [ ! -f "$SRC_APK" ]; then
+            echo "ERROR: Signed release APK not found at $SRC_APK"
+            exit 1
+          fi
+
+          APKSIGNER="$(find "$ANDROID_SDK_ROOT/build-tools" -name apksigner | sort | tail -n1)"
+          "$APKSIGNER" verify --verbose "$SRC_APK" > /dev/null
+          APK_CERT="$( "$APKSIGNER" verify --print-certs "$SRC_APK" | awk -F'SHA-256 digest: ' '/SHA-256 digest:/{print $2; exit}' | tr '[:lower:]' '[:upper:]')"
+
+          if [ "$APK_CERT" != "${{ steps.keystore.outputs.cert_sha256 }}" ]; then
+            echo "ERROR: Built APK certificate ($APK_CERT) does not match keystore certificate!"
+            exit 1
+          fi
+
+          AAPT="$(find "$ANDROID_SDK_ROOT/build-tools" -name aapt | sort | tail -n1)"
+          PKG="$("$AAPT" dump badging "$SRC_APK" | sed -n "s/package: name='\([^']*\)'.*/\1/p")"
+          if [ "$PKG" != "com.jarvis.assistant" ]; then
+            echo "ERROR: Unexpected package ID '$PKG' (expected com.jarvis.assistant)."
+            exit 1
+          fi
+
+          OUT_NAME="JARVIS-Android-V2-${{ steps.version.outputs.tag }}.apk"
+          cp "$SRC_APK" "$OUT_NAME"
+          APK_SHA256="$(sha256sum "$OUT_NAME" | awk '{print $1}')"
+          echo "$APK_SHA256  $OUT_NAME" > "${OUT_NAME}.sha256"
+
+          echo "file=$OUT_NAME" >> "$GITHUB_OUTPUT"
+          echo "sha256=$APK_SHA256" >> "$GITHUB_OUTPUT"
+          echo "Verified $OUT_NAME (pkg=$PKG, sha256=$APK_SHA256, cert=${APK_CERT:0:8}...${APK_CERT: -8})"
+
+      - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: JARVIS-Android-APK
-          path: app/build/outputs/apk/debug/app-debug.apk
+          name: JARVIS-Android-V2-${{ steps.version.outputs.tag }}
+          path: |
+            ${{ steps.apk.outputs.file }}
+            ${{ steps.apk.outputs.file }}.sha256
+
+      - name: Publish GitHub Release
+        if: ${{ github.event_name != 'workflow_dispatch' || inputs.publish_release != false }}
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.version.outputs.tag }}
+          name: JARVIS Android V2 ${{ steps.version.outputs.tag }}
+          draft: false
+          prerelease: false
+          make_latest: "true"
+          body: |
+            ## JARVIS Android V2 — v${{ steps.version.outputs.name }}
+
+            - **versionCode**: ${{ steps.version.outputs.code }}
+            - **package**: com.jarvis.assistant
+            - **SHA-256**: ${{ steps.apk.outputs.sha256 }}
+            - **Signing Cert SHA-256**: ${{ steps.keystore.outputs.cert_sha256 }}
+
+            Install over the existing JARVIS app to keep all memories, tasks, chats, and settings intact (must use the same signing certificate).
+          files: |
+            ${{ steps.apk.outputs.file }}
+            ${{ steps.apk.outputs.file }}.sha256
+
+      - name: Cleanup temporary keystore
+        if: always()
+        run: rm -f "$RUNNER_TEMP/jarvis-signing.keystore"

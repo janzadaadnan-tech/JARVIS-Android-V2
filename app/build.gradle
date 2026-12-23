@@ -21,10 +21,28 @@ android {
         applicationId 'com.jarvis.assistant'
         minSdk 23
         targetSdk 35
-        versionCode 2
-        versionName '2.0'
+        versionCode project.hasProperty('jarvisVersionCode') ? project.property('jarvisVersionCode').toInteger() : 3
+        versionName project.hasProperty('jarvisVersionName') ? project.property('jarvisVersionName').toString() : '2.1'
 
         buildConfigField "String", "JARVIS_WORKER_URL", "\"https://jarvis-ai-backend.jarvisbackend.workers.dev\""
+    }
+
+    signingConfigs {
+        def ksPath = System.getenv("JARVIS_KEYSTORE_PATH")
+        def ksPass = System.getenv("JARVIS_KEYSTORE_PASSWORD")
+        def keyAliasEnv = System.getenv("JARVIS_KEY_ALIAS")
+        def keyPass = System.getenv("JARVIS_KEY_PASSWORD")
+        if (ksPath && ksPass && keyAliasEnv && keyPass && file(ksPath).exists()) {
+            jarvisRelease {
+                storeFile file(ksPath)
+                storePassword ksPass
+                keyAlias keyAliasEnv
+                keyPassword keyPass
+                enableV1Signing true
+                enableV2Signing true
+                enableV3Signing true
+            }
+        }
     }
 
     buildFeatures {
@@ -41,6 +59,13 @@ android {
     buildTypes {
         debug {
             signingConfig signingConfigs.debug
+        }
+        release {
+            minifyEnabled false
+            shrinkResources false
+            if (signingConfigs.findByName('jarvisRelease') != null) {
+                signingConfig signingConfigs.jarvisRelease
+            }
         }
     }
 }
