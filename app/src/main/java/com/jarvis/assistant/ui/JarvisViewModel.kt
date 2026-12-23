@@ -242,6 +242,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
             ContinuousListeningService.lastError.collect { errorMsg ->
                 if (!errorMsg.isNullOrBlank()) {
                     showBanner(errorMsg)
+                    ContinuousListeningService.clearLastError()
                 }
             }
         }
@@ -457,7 +458,18 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                 handleActionResult(phoneControl.launchAppByQuery(command.appQuery))
             }
             is ParsedCommand.PlayOnYouTube -> {
-                handleActionResult(phoneControl.openYouTube(command.query, command.mode, command.videoId))
+                val resolvedVideoId = command.videoId ?: if (
+                    command.mode == com.jarvis.assistant.domain.YouTubeActionMode.PLAY_VIDEO &&
+                    command.query.isBlank()
+                ) {
+                    _uiState.value.messages
+                        .asReversed()
+                        .take(6)
+                        .firstNotNullOfOrNull { NaturalCommandParser.extractYouTubeVideoId(it.content) }
+                } else {
+                    null
+                }
+                handleActionResult(phoneControl.openYouTube(command.query, command.mode, resolvedVideoId))
             }
             is ParsedCommand.OpenCamera -> handleActionResult(phoneControl.openCamera())
             is ParsedCommand.OpenGallery -> handleActionResult(phoneControl.openGallery())
@@ -652,7 +664,8 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                 text = msg.content,
                 language = _uiState.value.settings.voiceLanguage,
                 messageId = msg.id,
-                clipKey = msg.audioClipKey
+                clipKey = msg.audioClipKey,
+                notifyFallback = true
             )
         }
     }
@@ -966,7 +979,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
             VoiceLanguage.UR_PK -> "Assalam-o-Alaikum. JARVIS tayyar hai."
             VoiceLanguage.HI_IN -> "Namaste. JARVIS aapki madad ke liye tayyar hai."
         }
-        voiceManager.speak(sample, lang)
+        voiceManager.speak(sample, lang, notifyFallback = true)
     }
 
     fun updateWorkerUrl(rawUrl: String): Boolean {

@@ -39,7 +39,9 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -49,6 +51,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.jarvis.assistant.config.JarvisConfig
 import com.jarvis.assistant.data.model.AppSettings
 import com.jarvis.assistant.data.model.VoiceLanguage
@@ -76,17 +81,41 @@ fun SettingsScreen(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val settings = state.settings
     var urlDraft by remember(settings.workerUrl) { mutableStateOf(settings.workerUrl) }
+    var permRefreshTick by remember { mutableIntStateOf(0) }
 
-    val hasMic = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
-    val hasNotifications = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-        ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
-    } else true
-    val hasContacts = ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CONTACTS) == PackageManager.PERMISSION_GRANTED
-    val hasCall = ContextCompat.checkSelfPermission(context, Manifest.permission.CALL_PHONE) == PackageManager.PERMISSION_GRANTED
-    val hasWriteSettings = Settings.System.canWrite(context)
-    val hasExactAlarms = ReminderScheduler.canScheduleExactAlarms(context)
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                permRefreshTick++
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    val hasMic = remember(permRefreshTick, state.bannerMessage) {
+        ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+    }
+    val hasNotifications = remember(permRefreshTick, state.bannerMessage) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+        } else true
+    }
+    val hasContacts = remember(permRefreshTick, state.bannerMessage) {
+        ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CONTACTS) == PackageManager.PERMISSION_GRANTED
+    }
+    val hasCall = remember(permRefreshTick, state.bannerMessage) {
+        ContextCompat.checkSelfPermission(context, Manifest.permission.CALL_PHONE) == PackageManager.PERMISSION_GRANTED
+    }
+    val hasWriteSettings = remember(permRefreshTick, state.bannerMessage) {
+        Settings.System.canWrite(context)
+    }
+    val hasExactAlarms = remember(permRefreshTick, state.bannerMessage) {
+        ReminderScheduler.canScheduleExactAlarms(context)
+    }
 
     LazyColumn(
         contentPadding = PaddingValues(16.dp),
@@ -408,11 +437,11 @@ private fun PermissionRow(label: String, granted: Boolean) {
             Icon(
                 imageVector = if (granted) Icons.Filled.CheckCircle else Icons.Filled.ErrorOutline,
                 contentDescription = null,
-                tint = if (granted) JarvisEmerald else JarvisRose,
+                tint = if (granted) JarvisEmerald else com.jarvis.assistant.ui.theme.JarvisAmber,
                 modifier = Modifier.size(16.dp)
             )
             Text(
-                if (granted) "GRANTED" else "OPTIONAL",
+                if (granted) "GRANTED" else "NOT GRANTED",
                 style = MaterialTheme.typography.labelSmall,
                 color = if (granted) JarvisEmerald else MaterialTheme.colorScheme.onSurfaceVariant
             )

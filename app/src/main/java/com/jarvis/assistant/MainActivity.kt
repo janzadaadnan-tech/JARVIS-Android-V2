@@ -40,6 +40,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -110,10 +111,11 @@ private fun JarvisRootApp(
         }
     }
 
+    val latestPendingPermission by rememberUpdatedState(state.pendingPermissionRequest)
     val actionPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) { granted ->
-        val requested = state.pendingPermissionRequest ?: Manifest.permission.READ_CONTACTS
+        val requested = latestPendingPermission ?: Manifest.permission.READ_CONTACTS
         vm.onRuntimePermissionResult(requested, granted)
     }
 

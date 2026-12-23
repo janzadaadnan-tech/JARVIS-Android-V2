@@ -140,8 +140,13 @@ object NaturalCommandParser {
         // Share text
         parseShare(cleaned)?.let { return it }
 
+        val afterWakeRaw = original
+            .replace(wakePrefixRegex, "")
+            .trim()
+
         // WhatsApp messaging (before SMS/call/open-app so "Hussain ko WhatsApp message karo" never hits AI fallback)
-        parseWhatsApp(cleaned)?.let { return it }
+        // Pass afterWakeRaw so punctuation inside dictated messages (like "Assalamualaikum, kaise ho?") is preserved.
+        parseWhatsApp(cleaned, afterWakeRaw)?.let { return it }
 
         // SMS (before generic open app/call)
         parseSms(cleaned)?.let { return it }
@@ -256,6 +261,16 @@ object NaturalCommandParser {
         return null
     }
 
+    private fun isDeicticVideoReference(query: String): Boolean {
+        val norm = query.lowercase().replace(Regex("""\s+"""), " ").trim()
+        return norm in setOf(
+            "", "ye", "yeh", "ye video", "yeh video", "is video", "wo video", "woh video",
+            "this", "this video", "that", "that video", "video",
+            "यह वीडियो", "यह", "वह वीडियो", "इस वीडियो",
+            "یہ ویڈیو", "یہ", "وہ ویڈیو", "اس ویڈیو"
+        )
+    }
+
     private fun parseYouTubeAction(cleaned: String): ParsedCommand? {
         extractYouTubeVideoId(cleaned)?.let { videoId ->
             val label = cleaned
@@ -283,16 +298,42 @@ object NaturalCommandParser {
                 return ParsedCommand.PlayOnYouTube(q, mode = mode)
             }
 
-        Regex("""^(?:youtube|you\s+tube|यूट्यूब|یوٹیوب)\s+(?:kholo|खोलो|کھولو)\s+(?:aur|and|और|اور)\s+(.+?)\s*(chalao|bajao|play\s+karo|search\s+karo|dhundo|चलाओ|बजाओ|सर्च\s+करो|چلاؤ|سرچ\s+کرو)?$""", RegexOption.IGNORE_CASE)
+        // "YouTube kholo aur search karo Iron Man trailer" / "YouTube kholo aur play karo X" (verb BEFORE query)
+        Regex("""^(?:youtube|you\s+tube|यूट्यूब|यूटूब|یوٹیوب)\s+(?:kholo|खोलो|کھولو)\s+(?:aur|and|और|اور)\s+(search\s+karo|search|find|dhundo|talash\s+karo|play\s+karo|play|chalao|bajao|watch|सर्च\s+करो|खोजो|चलाओ|प्ले\s+करो|بجاؤ|چلاؤ|سرچ\s+کرو|تلاش\s+کرو)(?:\s+(?:for|ke\s+liye|karo))?\s+(.+)$""", RegexOption.IGNORE_CASE)
+            .find(cleaned)?.let { match ->
+                val verb = match.groupValues[1].lowercase()
+                val mode = if (matchesAny(verb, listOf("search", "find", "dhundo", "talash", "सर्च", "खोजो", "سرچ", "تلاش"))) {
+                    YouTubeActionMode.SEARCH
+                } else {
+                    YouTubeActionMode.PLAY_VIDEO
+                }
+                val q = cleanYouTubeQuery(match.groupValues[2])
+                return ParsedCommand.PlayOnYouTube(if (isDeicticVideoReference(q)) "" else q, mode = mode)
+            }
+
+        Regex("""^(?:youtube|you\s+tube|यूट्यूब|یوٹیوب)\s+(?:kholo|खोलो|کھولو)\s+(?:aur|and|और|اور)\s+(.+?)\s*(chalao|bajao|play\s+karo|search\s+karo|dhundo|talash\s+karo|चलाओ|बजाओ|सर्च\s+करो|چلاؤ|سرچ\s+کرو|تلاش\s+کرو)?$""", RegexOption.IGNORE_CASE)
             .find(cleaned)?.let { match ->
                 val verb = match.groupValues[2].lowercase()
-                val mode = if (verb.contains("search") || verb.contains("dhundo") || verb.contains("सर्च") || verb.contains("سرچ")) {
+                val mode = if (verb.contains("search") || verb.contains("dhundo") || verb.contains("talash") || verb.contains("सर्च") || verb.contains("سرچ") || verb.contains("تلاش")) {
                     YouTubeActionMode.SEARCH
                 } else {
                     YouTubeActionMode.PLAY_VIDEO
                 }
                 val q = cleanYouTubeQuery(match.groupValues[1])
-                return ParsedCommand.PlayOnYouTube(q, mode = mode)
+                return ParsedCommand.PlayOnYouTube(if (isDeicticVideoReference(q)) "" else q, mode = mode)
+            }
+
+        // Verb-first after "YouTube par": "YouTube par search karo Iron Man trailer" / "YouTube par play karo X"
+        Regex("""^(?:youtube|you\s+tube|यूट्यूब|यूटूब|یوٹیوب)\s+(?:par|pe|mein|me|पर|पे|में|پر|میں)\s+(search\s+karo|search|find|dhundo|talash\s+karo|play\s+karo|play|chalao|bajao|watch|सर्च\s+करो|खोजो|चलाओ|प्ले\s+करो|چلاؤ|سرچ\s+کرو|تلاش\s+کرو)(?:\s+(?:for|on))?\s+(.+)$""", RegexOption.IGNORE_CASE)
+            .find(cleaned)?.let { match ->
+                val verb = match.groupValues[1].lowercase()
+                val mode = if (matchesAny(verb, listOf("search", "find", "dhundo", "talash", "सर्च", "खोजो", "سرچ", "تلاش"))) {
+                    YouTubeActionMode.SEARCH
+                } else {
+                    YouTubeActionMode.PLAY_VIDEO
+                }
+                val q = cleanYouTubeQuery(match.groupValues[2])
+                return ParsedCommand.PlayOnYouTube(if (isDeicticVideoReference(q)) "" else q, mode = mode)
             }
 
         // English: "play a song on YouTube", "play Kesariya on YouTube", "search X on YouTube", "watch X on YouTube"
@@ -301,7 +342,7 @@ object NaturalCommandParser {
                 val verb = match.groupValues[1].lowercase()
                 val mode = if (verb == "search" || verb == "find") YouTubeActionMode.SEARCH else YouTubeActionMode.PLAY_VIDEO
                 val q = cleanYouTubeQuery(match.groupValues[2])
-                return ParsedCommand.PlayOnYouTube(q, mode = mode)
+                return ParsedCommand.PlayOnYouTube(if (isDeicticVideoReference(q)) "" else q, mode = mode)
             }
 
         // English: "search YouTube for <query>" / "play on YouTube <query>"
@@ -310,7 +351,7 @@ object NaturalCommandParser {
                 val verb = match.groupValues[1].lowercase()
                 val mode = if (verb == "search" || verb == "find") YouTubeActionMode.SEARCH else YouTubeActionMode.PLAY_VIDEO
                 val q = cleanYouTubeQuery(match.groupValues[2])
-                if (q.isNotEmpty()) return ParsedCommand.PlayOnYouTube(q, mode = mode)
+                if (q.isNotEmpty()) return ParsedCommand.PlayOnYouTube(if (isDeicticVideoReference(q)) "" else q, mode = mode)
             }
 
         // Roman Urdu / Hindi / Urdu: "YouTube par <song> chalao", "YouTube par AI technology ki video search karo"
@@ -323,11 +364,11 @@ object NaturalCommandParser {
                     YouTubeActionMode.PLAY_VIDEO
                 }
                 val q = cleanYouTubeQuery(match.groupValues[1])
-                return ParsedCommand.PlayOnYouTube(q, mode = mode)
+                return ParsedCommand.PlayOnYouTube(if (isDeicticVideoReference(q)) "" else q, mode = mode)
             }
 
         // Reverse Roman Urdu / Hindi / Urdu: "<song> YouTube par chalao" / "<topic> YouTube par search karo"
-        Regex("""^(.+?)\s+(?:youtube|you\s+tube|यूट्यूब|یوٹیوب)\s+(?:par|pe|पर|पे|پر)\s+(chalao|bajao|lagao|play\s+karo|search\s+karo|dhundo|dikhao|चलाओ|बजाओ|सर्च\s+करो|چلاؤ|سرچ\s+کرو)$""", RegexOption.IGNORE_CASE)
+        Regex("""^(.+?)\s+(?:youtube|you\s+tube|यूट्यूब|یوٹیوب)\s+(?:par|pe|पर|पे|پر)\s+(chalao|bajao|lagao|play\s+karo|play|search\s+karo|dhundo|dikhao|चलाओ|बजाओ|सर्च\s+करो|چلاؤ|سرچ\s+کرو)$""", RegexOption.IGNORE_CASE)
             .find(cleaned)?.let { match ->
                 val verb = match.groupValues[2].lowercase()
                 val mode = if (matchesAny(verb, listOf("search", "dhundo", "सर्च", "سرچ"))) {
@@ -336,7 +377,7 @@ object NaturalCommandParser {
                     YouTubeActionMode.PLAY_VIDEO
                 }
                 val q = cleanYouTubeQuery(match.groupValues[1])
-                return ParsedCommand.PlayOnYouTube(q, mode = mode)
+                return ParsedCommand.PlayOnYouTube(if (isDeicticVideoReference(q)) "" else q, mode = mode)
             }
 
         return null
@@ -459,7 +500,27 @@ object NaturalCommandParser {
         return null
     }
 
-    private fun parseWhatsApp(cleaned: String): ParsedCommand? {
+    private fun cleanRecipient(raw: String): String =
+        raw.replace(Regex("""^[\s,:;.\-،।]+|[\s,:;.\-،।]+$"""), "").trim()
+
+    private fun extractMessagePreservingPunct(source: String, afterWakeRaw: String, parsedMsg: String): String {
+        val trimmedMsg = parsedMsg.trim()
+        if (trimmedMsg.isEmpty()) return ""
+        val idx = afterWakeRaw.lastIndexOf(trimmedMsg, ignoreCase = true)
+        if (idx >= 0) {
+            val tail = afterWakeRaw.substring(idx)
+            // Keep '?' or '!' when it was explicitly dictated after a colon/saying delimiter
+            val hasExplicitDelimiter = source.contains(":") || source.contains("saying", ignoreCase = true)
+            return if (hasExplicitDelimiter) {
+                tail.replace(Regex("""[\s.,،।;]+$"""), "").trim()
+            } else {
+                tail.replace(trailingPunctuationRegex, "").trim()
+            }
+        }
+        return trimmedMsg
+    }
+
+    private fun parseWhatsApp(cleaned: String, afterWakeRaw: String = cleaned): ParsedCommand? {
         val lower = cleaned.lowercase().replace(trailingPunctuationRegex, "").trim()
         val pureOpenPhrases = setOf(
             "open whatsapp", "open whats app", "whatsapp kholo", "whatsapp khol do",
@@ -477,16 +538,18 @@ object NaturalCommandParser {
             cleaned.contains("व्हाट्सएप्प")
 
         val waWord = """(?:whatsapp|whats\s+app|واٹس\s*ایپ|व्हाट्स\s*एप|व्हाट्सएप्प)"""
+        // Accepts optional spaces around ":" or "-", or explicit connector words like "ke"/"saying"
+        val msgSep = """(?:\s*[:\-]\s*|\s+(?:ke|keh|ki|saying|that|कि|کہ)\s+|\s+)"""
 
         if (!mentionsWa) {
             // Roman Urdu / Hindi / Urdu indirect WhatsApp phrasing: "Sajjad ko bolo main ghar aa raha hoon"
             val tellRegex = Regex(
-                """^(.+?)\s+(?:ko|को|کو)\s+(?:bolo|bol\s*do|batao|bata\s*do|kaho|keh\s*do|बोलो|बताओ|कहो|بولو|بتاؤ|کہو)\s+(?:ke|keh|ki|that|कि|کہ|:)?\s*(.+)$""",
+                """^(.+?)\s+(?:ko|को|کو)\s+(?:bolo|bol\s*do|batao|bata\s*do|kaho|keh\s*do|बोलो|बताओ|कहो|بولو|بتاؤ|کہو)(?:\s*[:\-]\s*|\s+(?:ke|keh|ki|that|कि|کہ)\s+|\s+)(.+)$""",
                 RegexOption.IGNORE_CASE
             )
             tellRegex.find(cleaned)?.let { match ->
-                val recipient = match.groupValues[1].trim()
-                val message = match.groupValues[2].trim()
+                val recipient = cleanRecipient(match.groupValues[1])
+                val message = extractMessagePreservingPunct(cleaned, afterWakeRaw, match.groupValues[2])
                 val badRecipients = setOf("mujhe", "me", "jarvis", "मुझे", "مجھے", "sab")
                 if (recipient.isNotEmpty() && message.isNotEmpty() && recipient.lowercase() !in badRecipients) {
                     return ParsedCommand.SendWhatsApp(recipient = recipient, message = message)
@@ -501,72 +564,99 @@ object NaturalCommandParser {
             RegexOption.IGNORE_CASE
         )
         draftOnlyRegex.find(cleaned)?.let { match ->
-            val msg = match.groupValues[1].trim()
+            val msg = extractMessagePreservingPunct(cleaned, afterWakeRaw, match.groupValues[1])
             if (msg.isNotEmpty()) {
                 return ParsedCommand.SendWhatsApp(recipient = "", message = msg)
             }
         }
 
-        // Roman Urdu / Urdu / Hindi: "Hussain ko WhatsApp message karo salam" / "Sajjad ko WhatsApp message bhejo."
+        // "WhatsApp kholo aur Hussain ko message karo: Assalamualaikum" / "Open WhatsApp and send a message to Ali saying hi"
+        val openAndMsgUrRegex = Regex(
+            """^(?:$waWord\s+(?:kholo|khol\s*do|open\s*karo|खोलो|کھولو)|(?:open|launch)\s+$waWord)\s+(?:aur|and|और|اور)\s+(.+?)\s+(?:ko|को|کو)\s+(?:message|msg|मैसेज|मेसेज|میسج)?\s*(?:bhejo|bhej\s*do|karo|kar\s*do|send\s*karo|likho|भेजो|करो|بھیجو|کرو|لکھو)(?:$msgSep(.+))?$""",
+            RegexOption.IGNORE_CASE
+        )
+        openAndMsgUrRegex.find(cleaned)?.let { match ->
+            val recipient = cleanRecipient(match.groupValues[1])
+            val message = extractMessagePreservingPunct(cleaned, afterWakeRaw, match.groupValues[2])
+            if (recipient.isNotEmpty()) {
+                return ParsedCommand.SendWhatsApp(recipient = recipient, message = message)
+            }
+        }
+
+        val openAndMsgEnRegex = Regex(
+            """^(?:open|launch)\s+$waWord\s+and\s+(?:send\s+)?(?:a\s+)?(?:message|msg|text)\s+to\s+(.+?)(?:$msgSep(.+))?$""",
+            RegexOption.IGNORE_CASE
+        )
+        openAndMsgEnRegex.find(cleaned)?.let { match ->
+            val recipient = cleanRecipient(match.groupValues[1])
+            val message = extractMessagePreservingPunct(cleaned, afterWakeRaw, match.groupValues[2])
+            if (recipient.isNotEmpty()) {
+                return ParsedCommand.SendWhatsApp(recipient = recipient, message = message)
+            }
+        }
+
+        // Roman Urdu / Urdu / Hindi: "Hussain ko WhatsApp message karo: Assalamualaikum" / "Sajjad ko WhatsApp message bhejo."
         val urHiRegex = Regex(
-            """^(.+?)\s+(?:ko|को|کو)\s+$waWord\s*(?:par|pe|mein|me|पर|पे|में|پر|میں)?\s*(?:message|msg|sms|मैसेज|मेसेज|میسج)?\s*(?:bhejo|bhej\s*do|karo|kar\s*do|send\s*karo|likho|karna\s*hai|भेजो|भेज\s*दो|करो|कर\s*दो|लिखो|بھیجو|کرو|لکھو)?(?:\s+(?:ke|keh|saying|कि|के|کہ|:)?\s*(.+))?$""",
+            """^(.+?)\s+(?:ko|को|کو)\s+$waWord\s*(?:par|pe|mein|me|पर|पे|में|پر|میں)?\s*(?:message|msg|sms|मैसेज|मेसेज|میسج)?\s*(?:bhejo|bhej\s*do|karo|kar\s*do|send\s*karo|likho|karna\s*hai|भेजो|भेज\s*दो|करो|कर\s*दो|लिखो|بھیجو|بھیج\s*دو|کرو|کر\s*دو|لکھو)?(?:$msgSep(.+))?$""",
             RegexOption.IGNORE_CASE
         )
         urHiRegex.find(cleaned)?.let { match ->
-            val recipient = match.groupValues[1].trim()
-            val message = match.groupValues[2].trim()
+            val recipient = cleanRecipient(match.groupValues[1])
+            val message = extractMessagePreservingPunct(cleaned, afterWakeRaw, match.groupValues[2])
             if (recipient.isNotEmpty() && recipient.lowercase() !in setOf("open", "launch", "start")) {
                 return ParsedCommand.SendWhatsApp(recipient = recipient, message = message)
             }
         }
 
-        // Reverse: "WhatsApp par Hussain ko message bhejo salam" / "व्हाट्सएप पर हुसैन को मैसेज भेजो नमस्ते"
+        // Reverse: "WhatsApp par Hussain ko message karo: Assalamualaikum, kaise ho?" / "व्हाट्सएप पर हुसैन को मैसेज भेजो नमस्ते"
         val waFirstUrHiRegex = Regex(
-            """^$waWord\s+(?:par|pe|mein|me|पर|पे|में|پر|میں)\s+(.+?)\s+(?:ko|को|کو)\s+(?:message|msg|sms|मैसेज|मेसेज|میسج)?\s*(?:bhejo|bhej\s*do|karo|kar\s*do|send\s*karo|likho|भेजो|करो|بھیجو|کرو)(?:\s+(?:ke|keh|saying|:)?\s*(.+))?$""",
+            """^$waWord\s+(?:par|pe|mein|me|पर|पे|में|پر|میں)\s+(.+?)\s+(?:ko|को|کو)\s+(?:message|msg|sms|मैसेज|मेसेज|میسج)?\s*(?:bhejo|bhej\s*do|karo|kar\s*do|send\s*karo|likho|karna\s*hai|भेजो|भेज\s*दो|करो|कर\s*दो|लिखो|بھیجو|بھیج\s*دو|کرو|کر\s*دو|لکھو)(?:$msgSep(.+))?$""",
             RegexOption.IGNORE_CASE
         )
         waFirstUrHiRegex.find(cleaned)?.let { match ->
-            val recipient = match.groupValues[1].trim()
-            val message = match.groupValues[2].trim()
+            val recipient = cleanRecipient(match.groupValues[1])
+            val message = extractMessagePreservingPunct(cleaned, afterWakeRaw, match.groupValues[2])
             if (recipient.isNotEmpty()) {
                 return ParsedCommand.SendWhatsApp(recipient = recipient, message = message)
             }
         }
 
-        // Reverse: "Hussain ko message bhejo WhatsApp par salam"
+        // Reverse: "Hussain ko message bhejo WhatsApp par: Assalamualaikum"
         val msgFirstUrRegex = Regex(
-            """^(.+?)\s+(?:ko|को|کو)\s+(?:message|msg|मैसेज|میسج)\s+(?:bhejo|bhej\s*do|karo|send\s*karo|भेजो|करो|بھیجو|کرو)\s+$waWord\s*(?:par|pe|mein|पर|पे|پر)?(?:\s+(?:ke|saying|:)?\s*(.+))?$""",
+            """^(.+?)\s+(?:ko|को|کو)\s+(?:message|msg|मैसेज|मेसेज|میسج)\s+(?:bhejo|bhej\s*do|karo|kar\s*do|send\s*karo|likho|भेजो|करो|بھیجو|کرو|لکھو)\s+$waWord\s*(?:par|pe|mein|me|पर|पे|में|پر|میں)?(?:$msgSep(.+))?$""",
             RegexOption.IGNORE_CASE
         )
         msgFirstUrRegex.find(cleaned)?.let { match ->
-            val recipient = match.groupValues[1].trim()
-            val message = match.groupValues[2].trim()
+            val recipient = cleanRecipient(match.groupValues[1])
+            val message = extractMessagePreservingPunct(cleaned, afterWakeRaw, match.groupValues[2])
             if (recipient.isNotEmpty()) {
                 return ParsedCommand.SendWhatsApp(recipient = recipient, message = message)
             }
         }
 
-        // English: "send WhatsApp message to Hussain saying hello" / "send a WhatsApp to Hussain"
+        // English: "send WhatsApp message to Hussain saying hello" / "send WhatsApp message to Hussain: hello"
         val enSendRegex = Regex(
-            """^(?:send\s+)?(?:a\s+)?$waWord(?:\s+(?:message|msg|text))?\s+to\s+(.+?)(?:\s+(?:saying|that|:)\s+(.+))?$""",
+            """^(?:send\s+)?(?:a\s+)?$waWord(?:\s+(?:message|msg|text))?\s+to\s+(.+?)(?:\s*[:\-]\s*(.+)|\s+(?:saying|that)\s+(.+))?$""",
             RegexOption.IGNORE_CASE
         )
         enSendRegex.find(cleaned)?.let { match ->
-            val recipient = match.groupValues[1].trim()
-            val message = match.groupValues[2].trim()
+            val recipient = cleanRecipient(match.groupValues[1])
+            val rawMsg = match.groupValues[2].ifEmpty { match.groupValues[3] }
+            val message = extractMessagePreservingPunct(cleaned, afterWakeRaw, rawMsg)
             if (recipient.isNotEmpty()) {
                 return ParsedCommand.SendWhatsApp(recipient = recipient, message = message)
             }
         }
 
-        // English: "send a message to Hussain on WhatsApp saying hello" / "message Hussain on WhatsApp"
+        // English: "send a message to Hussain on WhatsApp saying hello" / "message Hussain on WhatsApp: hello"
         val enMsgOnWaRegex = Regex(
-            """^(?:send\s+)?(?:a\s+)?(?:message|msg|text)\s+(?:to\s+)?(.+?)\s+(?:on|via|in)\s+$waWord(?:\s+(?:saying|that|:)\s+(.+))?$""",
+            """^(?:send\s+)?(?:a\s+)?(?:message|msg|text)\s+(?:to\s+)?(.+?)\s+(?:on|via|in)\s+$waWord(?:\s*[:\-]\s*(.+)|\s+(?:saying|that)\s+(.+))?$""",
             RegexOption.IGNORE_CASE
         )
         enMsgOnWaRegex.find(cleaned)?.let { match ->
-            val recipient = match.groupValues[1].trim()
-            val message = match.groupValues[2].trim()
+            val recipient = cleanRecipient(match.groupValues[1])
+            val rawMsg = match.groupValues[2].ifEmpty { match.groupValues[3] }
+            val message = extractMessagePreservingPunct(cleaned, afterWakeRaw, rawMsg)
             if (recipient.isNotEmpty()) {
                 return ParsedCommand.SendWhatsApp(recipient = recipient, message = message)
             }
@@ -578,10 +668,11 @@ object NaturalCommandParser {
             RegexOption.IGNORE_CASE
         )
         shortRegex.find(cleaned)?.let { match ->
-            val recipient = match.groupValues[1].trim()
+            val recipient = cleanRecipient(match.groupValues[1])
             val lowerRec = recipient.lowercase()
             if (lowerRec !in setOf("kholo", "khol", "open", "on", "chat", "message", "msg", "app", "par", "pe", "me", "mein", "खोलो", "کھولو", "पर", "पे")) {
-                return ParsedCommand.SendWhatsApp(recipient = recipient, message = match.groupValues[2].trim())
+                val message = extractMessagePreservingPunct(cleaned, afterWakeRaw, match.groupValues[2])
+                return ParsedCommand.SendWhatsApp(recipient = recipient, message = message)
             }
         }
 

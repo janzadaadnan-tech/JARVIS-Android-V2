@@ -59,6 +59,8 @@ class ContinuousListeningService : Service() {
     private var activeLanguageCode: String = "en-US"
     private var phase: ListenPhase = ListenPhase.WAIT_FOR_WAKE_WORD
     private var lastWakeMillis: Long = 0L
+    private var lastPartialNotifyMillis: Long = 0L
+    private var isRecognizing: Boolean = false
     private var consecutiveErrors: Int = 0
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -78,6 +80,8 @@ class ContinuousListeningService : Service() {
         }
 
         activeLanguageCode = intent?.getStringExtra(EXTRA_LANGUAGE_CODE) ?: "en-US"
+        handler.removeCallbacks(restartRunnable)
+        handler.removeCallbacks(commandTimeoutRunnable)
         phase = ListenPhase.WAIT_FOR_WAKE_WORD
         consecutiveErrors = 0
         _lastError.value = null
@@ -103,10 +107,20 @@ class ContinuousListeningService : Service() {
             return START_NOT_STICKY
         }
 
+        val alreadyRunning = _isRunning.value
         _isRunning.value = true
         _isAwakeForCommand.value = false
         isStopping = false
-        startSession()
+        if (alreadyRunning && isRecognizing) {
+            try {
+                recognizer?.cancel()
+            } catch (_: Exception) {
+            }
+            isRecognizing = false
+            scheduleRestart(400L)
+        } else {
+            startSession()
+        }
         return START_NOT_STICKY
     }
 
@@ -145,8 +159,10 @@ class ContinuousListeningService : Service() {
                     putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, isWakeWait)
                     putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
                 }
+                isRecognizing = true
                 recognizer?.startListening(intent)
             } catch (_: Exception) {
+                isRecognizing = false
                 scheduleRestart(backoffDelayMs())
             }
         }
@@ -215,12 +231,17 @@ class ContinuousListeningService : Service() {
             if (partial.isEmpty()) return
             val now = System.currentTimeMillis()
             val detection = WakeWordDetector.detect(partial)
-            if (detection.detected && WakeWordDetector.shouldTrigger(now, lastWakeMillis)) {
+            if (detection.detected &&
+                WakeWordDetector.shouldTrigger(now, lastWakeMillis) &&
+                (now - lastPartialNotifyMillis) >= 2_500L
+            ) {
+                lastPartialNotifyMillis = now
                 updateNotification("Heard \"Jarvis\"…", alert = false)
             }
         }
 
         override fun onError(error: Int) {
+            isRecognizing = false
             if (error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) {
                 _lastError.value = "Microphone permission is required for Hands-Free Mode."
                 stopSelf()
@@ -236,6 +257,7 @@ class ContinuousListeningService : Service() {
         }
 
         override fun onResults(results: Bundle?) {
+            isRecognizing = false
             consecutiveErrors = 0
             val best = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                 ?.firstOrNull()
@@ -313,6 +335,9 @@ class ContinuousListeningService : Service() {
                 NotificationManager.IMPORTANCE_LOW
             ).apply {
                 description = getString(R.string.notification_channel_listening_desc)
+                setSound(null, null)
+                enableVibration(false)
+                setShowBadge(false)
             }
             manager.createNotificationChannel(channel)
         }
@@ -349,8 +374,9 @@ class ContinuousListeningService : Service() {
             .setContentTitle(if (alert) "JARVIS Awake" else "JARVIS Hands-Free Active")
             .setContentText(statusText)
             .setOngoing(true)
-            .setOnlyAlertOnce(!alert)
-            .setPriority(if (alert) NotificationCompat.PRIORITY_HIGH else NotificationCompat.PRIORITY_LOW)
+            .setOnlyAlertOnce(true)
+            .setSilent(true)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
             .setContentIntent(openPending)
             .addAction(0, getString(R.string.action_stop), stopPending)
             .build()
@@ -358,6 +384,7 @@ class ContinuousListeningService : Service() {
 
     override fun onDestroy() {
         isStopping = true
+        isRecognizing = false
         handler.removeCallbacksAndMessages(null)
         releaseWakeLock()
         try {
@@ -390,6 +417,10 @@ class ContinuousListeningService : Service() {
 
         private val _recognizedCommands = MutableSharedFlow<String>(extraBufferCapacity = 8)
         val recognizedCommands: SharedFlow<String> = _recognizedCommands.asSharedFlow()
+
+        fun clearLastError() {
+            _lastError.value = null
+        }
 
         fun start(context: Context, languageCode: String) {
             val intent = Intent(context, ContinuousListeningService::class.java).apply {

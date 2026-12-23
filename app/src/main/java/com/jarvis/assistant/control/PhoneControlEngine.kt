@@ -460,7 +460,7 @@ class PhoneControlEngine(private val context: Context) {
             .firstOrNull { isPackageVisibleAndInstalled(context.packageManager, it) }
         val isOnline = getNetworkStatus().second
 
-        if (mode == YouTubeActionMode.OPEN || (cleanQuery.isEmpty() && safeVideoId == null)) {
+        if (mode == YouTubeActionMode.OPEN) {
             if (ytPackage != null) {
                 val launch = context.packageManager.getLaunchIntentForPackage(ytPackage)
                 if (launch != null && startActivitySafe(launch)) {
@@ -473,6 +473,16 @@ class PhoneControlEngine(private val context: Context) {
             } else {
                 PhoneActionResult.Failed("YouTube is not installed and no browser could open it.")
             }
+        }
+
+        if (cleanQuery.isEmpty() && safeVideoId == null) {
+            return PhoneActionResult.Failed(
+                if (mode == YouTubeActionMode.SEARCH) {
+                    "Please tell me what you want to search for on YouTube."
+                } else {
+                    "Which video would you like to play? Please say the video title or share a YouTube link."
+                }
+            )
         }
 
         // Direct verified video launch when an exact YouTube video ID is available.
@@ -781,12 +791,14 @@ class PhoneControlEngine(private val context: Context) {
 
     internal fun resolveContactMatches(nameQuery: String): List<ContactMatch> {
         if (!hasPermission(Manifest.permission.READ_CONTACTS)) return emptyList()
+        val sanitizedQuery = nameQuery.trim().trim(':', ',', '.', '?', '!', ';', '-', '،', '।').trim()
+        if (sanitizedQuery.isEmpty()) return emptyList()
         val projection = arrayOf(
             ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME,
             ContactsContract.CommonDataKinds.Phone.NUMBER
         )
         val selection = "${ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME} LIKE ?"
-        val selectionArgs = arrayOf("%${nameQuery.trim()}%")
+        val selectionArgs = arrayOf("%$sanitizedQuery%")
         return try {
             val matches = mutableListOf<ContactMatch>()
             val seen = mutableSetOf<String>()

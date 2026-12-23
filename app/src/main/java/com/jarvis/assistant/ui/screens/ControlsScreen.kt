@@ -89,6 +89,7 @@ fun ControlsScreen(
 ) {
     var torchBrightness by remember { mutableFloatStateOf(70f) }
     var screenBrightness by remember { mutableFloatStateOf(65f) }
+    var volumeDraft by remember(state.mediaVolumePercent) { mutableFloatStateOf(state.mediaVolumePercent.toFloat()) }
     var appSearch by remember { mutableStateOf("") }
 
     val filteredApps = remember(state.installedApps, appSearch) {
@@ -229,10 +230,11 @@ fun ControlsScreen(
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("Media Volume: ${state.mediaVolumePercent}%", style = MaterialTheme.typography.titleSmall)
+                    Text("Media Volume: ${volumeDraft.toInt()}%", style = MaterialTheme.typography.titleSmall)
                     Slider(
-                        value = state.mediaVolumePercent.toFloat(),
-                        onValueChange = { onVolumeChange(it.toInt()) },
+                        value = volumeDraft,
+                        onValueChange = { volumeDraft = it },
+                        onValueChangeFinished = { onVolumeChange(volumeDraft.toInt()) },
                         valueRange = 0f..100f,
                         modifier = Modifier.testTag("volume_slider")
                     )

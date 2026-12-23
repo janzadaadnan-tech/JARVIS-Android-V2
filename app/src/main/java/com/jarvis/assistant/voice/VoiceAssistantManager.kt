@@ -627,7 +627,10 @@ class VoiceAssistantManager(
     ) {
         mainHandler.post {
             if (playbackGeneration.get() != gen) return@post
-            stopSpeakingInternal(bumpGeneration = false)
+            stopSpeakingInternal(
+                bumpGeneration = false,
+                cancelDynamicJob = (source != VoicePlaybackSource.ELEVENLABS_TTS)
+            )
             requestAudioFocus()
             try {
                 val player = MediaPlayer()

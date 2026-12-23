@@ -359,6 +359,59 @@ class MasterFixAuditTest {
         assertTrue(s4 is ParsedCommand.SendWhatsApp && (s4 as ParsedCommand.SendWhatsApp).recipient.isEmpty() && s4.message == "Main baad mein call karunga")
     }
 
+    @Test
+    fun `14 regression tests for exact user WhatsApp colon and YouTube A B C D commands`() {
+        // Priority 1: WhatsApp command with colon directly after "karo:" and "?" inside dictated text
+        val waExact = NaturalCommandParser.parse("JARVIS, WhatsApp par Hussain ko message karo: Assalamualaikum, kaise ho?")
+        assertTrue("Expected SendWhatsApp but got $waExact", waExact is ParsedCommand.SendWhatsApp)
+        assertEquals("Hussain", (waExact as ParsedCommand.SendWhatsApp).recipient)
+        assertEquals("Assalamualaikum, kaise ho?", waExact.message)
+
+        val waOpenAndMsg = NaturalCommandParser.parse("JARVIS, WhatsApp kholo aur Hussain ko message karo: Salam!")
+        assertTrue("Expected SendWhatsApp but got $waOpenAndMsg", waOpenAndMsg is ParsedCommand.SendWhatsApp)
+        assertEquals("Hussain", (waOpenAndMsg as ParsedCommand.SendWhatsApp).recipient)
+        assertEquals("Salam!", waOpenAndMsg.message)
+
+        val waEnColon = NaturalCommandParser.parse("Send WhatsApp message to Hussain: Are you free?")
+        assertTrue("Expected SendWhatsApp but got $waEnColon", waEnColon is ParsedCommand.SendWhatsApp)
+        assertEquals("Hussain", (waEnColon as ParsedCommand.SendWhatsApp).recipient)
+        assertEquals("Are you free?", waEnColon.message)
+
+        // YouTube Command A: "kholo aur search karo <query>" must be SEARCH without "search karo" in query
+        val ytA = NaturalCommandParser.parse("JARVIS, YouTube kholo aur search karo Iron Man trailer.")
+        assertTrue("Expected PlayOnYouTube but got $ytA", ytA is ParsedCommand.PlayOnYouTube)
+        assertEquals(YouTubeActionMode.SEARCH, (ytA as ParsedCommand.PlayOnYouTube).mode)
+        assertEquals("Iron Man trailer", ytA.query)
+
+        // YouTube Command B: "par Iron Man trailer chalao"
+        val ytB = NaturalCommandParser.parse("JARVIS, YouTube par Iron Man trailer chalao.")
+        assertTrue("Expected PlayOnYouTube but got $ytB", ytB is ParsedCommand.PlayOnYouTube)
+        assertEquals(YouTubeActionMode.PLAY_VIDEO, (ytB as ParsedCommand.PlayOnYouTube).mode)
+        assertEquals("Iron Man trailer", ytB.query)
+
+        // YouTube Command C: verb-first and verb-last search
+        val ytC1 = NaturalCommandParser.parse("JARVIS, YouTube par search karo Iron Man trailer.")
+        assertTrue("Expected PlayOnYouTube but got $ytC1", ytC1 is ParsedCommand.PlayOnYouTube)
+        assertEquals(YouTubeActionMode.SEARCH, (ytC1 as ParsedCommand.PlayOnYouTube).mode)
+        assertEquals("Iron Man trailer", ytC1.query)
+
+        val ytC2 = NaturalCommandParser.parse("JARVIS, YouTube par Kotlin tutorials search karo.")
+        assertTrue("Expected PlayOnYouTube but got $ytC2", ytC2 is ParsedCommand.PlayOnYouTube)
+        assertEquals(YouTubeActionMode.SEARCH, (ytC2 as ParsedCommand.PlayOnYouTube).mode)
+        assertEquals("Kotlin tutorials", ytC2.query)
+
+        // YouTube Command D: deictic "ye video play karo" without known videoId must NOT search for "ye video"
+        val ytD = NaturalCommandParser.parse("JARVIS, YouTube par ye video play karo.")
+        assertTrue("Expected PlayOnYouTube but got $ytD", ytD is ParsedCommand.PlayOnYouTube)
+        assertEquals(YouTubeActionMode.PLAY_VIDEO, (ytD as ParsedCommand.PlayOnYouTube).mode)
+        assertEquals("", ytD.query)
+        assertEquals(null, ytD.videoId)
+
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val emptyPlayResult = PhoneControlEngine(context).openYouTube("", YouTubeActionMode.PLAY_VIDEO, null)
+        assertTrue("Expected Failed clarifying which video to play, got $emptyPlayResult", emptyPlayResult is PhoneActionResult.Failed)
+    }
+
     private fun registerInstalledApp(context: Context, pkg: String, activityClass: String) {
         val shadowPm = shadowOf(context.packageManager)
         val component = ComponentName(pkg, activityClass)
