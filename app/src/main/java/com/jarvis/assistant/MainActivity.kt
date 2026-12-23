@@ -12,10 +12,16 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.material3.NavigationBarDefaults
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Dashboard
@@ -177,40 +183,47 @@ private fun JarvisRootApp(
         multiPermissionLauncher.launch(list.toTypedArray())
     }
 
+    val density = LocalDensity.current
+    val isImeVisible = WindowInsets.ime.getBottom(density) > 0
+
     Scaffold(
         modifier = Modifier
             .fillMaxSize()
-            .windowInsetsPadding(WindowInsets.safeDrawing),
+            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)),
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
         containerColor = MaterialTheme.colorScheme.background,
         snackbarHost = { SnackbarHost(snackbarHostState) },
         bottomBar = {
-            NavigationBar(
-                containerColor = MaterialTheme.colorScheme.surface,
-                contentColor = MaterialTheme.colorScheme.onSurface
-            ) {
-                JarvisTab.entries.forEach { tab ->
-                    val selected = state.selectedTab == tab
-                    val icon = when (tab) {
-                        JarvisTab.CHAT -> if (selected) Icons.Filled.AutoAwesome else Icons.Outlined.AutoAwesome
-                        JarvisTab.CONTROLS -> if (selected) Icons.Filled.Dashboard else Icons.Outlined.Dashboard
-                        JarvisTab.MEMORY -> if (selected) Icons.Filled.Psychology else Icons.Outlined.Psychology
-                        JarvisTab.TASKS -> if (selected) Icons.Filled.Schedule else Icons.Outlined.Schedule
-                        JarvisTab.SETTINGS -> if (selected) Icons.Filled.Settings else Icons.Outlined.Settings
+            if (!isImeVisible) {
+                NavigationBar(
+                    containerColor = MaterialTheme.colorScheme.surface,
+                    contentColor = MaterialTheme.colorScheme.onSurface,
+                    windowInsets = NavigationBarDefaults.windowInsets
+                ) {
+                    JarvisTab.entries.forEach { tab ->
+                        val selected = state.selectedTab == tab
+                        val icon = when (tab) {
+                            JarvisTab.CHAT -> if (selected) Icons.Filled.AutoAwesome else Icons.Outlined.AutoAwesome
+                            JarvisTab.CONTROLS -> if (selected) Icons.Filled.Dashboard else Icons.Outlined.Dashboard
+                            JarvisTab.MEMORY -> if (selected) Icons.Filled.Psychology else Icons.Outlined.Psychology
+                            JarvisTab.TASKS -> if (selected) Icons.Filled.Schedule else Icons.Outlined.Schedule
+                            JarvisTab.SETTINGS -> if (selected) Icons.Filled.Settings else Icons.Outlined.Settings
+                        }
+                        NavigationBarItem(
+                            selected = selected,
+                            onClick = { vm.selectTab(tab) },
+                            icon = { Icon(icon, contentDescription = tab.label) },
+                            label = { Text(tab.label, style = MaterialTheme.typography.labelSmall, maxLines = 1) },
+                            colors = NavigationBarItemDefaults.colors(
+                                selectedIconColor = JarvisCyan,
+                                selectedTextColor = JarvisCyan,
+                                indicatorColor = JarvisSurfaceBorder.copy(alpha = 0.7f),
+                                unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
+                            ),
+                            modifier = Modifier.testTag("nav_tab_${tab.name.lowercase()}")
+                        )
                     }
-                    NavigationBarItem(
-                        selected = selected,
-                        onClick = { vm.selectTab(tab) },
-                        icon = { Icon(icon, contentDescription = tab.label) },
-                        label = { Text(tab.label, style = MaterialTheme.typography.labelSmall, maxLines = 1) },
-                        colors = NavigationBarItemDefaults.colors(
-                            selectedIconColor = JarvisCyan,
-                            selectedTextColor = JarvisCyan,
-                            indicatorColor = JarvisSurfaceBorder.copy(alpha = 0.7f),
-                            unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                            unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
-                        ),
-                        modifier = Modifier.testTag("nav_tab_${tab.name.lowercase()}")
-                    )
                 }
             }
         }
@@ -219,6 +232,7 @@ private fun JarvisRootApp(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
+                .imePadding()
         ) {
             when (state.selectedTab) {
                 JarvisTab.CHAT -> ChatScreen(
@@ -280,6 +294,7 @@ private fun JarvisRootApp(
                     onUpdateWorkerUrl = vm::updateWorkerUrl,
                     onCheckBackend = vm::pingBackendHealth,
                     onRequestPermissions = requestAllOptionalPermissions,
+                    onOpenAppSettings = vm::openAppSettings,
                     onClearHistory = vm::requestClearHistory,
                     onClearMemory = vm::requestClearMemory
                 )

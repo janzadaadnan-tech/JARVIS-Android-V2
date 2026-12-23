@@ -76,6 +76,7 @@ fun SettingsScreen(
     onUpdateWorkerUrl: (String) -> Boolean,
     onCheckBackend: () -> Unit,
     onRequestPermissions: () -> Unit,
+    onOpenAppSettings: () -> Unit = {},
     onClearHistory: () -> Unit,
     onClearMemory: () -> Unit,
     modifier: Modifier = Modifier
@@ -336,6 +337,14 @@ fun SettingsScreen(
                     Icon(Icons.Filled.Security, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(6.dp))
                     Text("Grant Runtime Permissions")
+                }
+                OutlinedButton(
+                    onClick = onOpenAppSettings,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("open_app_settings_button")
+                ) {
+                    Text("Open Android App Settings")
                 }
             }
         }

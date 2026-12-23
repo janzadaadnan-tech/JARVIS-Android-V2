@@ -1,7 +1,10 @@
 package com.jarvis.assistant.control
 
 import android.Manifest
+import android.app.NotificationManager
 import android.app.SearchManager
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
@@ -16,6 +19,9 @@ import android.os.BatteryManager
 import android.os.Build
 import android.os.Environment
 import android.os.StatFs
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.os.VibratorManager
 import android.provider.AlarmClock
 import android.provider.CalendarContract
 import android.provider.ContactsContract
@@ -31,6 +37,9 @@ import com.jarvis.assistant.data.model.PhoneActionResult
 import com.jarvis.assistant.domain.MediaAction
 import com.jarvis.assistant.domain.SystemSettingType
 import com.jarvis.assistant.domain.YouTubeActionMode
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import kotlin.math.roundToInt
 
 class PhoneControlEngine(private val context: Context) {
@@ -166,18 +175,38 @@ class PhoneControlEngine(private val context: Context) {
     }
 
     fun openSetting(type: SystemSettingType): PhoneActionResult {
+        if (type == SystemSettingType.APP_INFO) {
+            return openAppSettings()
+        }
         val (action, label) = when (type) {
             SystemSettingType.WIFI -> Settings.ACTION_WIFI_SETTINGS to "Wi-Fi settings"
             SystemSettingType.BLUETOOTH -> Settings.ACTION_BLUETOOTH_SETTINGS to "Bluetooth settings"
             SystemSettingType.SOUND -> Settings.ACTION_SOUND_SETTINGS to "Sound settings"
             SystemSettingType.LOCATION -> Settings.ACTION_LOCATION_SOURCE_SETTINGS to "Location settings"
             SystemSettingType.DISPLAY -> Settings.ACTION_DISPLAY_SETTINGS to "Display settings"
+            SystemSettingType.HOTSPOT -> Settings.ACTION_WIRELESS_SETTINGS to "Hotspot & Network settings"
+            SystemSettingType.MOBILE_DATA -> Settings.ACTION_DATA_ROAMING_SETTINGS to "Mobile Data settings"
+            SystemSettingType.AIRPLANE -> Settings.ACTION_AIRPLANE_MODE_SETTINGS to "Airplane Mode settings"
+            SystemSettingType.DND -> Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS to "Do Not Disturb settings"
+            SystemSettingType.APP_INFO,
             SystemSettingType.GENERAL -> Settings.ACTION_SETTINGS to "Android settings"
         }
-        return if (startActivitySafe(Intent(action))) {
+        return if (startActivitySafe(Intent(action)) || startActivitySafe(Intent(Settings.ACTION_SETTINGS))) {
             PhoneActionResult.Success("Opened $label.")
         } else {
             PhoneActionResult.Failed("Could not open $label on this device.")
+        }
+    }
+
+    fun openAppSettings(): PhoneActionResult {
+        val intent = Intent(
+            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+            Uri.parse("package:${context.packageName}")
+        )
+        return if (startActivitySafe(intent)) {
+            PhoneActionResult.Success("Opened JARVIS App Settings so you can manage permissions.")
+        } else {
+            openSetting(SystemSettingType.GENERAL)
         }
     }
 
@@ -191,13 +220,152 @@ class PhoneControlEngine(private val context: Context) {
     }
 
     fun openGallery(): PhoneActionResult {
-        val intent = Intent(Intent.ACTION_VIEW).apply {
-            type = "image/*"
-        }
-        return if (startActivitySafe(intent)) {
+        val viewIntent = Intent(Intent.ACTION_VIEW).apply { type = "image/*" }
+        val categoryIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_APP_GALLERY)
+        return if (startActivitySafe(viewIntent) || startActivitySafe(categoryIntent)) {
             PhoneActionResult.Success("Gallery opened.")
         } else {
             PhoneActionResult.Failed("No gallery app found on this device.")
+        }
+    }
+
+    fun vibratePhone(durationMs: Long = 350L): PhoneActionResult {
+        return try {
+            val vibrator = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                (context.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager)?.defaultVibrator
+            } else {
+                @Suppress("DEPRECATION")
+                context.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
+            } ?: return PhoneActionResult.Failed("Vibrator service unavailable on this device.")
+
+            if (!vibrator.hasVibrator()) {
+                return PhoneActionResult.Failed("This device does not have vibration hardware.")
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                vibrator.vibrate(VibrationEffect.createOneShot(durationMs, VibrationEffect.DEFAULT_AMPLITUDE))
+            } else {
+                @Suppress("DEPRECATION")
+                vibrator.vibrate(durationMs)
+            }
+            PhoneActionResult.Success("Vibrated phone.")
+        } catch (e: Exception) {
+            PhoneActionResult.Failed("Could not vibrate phone: ${e.localizedMessage ?: "Unavailable"}")
+        }
+    }
+
+    fun getTimeAndDateMessage(): String {
+        val now = Date()
+        val time = SimpleDateFormat("h:mm a", Locale.getDefault()).format(now)
+        val date = SimpleDateFormat("EEEE, d MMMM yyyy", Locale.getDefault()).format(now)
+        return "It is $time on $date."
+    }
+
+    fun copyToClipboard(text: String): PhoneActionResult {
+        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+            ?: return PhoneActionResult.Failed("Clipboard service unavailable.")
+        return try {
+            clipboard.setPrimaryClip(ClipData.newPlainText("JARVIS", text))
+            PhoneActionResult.Success("Copied to clipboard: \"$text\"")
+        } catch (e: Exception) {
+            PhoneActionResult.Failed("Could not copy to clipboard: ${e.localizedMessage ?: "Error"}")
+        }
+    }
+
+    fun readClipboard(): PhoneActionResult {
+        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+            ?: return PhoneActionResult.Failed("Clipboard service unavailable.")
+        return try {
+            val clipText = clipboard.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString()?.trim().orEmpty()
+            if (clipText.isEmpty()) {
+                PhoneActionResult.Success("Your clipboard is currently empty.")
+            } else {
+                PhoneActionResult.Success("Clipboard content: \"$clipText\"")
+            }
+        } catch (e: Exception) {
+            PhoneActionResult.Failed("Android restricted reading clipboard right now. Open JARVIS in foreground and try again.")
+        }
+    }
+
+    fun setRingerMode(mode: String): PhoneActionResult {
+        val manager = audioManager ?: return PhoneActionResult.Failed("Audio service unavailable.")
+        val targetMode = when (mode.lowercase()) {
+            "silent" -> AudioManager.RINGER_MODE_SILENT
+            "vibrate" -> AudioManager.RINGER_MODE_VIBRATE
+            else -> AudioManager.RINGER_MODE_NORMAL
+        }
+        val label = when (targetMode) {
+            AudioManager.RINGER_MODE_SILENT -> "Silent"
+            AudioManager.RINGER_MODE_VIBRATE -> "Vibrate"
+            else -> "Normal ring"
+        }
+        return try {
+            if (targetMode == AudioManager.RINGER_MODE_SILENT && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+                if (nm != null && !nm.isNotificationPolicyAccessGranted) {
+                    startActivitySafe(Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS))
+                    return PhoneActionResult.Failed("Grant Do Not Disturb access in the screen that opened to switch to Silent mode.")
+                }
+            }
+            manager.ringerMode = targetMode
+            PhoneActionResult.Success("Ringer mode set to $label.")
+        } catch (_: SecurityException) {
+            startActivitySafe(Intent(Settings.ACTION_SOUND_SETTINGS))
+            PhoneActionResult.Failed("Android blocked changing ringer mode directly. Opened Sound settings instead.")
+        } catch (e: Exception) {
+            PhoneActionResult.Failed("Could not change ringer mode: ${e.localizedMessage ?: "Error"}")
+        }
+    }
+
+    fun openMaps(query: String): PhoneActionResult {
+        val clean = query.trim()
+        val uri = if (clean.isNotEmpty()) {
+            Uri.parse("geo:0,0?q=${Uri.encode(clean)}")
+        } else {
+            Uri.parse("geo:0,0")
+        }
+        val geoIntent = Intent(Intent.ACTION_VIEW, uri)
+        if (startActivitySafe(geoIntent)) {
+            return PhoneActionResult.Success(
+                if (clean.isNotEmpty()) "Opened Maps for \"$clean\"." else "Opened Maps."
+            )
+        }
+        val webUrl = if (clean.isNotEmpty()) {
+            "https://www.google.com/maps/search/?api=1&query=${Uri.encode(clean)}"
+        } else {
+            "https://maps.google.com"
+        }
+        return if (startActivitySafe(Intent(Intent.ACTION_VIEW, Uri.parse(webUrl)))) {
+            PhoneActionResult.Success(
+                if (clean.isNotEmpty()) "Opened Google Maps in your browser for \"$clean\"." else "Opened Google Maps in your browser."
+            )
+        } else {
+            PhoneActionResult.Failed("No Maps app or browser could open this location.")
+        }
+    }
+
+    fun webSearch(query: String): PhoneActionResult {
+        val clean = query.trim()
+        if (clean.isEmpty()) return PhoneActionResult.Failed("Please tell me what to search on Google.")
+        val webSearchIntent = Intent(Intent.ACTION_WEB_SEARCH).apply {
+            putExtra(SearchManager.QUERY, clean)
+        }
+        val browserSearchIntent = Intent(
+            Intent.ACTION_VIEW,
+            Uri.parse("https://www.google.com/search?q=${Uri.encode(clean)}")
+        )
+        return if (startActivitySafe(webSearchIntent) || startActivitySafe(browserSearchIntent)) {
+            PhoneActionResult.Success("Opened Google search results for \"$clean\".")
+        } else {
+            PhoneActionResult.Failed("No browser or search app available.")
+        }
+    }
+
+    fun openCalculator(): PhoneActionResult {
+        val calcIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_APP_CALCULATOR)
+        return if (startActivitySafe(calcIntent)) {
+            PhoneActionResult.Success("Opened Calculator.")
+        } else {
+            launchAppByQuery("Calculator")
         }
     }
 
@@ -433,20 +601,33 @@ class PhoneControlEngine(private val context: Context) {
         }
 
         val opened = startActivitySafe(webIntent) || startActivitySafe(schemeIntent)
-        return if (opened) {
+        if (opened) {
             val statusDetail = if (trimmedMsg.isNotEmpty()) {
                 "with your drafted message prefilled"
             } else {
                 "ready for your message"
             }
-            PhoneActionResult.Success(
+            return PhoneActionResult.Success(
                 "Opened WhatsApp chat for $recipientLabel (+$digits) $statusDetail. Please review and press Send in WhatsApp — JARVIS has not sent it automatically."
             )
-        } else {
-            PhoneActionResult.Failed(
-                "Android could not open the WhatsApp chat for $recipientLabel. Please make sure WhatsApp is enabled and try again. Nothing was sent."
-            )
         }
+
+        // Fallback for OEM Android builds that block deep-link resolution to WhatsApp
+        if (trimmedMsg.isNotEmpty()) {
+            val fallbackSend = Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(Intent.EXTRA_TEXT, trimmedMsg)
+                setPackage(waPackage)
+            }
+            if (startActivitySafe(fallbackSend)) {
+                return PhoneActionResult.Success(
+                    "Direct chat link was blocked by Android, so I opened WhatsApp with your drafted message ready. Select $recipientLabel, review it, and press Send — JARVIS has not sent it automatically."
+                )
+            }
+        }
+        return PhoneActionResult.Failed(
+            "Android could not open the WhatsApp chat for $recipientLabel. Please make sure WhatsApp is enabled and try again. Nothing was sent."
+        )
     }
 
     fun openYouTube(
@@ -521,6 +702,21 @@ class PhoneControlEngine(private val context: Context) {
         }
 
         if (ytPackage != null) {
+            // For PLAY_VIDEO requests, try Android's native MEDIA_PLAY_FROM_SEARCH intent first
+            // so YouTube can auto-start the best matching song/video where supported.
+            if (mode == YouTubeActionMode.PLAY_VIDEO) {
+                val playFromSearchIntent = Intent(MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH).apply {
+                    setPackage(ytPackage)
+                    putExtra(SearchManager.QUERY, cleanQuery)
+                    putExtra(MediaStore.EXTRA_MEDIA_FOCUS, "vnd.android.cursor.item/*")
+                }
+                if (startActivitySafe(playFromSearchIntent)) {
+                    return PhoneActionResult.Success(
+                        "Opened YouTube to search and play \"$cleanQuery\" (if playback doesn't start automatically on this device, tap the top result).$offlineNote"
+                    )
+                }
+            }
+
             val searchIntent = Intent(Intent.ACTION_SEARCH).apply {
                 setPackage(ytPackage)
                 putExtra(SearchManager.QUERY, cleanQuery)
@@ -793,12 +989,38 @@ class PhoneControlEngine(private val context: Context) {
         if (!hasPermission(Manifest.permission.READ_CONTACTS)) return emptyList()
         val sanitizedQuery = nameQuery.trim().trim(':', ',', '.', '?', '!', ';', '-', '،', '।').trim()
         if (sanitizedQuery.isEmpty()) return emptyList()
+
+        val direct = queryContactsByLike(sanitizedQuery)
+        if (direct.isNotEmpty()) return direct
+
+        // Fallback: strip spoken honorifics (e.g., "Hussain bhai" -> "Hussain") and retry
+        val cleanedTokens = sanitizedQuery
+            .split(Regex("""\s+"""))
+            .filter { it.lowercase() !in CONTACT_HONORIFICS && it.length >= 2 }
+        if (cleanedTokens.isNotEmpty()) {
+            val fallbackQuery = cleanedTokens.joinToString(" ")
+            if (!fallbackQuery.equals(sanitizedQuery, ignoreCase = true)) {
+                val strippedMatches = queryContactsByLike(fallbackQuery)
+                if (strippedMatches.isNotEmpty()) return strippedMatches
+            }
+            if (cleanedTokens.size > 1) {
+                val firstTokenMatches = queryContactsByLike(cleanedTokens.first())
+                val multiMatches = firstTokenMatches.filter { match ->
+                    cleanedTokens.all { tok -> match.displayName.contains(tok, ignoreCase = true) }
+                }
+                if (multiMatches.isNotEmpty()) return multiMatches
+            }
+        }
+        return emptyList()
+    }
+
+    private fun queryContactsByLike(query: String): List<ContactMatch> {
         val projection = arrayOf(
             ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME,
             ContactsContract.CommonDataKinds.Phone.NUMBER
         )
         val selection = "${ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME} LIKE ?"
-        val selectionArgs = arrayOf("%$sanitizedQuery%")
+        val selectionArgs = arrayOf("%$query%")
         return try {
             val matches = mutableListOf<ContactMatch>()
             val seen = mutableSetOf<String>()
@@ -889,6 +1111,11 @@ class PhoneControlEngine(private val context: Context) {
                 ?: apps.firstOrNull { it.packageName.lowercase().contains(compact) }
         }
 
+        private val CONTACT_HONORIFICS = setOf(
+            "bhai", "bhaiya", "ji", "sahab", "saab", "sir", "maam", "madam",
+            "uncle", "aunty", "auntie", "baji", "api", "apa", "भाई", "जी", "بھائی", "جی"
+        )
+
         private val SAFE_YOUTUBE_VIDEO_ID = Regex("""^[A-Za-z0-9_-]{11}$""")
 
         internal fun isValidWhatsAppNumber(normalizedDigits: String): Boolean =
@@ -900,6 +1127,13 @@ class PhoneControlEngine(private val context: Context) {
             data object None : ContactResolution()
         }
 
+        internal fun stripContactHonorifics(rawQuery: String): String {
+            val cleanedTokens = rawQuery.trim()
+                .split(Regex("""\s+"""))
+                .filter { it.lowercase() !in CONTACT_HONORIFICS && it.length >= 2 }
+            return cleanedTokens.joinToString(" ").trim()
+        }
+
         internal fun selectContactResolution(
             candidates: List<ContactMatch>,
             rawQuery: String
@@ -908,22 +1142,27 @@ class PhoneControlEngine(private val context: Context) {
                 .filter { it.displayName.isNotBlank() && it.phoneNumber.count { ch -> ch.isDigit() } >= 3 }
                 .distinctBy { "${it.displayName.trim().lowercase()}|${it.normalizedPhone}" }
             if (valid.isEmpty()) return ContactResolution.None
-            val q = rawQuery.trim().lowercase()
 
-            val exact = valid.filter { it.displayName.trim().lowercase() == q }
-            if (exact.size == 1) return ContactResolution.Single(exact.first())
-            if (exact.size > 1) return ContactResolution.Multiple(exact.take(6))
+            val rawQ = rawQuery.trim().lowercase()
+            val queries = listOfNotNull(
+                rawQ.takeIf { it.isNotEmpty() },
+                stripContactHonorifics(rawQuery).lowercase().takeIf { it.isNotEmpty() && it != rawQ }
+            )
 
-            val prefix = valid.filter { it.displayName.trim().lowercase().startsWith(q) }
-            if (prefix.size == 1) return ContactResolution.Single(prefix.first())
-            if (prefix.size > 1) return ContactResolution.Multiple(prefix.take(6))
+            for (q in queries) {
+                val exact = valid.filter { it.displayName.trim().lowercase() == q }
+                if (exact.size == 1) return ContactResolution.Single(exact.first())
+                if (exact.size > 1) return ContactResolution.Multiple(exact.take(6))
 
-            val contains = valid.filter { it.displayName.trim().lowercase().contains(q) }
-            return when {
-                contains.size == 1 -> ContactResolution.Single(contains.first())
-                contains.size > 1 -> ContactResolution.Multiple(contains.take(6))
-                else -> ContactResolution.None
+                val prefix = valid.filter { it.displayName.trim().lowercase().startsWith(q) }
+                if (prefix.size == 1) return ContactResolution.Single(prefix.first())
+                if (prefix.size > 1) return ContactResolution.Multiple(prefix.take(6))
+
+                val contains = valid.filter { it.displayName.trim().lowercase().contains(q) }
+                if (contains.size == 1) return ContactResolution.Single(contains.first())
+                if (contains.size > 1) return ContactResolution.Multiple(contains.take(6))
             }
+            return ContactResolution.None
         }
 
         internal fun selectBestContactMatch(
@@ -932,10 +1171,18 @@ class PhoneControlEngine(private val context: Context) {
         ): Pair<String, String>? {
             val valid = candidates.filter { it.first.isNotBlank() && it.second.count { ch -> ch.isDigit() } >= 3 }
             if (valid.isEmpty()) return null
-            val q = rawQuery.trim().lowercase()
-            return valid.firstOrNull { it.first.trim().lowercase() == q }
-                ?: valid.firstOrNull { it.first.trim().lowercase().startsWith(q) }
-                ?: valid.firstOrNull { it.first.trim().lowercase().contains(q) }
+            val rawQ = rawQuery.trim().lowercase()
+            val queries = listOfNotNull(
+                rawQ.takeIf { it.isNotEmpty() },
+                stripContactHonorifics(rawQuery).lowercase().takeIf { it.isNotEmpty() && it != rawQ }
+            )
+            for (q in queries) {
+                val match = valid.firstOrNull { it.first.trim().lowercase() == q }
+                    ?: valid.firstOrNull { it.first.trim().lowercase().startsWith(q) }
+                    ?: valid.firstOrNull { it.first.trim().lowercase().contains(q) }
+                if (match != null) return match
+            }
+            return null
         }
 
         /**

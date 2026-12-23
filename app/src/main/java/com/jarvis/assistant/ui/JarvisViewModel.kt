@@ -559,6 +559,30 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                     appendAssistantReply("Here is what I remember (approved by you):\n$formatted")
                 }
             }
+            is ParsedCommand.GetTimeAndDate -> {
+                appendAssistantReply(phoneControl.getTimeAndDateMessage())
+            }
+            is ParsedCommand.VibratePhone -> {
+                handleActionResult(phoneControl.vibratePhone())
+            }
+            is ParsedCommand.ReadClipboard -> {
+                handleActionResult(phoneControl.readClipboard())
+            }
+            is ParsedCommand.CopyToClipboard -> {
+                handleActionResult(phoneControl.copyToClipboard(command.text))
+            }
+            is ParsedCommand.SetRingerMode -> {
+                handleActionResult(phoneControl.setRingerMode(command.mode))
+            }
+            is ParsedCommand.OpenMaps -> {
+                handleActionResult(phoneControl.openMaps(command.query))
+            }
+            is ParsedCommand.WebSearch -> {
+                handleActionResult(phoneControl.webSearch(command.query))
+            }
+            is ParsedCommand.OpenCalculator -> {
+                handleActionResult(phoneControl.openCalculator())
+            }
             is ParsedCommand.None -> Unit
         }
     }
@@ -880,6 +904,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     fun openGallery() = notifyActionResult(phoneControl.openGallery())
     fun openDialer() = notifyActionResult(phoneControl.openDialer())
     fun openContacts() = notifyActionResult(phoneControl.openContacts())
+    fun openAppSettings() = notifyActionResult(phoneControl.openAppSettings())
     fun mediaAction(action: MediaAction) = notifyActionResult(phoneControl.dispatchMediaAction(action))
     fun shareText(text: String) = notifyActionResult(phoneControl.shareText(text))
     fun launchApp(app: InstalledAppInfo) = notifyActionResult(phoneControl.launchApp(app.packageName, app.label))

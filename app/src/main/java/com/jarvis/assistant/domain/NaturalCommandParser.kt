@@ -5,7 +5,7 @@ import com.jarvis.assistant.data.model.RepeatInterval
 import java.util.Calendar
 
 enum class SystemSettingType {
-    WIFI, BLUETOOTH, SOUND, LOCATION, DISPLAY, GENERAL
+    WIFI, BLUETOOTH, SOUND, LOCATION, DISPLAY, HOTSPOT, MOBILE_DATA, AIRPLANE, DND, APP_INFO, GENERAL
 }
 
 enum class MediaAction {
@@ -48,6 +48,14 @@ sealed class ParsedCommand {
     data class ShareText(val text: String) : ParsedCommand()
     data class SaveMemory(val content: String, val category: MemoryCategory) : ParsedCommand()
     data class RecallMemory(val query: String) : ParsedCommand()
+    data object GetTimeAndDate : ParsedCommand()
+    data object VibratePhone : ParsedCommand()
+    data object ReadClipboard : ParsedCommand()
+    data class CopyToClipboard(val text: String) : ParsedCommand()
+    data class SetRingerMode(val mode: String) : ParsedCommand()
+    data class OpenMaps(val query: String) : ParsedCommand()
+    data class WebSearch(val query: String) : ParsedCommand()
+    data object OpenCalculator : ParsedCommand()
     data object StopSpeaking : ParsedCommand()
     data object None : ParsedCommand()
 }
@@ -133,9 +141,53 @@ object NaturalCommandParser {
         if (matchesAny(text, listOf("display setting", "screen setting", "brightness setting", "display kholo", "डिस्प्ले सेटिंग"))) {
             return ParsedCommand.OpenSetting(SystemSettingType.DISPLAY)
         }
+        if (matchesAny(text, listOf("hotspot", "tethering", "ہاٹ سپاٹ", "हॉटस्पॉट"))) {
+            return ParsedCommand.OpenSetting(SystemSettingType.HOTSPOT)
+        }
+        if (matchesAny(text, listOf("mobile data", "cellular data", "data setting", "sim setting", "موبائل ڈیٹا", "मोबाइल डेटा"))) {
+            return ParsedCommand.OpenSetting(SystemSettingType.MOBILE_DATA)
+        }
+        if (matchesAny(text, listOf("airplane mode", "flight mode", "aeroplane mode", "ایئرپلین موڈ", "फ्लाइट मोड"))) {
+            return ParsedCommand.OpenSetting(SystemSettingType.AIRPLANE)
+        }
+        if (matchesAny(text, listOf("do not disturb", "dnd setting", "dnd mode"))) {
+            return ParsedCommand.OpenSetting(SystemSettingType.DND)
+        }
+        if (text in setOf("permission", "permissions", "check permissions", "my permissions") ||
+            matchesAny(text, listOf("app permission", "jarvis permission", "open app info", "jarvis settings", "permission setting"))) {
+            return ParsedCommand.OpenSetting(SystemSettingType.APP_INFO)
+        }
         if (text in setOf("open settings", "settings", "setting kholo", "settings kholo", "android settings", "سیٹنگز", "सेटिंग्स", "सेटिंग खोलो", "सेटिंग्स खोलो")) {
             return ParsedCommand.OpenSetting(SystemSettingType.GENERAL)
         }
+
+        // Termux-style quick phone utilities (time/date, vibrate, ringer mode, clipboard, calculator, maps, web search)
+        if (matchesAny(text, listOf("what time", "current time", "time kya hua", "kitna baje", "waqt kya", "today's date", "todays date", "what is the date", "what date", "aaj ki date", "aaj kya tarikh", "tarikh kya", "आज की तारीख", "समय क्या"))) {
+            return ParsedCommand.GetTimeAndDate
+        }
+        if (text in setOf("vibrate", "vibrate phone", "phone vibrate", "phone vibrate karo", "vibrate karo", "buzz", "buzz phone", "وائبریٹ", "वाइब्रेट")) {
+            return ParsedCommand.VibratePhone
+        }
+        if (matchesAny(text, listOf("silent mode", "phone silent", "silent karo", "mute phone", "ringer silent"))) {
+            return ParsedCommand.SetRingerMode("silent")
+        }
+        if (matchesAny(text, listOf("vibrate mode", "ringer vibrate"))) {
+            return ParsedCommand.SetRingerMode("vibrate")
+        }
+        if (matchesAny(text, listOf("normal mode", "ring mode", "sound mode", "unmute phone", "ringer normal"))) {
+            return ParsedCommand.SetRingerMode("normal")
+        }
+        if (matchesAny(text, listOf("read clipboard", "what is in my clipboard", "whats in my clipboard", "show clipboard", "paste clipboard", "clipboard check", "clipboard dikhao"))) {
+            return ParsedCommand.ReadClipboard
+        }
+        Regex("""^(?:copy|copy\s+to\s+clipboard)\s*[:\-]?\s+(.+)$""", RegexOption.IGNORE_CASE).find(cleaned)?.let { match ->
+            val clip = match.groupValues[1].trim()
+            if (clip.isNotEmpty()) return ParsedCommand.CopyToClipboard(clip)
+        }
+        if (matchesAny(text, listOf("open calculator", "launch calculator", "calculator kholo", "calculator open", "कैलकुलेटर खोलो"))) {
+            return ParsedCommand.OpenCalculator
+        }
+        parseMapsOrWebSearch(cleaned)?.let { return it }
 
         // Share text
         parseShare(cleaned)?.let { return it }
@@ -298,8 +350,8 @@ object NaturalCommandParser {
                 return ParsedCommand.PlayOnYouTube(q, mode = mode)
             }
 
-        // "YouTube kholo aur search karo Iron Man trailer" / "YouTube kholo aur play karo X" (verb BEFORE query)
-        Regex("""^(?:youtube|you\s+tube|यूट्यूब|यूटूब|یوٹیوب)\s+(?:kholo|खोलो|کھولو)\s+(?:aur|and|और|اور)\s+(search\s+karo|search|find|dhundo|talash\s+karo|play\s+karo|play|chalao|bajao|watch|सर्च\s+करो|खोजो|चलाओ|प्ले\s+करो|بجاؤ|چلاؤ|سرچ\s+کرو|تلاش\s+کرو)(?:\s+(?:for|ke\s+liye|karo))?\s+(.+)$""", RegexOption.IGNORE_CASE)
+        // "YouTube kholo aur search karo Iron Man trailer" / "YouTube khol ke play karo X" (verb BEFORE query)
+        Regex("""^(?:youtube|you\s+tube|यूट्यूब|यूटूब|یوٹیوب)\s+(?:kholo|khol\s+ke|खोलो|खोल\s+के|کھولو|کھول\s+کے)(?:\s+(?:aur|and|और|اور))?\s+(search\s+karo|search|find|dhundo|talash\s+karo|play\s+karo|play|chalao|bajao|sunao|watch|सर्च\s+करो|खोजो|चलाओ|प्ले\s+करो|बजाओ|सुनाओ|بجاؤ|چلاؤ|سرچ\s+کرو|تلاش\s+کرو)(?:\s+(?:for|ke\s+liye|karo))?\s+(.+)$""", RegexOption.IGNORE_CASE)
             .find(cleaned)?.let { match ->
                 val verb = match.groupValues[1].lowercase()
                 val mode = if (matchesAny(verb, listOf("search", "find", "dhundo", "talash", "सर्च", "खोजो", "سرچ", "تلاش"))) {
@@ -311,7 +363,7 @@ object NaturalCommandParser {
                 return ParsedCommand.PlayOnYouTube(if (isDeicticVideoReference(q)) "" else q, mode = mode)
             }
 
-        Regex("""^(?:youtube|you\s+tube|यूट्यूब|یوٹیوب)\s+(?:kholo|खोलो|کھولو)\s+(?:aur|and|और|اور)\s+(.+?)\s*(chalao|bajao|play\s+karo|search\s+karo|dhundo|talash\s+karo|चलाओ|बजाओ|सर्च\s+करो|چلاؤ|سرچ\s+کرو|تلاش\s+کرو)?$""", RegexOption.IGNORE_CASE)
+        Regex("""^(?:youtube|you\s+tube|यूट्यूब|یوٹیوب)\s+(?:kholo|khol\s+ke|खोलो|खोल\s+के|کھولو|کھول\s+کے)(?:\s+(?:aur|and|और|اور))?\s+(.+?)\s*(chalao|bajao|sunao|play\s+karo|search\s+karo|dhundo|talash\s+karo|चलाओ|बजाओ|सुनाओ|प्ले\s+करो|सर्च\s+करो|چلاؤ|سرچ\s+کرو|تلاش\s+کرو)?$""", RegexOption.IGNORE_CASE)
             .find(cleaned)?.let { match ->
                 val verb = match.groupValues[2].lowercase()
                 val mode = if (verb.contains("search") || verb.contains("dhundo") || verb.contains("talash") || verb.contains("सर्च") || verb.contains("سرچ") || verb.contains("تلاش")) {
@@ -402,7 +454,7 @@ object NaturalCommandParser {
                     return ParsedCommand.PlayOnYouTube(query = q, mode = YouTubeActionMode.SEARCH)
                 }
             }
-        Regex("""^(.+?\s+(?:video|song|gaana|gana|naat|nasheed|highlights|trailer|वीडियो|ویڈیو))\s+(?:chalao|chala\s+do|bajao|dikhao|search\s+karo|चलाओ|दिखाओ|सर्च\s+करो|چلاؤ|دکھاؤ)$""", RegexOption.IGNORE_CASE)
+        Regex("""^(.+?\s+(?:video|song|gaana|gana|naat|nasheed|highlights|trailer|वीडियो|ویڈیو))\s+(?:chalao|chala\s+do|bajao|sunao|play\s+karo|play|dikhao|search\s+karo|चलाओ|बजाओ|सुनाओ|प्ले\s+करो|दिखाओ|सर्च\s+करो|چلاؤ|دکھاؤ)$""", RegexOption.IGNORE_CASE)
             .find(cleaned)?.let { match ->
                 val verbLower = cleaned.lowercase()
                 val mode = if (matchesAny(verbLower, listOf("search", "सर्च", "سرچ"))) YouTubeActionMode.SEARCH else YouTubeActionMode.PLAY_VIDEO
@@ -410,6 +462,30 @@ object NaturalCommandParser {
                 if (q.length >= 2) {
                     return ParsedCommand.PlayOnYouTube(query = q, mode = mode)
                 }
+            }
+        return null
+    }
+
+    private fun parseMapsOrWebSearch(cleaned: String): ParsedCommand? {
+        Regex("""^(?:navigate\s+to|directions\s+to|route\s+to|take\s+me\s+to|find\s+location|search\s+maps?\s+for)\s+(.+)$""", RegexOption.IGNORE_CASE)
+            .find(cleaned)?.let { match ->
+                val q = match.groupValues[1].trim()
+                if (q.isNotEmpty()) return ParsedCommand.OpenMaps(q)
+            }
+        Regex("""^(?:open\s+maps?|launch\s+maps?|maps?\s+kholo|google\s+maps?\s+kholo)(?:\s+(?:for|to|par|pe))?\s*(.*)$""", RegexOption.IGNORE_CASE)
+            .find(cleaned)?.let { match ->
+                val q = match.groupValues[1].trim()
+                return ParsedCommand.OpenMaps(q)
+            }
+        Regex("""^(?:google\s+search|search\s+google\s+for|search\s+web\s+for|web\s+search)\s+(.+)$""", RegexOption.IGNORE_CASE)
+            .find(cleaned)?.let { match ->
+                val q = match.groupValues[1].trim()
+                if (q.isNotEmpty()) return ParsedCommand.WebSearch(q)
+            }
+        Regex("""^search\s+(.+?)\s+on\s+google$""", RegexOption.IGNORE_CASE)
+            .find(cleaned)?.let { match ->
+                val q = match.groupValues[1].trim()
+                if (q.isNotEmpty()) return ParsedCommand.WebSearch(q)
             }
         return null
     }
@@ -570,9 +646,9 @@ object NaturalCommandParser {
             }
         }
 
-        // "WhatsApp kholo aur Hussain ko message karo: Assalamualaikum" / "Open WhatsApp and send a message to Ali saying hi"
+        // "WhatsApp kholo aur Hussain ko message karo: Assalamualaikum" / "WhatsApp khol ke Hussain ko message bhejo"
         val openAndMsgUrRegex = Regex(
-            """^(?:$waWord\s+(?:kholo|khol\s*do|open\s*karo|खोलो|کھولو)|(?:open|launch)\s+$waWord)\s+(?:aur|and|और|اور)\s+(.+?)\s+(?:ko|को|کو)\s+(?:message|msg|मैसेज|मेसेज|میسج)?\s*(?:bhejo|bhej\s*do|karo|kar\s*do|send\s*karo|likho|भेजो|करो|بھیجو|کرو|لکھو)(?:$msgSep(.+))?$""",
+            """^(?:$waWord\s+(?:kholo|khol\s*do|khol\s*ke|open\s*karo|खोलो|खोल\s*के|کھولو)|(?:open|launch)\s+$waWord)(?:\s+(?:aur|and|और|اور))?\s+(.+?)\s+(?:ko|को|کو)\s+(?:message|msg|मैसेज|मेसेज|میسج)?\s*(?:bhejo|bhej\s*do|karo|kar\s*do|send\s*karo|send\s*karna\s*hai|likho|भेजो|करो|بھیجو|کرو|لکھو)(?:$msgSep(.+))?$""",
             RegexOption.IGNORE_CASE
         )
         openAndMsgUrRegex.find(cleaned)?.let { match ->
@@ -595,9 +671,22 @@ object NaturalCommandParser {
             }
         }
 
+        // Message before verb: "Hussain ko WhatsApp par Assalamualaikum bhejo"
+        val msgBeforeVerbRegex = Regex(
+            """^(.+?)\s+(?:ko|को|کو)\s+$waWord\s+(?:par|pe|mein|me|पर|पे|में|پر|میں)\s+(?!(?:message|msg|sms|मैसेज|मेसेज|میسج)\b)(.+?)\s+(?:bhejo|bhej\s*do|send\s*karo|bol\s*do|भेजो|भेज\s*दो|بھیجو|بھیج\s*دو)$""",
+            RegexOption.IGNORE_CASE
+        )
+        msgBeforeVerbRegex.find(cleaned)?.let { match ->
+            val recipient = cleanRecipient(match.groupValues[1])
+            val message = match.groupValues[2].replace(trailingPunctuationRegex, "").trim()
+            if (recipient.isNotEmpty() && message.isNotEmpty() && recipient.lowercase() !in setOf("open", "launch", "start")) {
+                return ParsedCommand.SendWhatsApp(recipient = recipient, message = message)
+            }
+        }
+
         // Roman Urdu / Urdu / Hindi: "Hussain ko WhatsApp message karo: Assalamualaikum" / "Sajjad ko WhatsApp message bhejo."
         val urHiRegex = Regex(
-            """^(.+?)\s+(?:ko|को|کو)\s+$waWord\s*(?:par|pe|mein|me|पर|पे|में|پر|میں)?\s*(?:message|msg|sms|मैसेज|मेसेज|میسج)?\s*(?:bhejo|bhej\s*do|karo|kar\s*do|send\s*karo|likho|karna\s*hai|भेजो|भेज\s*दो|करो|कर\s*दो|लिखो|بھیجو|بھیج\s*دو|کرو|کر\s*دو|لکھو)?(?:$msgSep(.+))?$""",
+            """^(.+?)\s+(?:ko|को|کو)\s+$waWord\s*(?:par|pe|mein|me|पर|पे|में|پر|میں)?\s*(?:message|msg|sms|मैसेज|मेसेज|میسج)?\s*(?:bhejo|bhej\s*do|karo|kar\s*do|send\s*karo|send\s*karna\s*hai|send|likho|karna\s*hai|भेजो|भेज\s*दो|करो|कर\s*दो|लिखो|بھیجو|بھیج\s*دو|کرو|کر\s*دو|لکھو)?(?:$msgSep(.+))?$""",
             RegexOption.IGNORE_CASE
         )
         urHiRegex.find(cleaned)?.let { match ->
@@ -610,7 +699,7 @@ object NaturalCommandParser {
 
         // Reverse: "WhatsApp par Hussain ko message karo: Assalamualaikum, kaise ho?" / "व्हाट्सएप पर हुसैन को मैसेज भेजो नमस्ते"
         val waFirstUrHiRegex = Regex(
-            """^$waWord\s+(?:par|pe|mein|me|पर|पे|में|پر|میں)\s+(.+?)\s+(?:ko|को|کو)\s+(?:message|msg|sms|मैसेज|मेसेज|میسج)?\s*(?:bhejo|bhej\s*do|karo|kar\s*do|send\s*karo|likho|karna\s*hai|भेजो|भेज\s*दो|करो|कर\s*दो|लिखो|بھیجو|بھیج\s*دو|کرو|کر\s*دو|لکھو)(?:$msgSep(.+))?$""",
+            """^$waWord\s+(?:par|pe|mein|me|पर|पे|में|پر|میں)\s+(.+?)\s+(?:ko|को|کو)\s+(?:message|msg|sms|मैसेज|मेसेज|میسج)?\s*(?:bhejo|bhej\s*do|karo|kar\s*do|send\s*karo|send\s*karna\s*hai|send|likho|karna\s*hai|भेजो|भेज\s*दो|करो|कर\s*दो|लिखो|بھیجو|بھیج\s*دو|کرو|کر\s*دو|لکھو)(?:$msgSep(.+))?$""",
             RegexOption.IGNORE_CASE
         )
         waFirstUrHiRegex.find(cleaned)?.let { match ->

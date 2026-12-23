@@ -23,8 +23,10 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.unit.dp
 import com.jarvis.assistant.data.model.ContactMatch
 import com.jarvis.assistant.data.model.PendingConfirmation
@@ -93,6 +95,7 @@ fun ConfirmationDialog(
                         placeholder = { Text("Type your message or leave empty to write in WhatsApp") },
                         minLines = 2,
                         maxLines = 4,
+                        keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
                         modifier = Modifier
                             .fillMaxWidth()
                             .testTag("whatsapp_draft_input")
