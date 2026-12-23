@@ -54,6 +54,7 @@ class ContinuousListeningService : Service() {
 
     private val handler = Handler(Looper.getMainLooper())
     private var recognizer: SpeechRecognizer? = null
+    private var offlineWake: OfflineWakeWordDetector? = null
     private var wakeLock: PowerManager.WakeLock? = null
     private var isStopping = false
     private var activeLanguageCode: String = "en-US"
@@ -127,6 +128,8 @@ class ContinuousListeningService : Service() {
     private fun startSession() {
         if (isStopping) return
         handler.post {
+            // Idle wake-word wait uses on-device Vosk: no recognizer restarts, so no start-beep.
+            if (phase == ListenPhase.WAIT_FOR_WAKE_WORD && startOfflineWake()) return@post
             if (!SpeechRecognizer.isRecognitionAvailable(this)) {
                 _lastError.value = "Speech recognition service isn't available on this device."
                 stopSelf()
@@ -166,6 +169,34 @@ class ContinuousListeningService : Service() {
                 scheduleRestart(backoffDelayMs())
             }
         }
+    }
+
+    /** Starts the offline wake-word listener. Returns false if it cannot run (SpeechRecognizer fallback). */
+    private fun startOfflineWake(): Boolean {
+        if (isRecognizing) {
+            // Mic can only be used by one recognizer at a time.
+            try {
+                recognizer?.cancel()
+            } catch (_: Exception) {
+            }
+            isRecognizing = false
+        }
+        val detector = offlineWake ?: OfflineWakeWordDetector(applicationContext) {
+            handler.post { onOfflineWakeHeard() }
+        }.also { offlineWake = it }
+        return detector.start()
+    }
+
+    private fun onOfflineWakeHeard() {
+        if (isStopping || phase != ListenPhase.WAIT_FOR_WAKE_WORD) return
+        val now = System.currentTimeMillis()
+        if (!WakeWordDetector.shouldTrigger(now, lastWakeMillis)) {
+            startSession()
+            return
+        }
+        lastWakeMillis = now
+        enterAwakeCommandMode()
+        scheduleRestart(300L)
     }
 
     private fun backoffDelayMs(): Long {
@@ -430,6 +461,8 @@ class ContinuousListeningService : Service() {
             recognizer = null
         } catch (_: Exception) {
         }
+        offlineWake?.release()
+        offlineWake = null
         _isRunning.value = false
         _isAwakeForCommand.value = false
         super.onDestroy()
