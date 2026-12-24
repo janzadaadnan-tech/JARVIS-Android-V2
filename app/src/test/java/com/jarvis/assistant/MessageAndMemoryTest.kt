@@ -25,4 +25,11 @@ class MessageAndMemoryTest {
         assertEquals(old, picked.first())
         assertEquals(8, picked.size)
     }
+
+    @Test
+    fun `spoken instructions are removed from the message`() {
+        val cmd = NaturalCommandParser.parse("Ali ko WhatsApp pe message karo ke message ye karna hai ke torch on karo")
+        assertTrue("got $cmd", cmd is ParsedCommand.SendWhatsApp)
+        assertEquals("torch on karo", (cmd as ParsedCommand.SendWhatsApp).message)
+    }
 }

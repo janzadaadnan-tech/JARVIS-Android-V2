@@ -94,7 +94,28 @@ object NaturalCommandParser {
         """(?i)\b(?:message|msg|sms)\b|میسج|پیغام|मैसेज|मेसेज|\bko\s+(?:bolo|bol\s*do|batao|bata\s*do|kaho|keh\s*do)\b|को\s+(?:बोलो|बताओ|कहो)|کو\s+(?:بولو|بتاؤ|کہو)"""
     )
 
-    fun parse(rawInput: String, nowMillis: Long = System.currentTimeMillis()): ParsedCommand {
+    /** Spoken instructions that precede the real message: "message ye karna hai ke ...". */
+    private val DICTATION_PREFIX = Regex(
+        """(?i)^(?:(?:ke|keh|ki|that|कि|के|کہ)\s+|(?:(?:ye|yeh|ये|यह|یہ)\s+)?(?:message|msg|मैसेज|मेसेज|میسج)\s+(?:(?:ye|yeh|ये|यह|یہ)\s+)?(?:(?:karna|karni|likhna|bhejna|करना|लिखना|भेजना|کرنا|لکھنا|بھیجنا)\s+)?(?:hai|h|है|ہے)(?:\s+(?:ke|ki|keh|कि|के|کہ))?[\s,:\-]+|(?:ye|yeh|ये|यह|یہ)\s+(?:likho|likh\s+do|bhejo|bhej\s+do|लिखो|भेजो|لکھو|بھیجو)\s+(?:ke|ki|कि|के|کہ)\s+)"""
+    )
+
+    private fun cleanDictation(message: String): String {
+        var result = message.trim()
+        repeat(3) {
+            val next = result.replace(DICTATION_PREFIX, "").trim()
+            if (next.isNotEmpty()) result = next
+        }
+        return result
+    }
+
+    fun parse(rawInput: String, nowMillis: Long = System.currentTimeMillis()): ParsedCommand =
+        when (val command = parseCommand(rawInput, nowMillis)) {
+            is ParsedCommand.SendWhatsApp -> command.copy(message = cleanDictation(command.message))
+            is ParsedCommand.SendSms -> command.copy(message = cleanDictation(command.message))
+            else -> command
+        }
+
+    private fun parseCommand(rawInput: String, nowMillis: Long): ParsedCommand {
         val original = rawInput.trim()
         if (original.isEmpty()) return ParsedCommand.None
 
