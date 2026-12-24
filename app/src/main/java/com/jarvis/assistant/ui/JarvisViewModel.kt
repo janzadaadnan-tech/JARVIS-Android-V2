@@ -25,6 +25,7 @@ import com.jarvis.assistant.data.model.VoiceLanguage
 import com.jarvis.assistant.data.model.VoicePlaybackSource
 import com.jarvis.assistant.data.repository.JarvisRepository
 import com.jarvis.assistant.domain.MediaAction
+import com.jarvis.assistant.domain.MemorySelector
 import com.jarvis.assistant.domain.NaturalCommandParser
 import com.jarvis.assistant.domain.CommandPlanner
 import com.jarvis.assistant.domain.OfflineAssistantEngine
@@ -812,8 +813,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         }
 
         val historySnapshot = currentState.messages
-        val memoryContext = currentState.memories
-            .take(8)
+        val memoryContext = MemorySelector.select(currentState.memories, userPrompt)
             .joinToString("\n") { "- [${it.category.label}] ${it.content}" }
             .takeIf { it.isNotBlank() }
 
@@ -1011,6 +1011,19 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
             category = category
         )
         val updated = listOf(item) + _uiState.value.memories
+        repo.saveMemories(updated)
+        _uiState.update { it.copy(memories = updated) }
+    }
+
+    fun updateMemory(id: String, title: String, content: String, category: MemoryCategory) {
+        if (content.isBlank()) return
+        val updated = _uiState.value.memories.map {
+            if (it.id != id) it else it.copy(
+                title = title.ifBlank { content.trim().take(36) },
+                content = content.trim(),
+                category = category
+            )
+        }
         repo.saveMemories(updated)
         _uiState.update { it.copy(memories = updated) }
     }

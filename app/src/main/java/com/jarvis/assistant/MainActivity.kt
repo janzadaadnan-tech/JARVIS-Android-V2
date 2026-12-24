@@ -345,6 +345,7 @@ private fun JarvisRootApp(
                     memories = state.memories,
                     isHardwareEncrypted = state.isHardwareEncrypted,
                     onAddMemory = vm::addMemory,
+                    onUpdateMemory = vm::updateMemory,
                     onDeleteMemory = vm::deleteMemory,
                     onRequestClearAll = vm::requestClearMemory
                 )

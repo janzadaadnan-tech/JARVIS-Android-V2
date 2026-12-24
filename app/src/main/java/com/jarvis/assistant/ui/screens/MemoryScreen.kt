@@ -19,6 +19,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DeleteSweep
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Psychology
 import androidx.compose.material.icons.filled.Search
@@ -56,12 +57,14 @@ fun MemoryScreen(
     isHardwareEncrypted: Boolean,
     onAddMemory: (String, String, MemoryCategory) -> Unit,
     onDeleteMemory: (String) -> Unit,
+    onUpdateMemory: (String, String, String, MemoryCategory) -> Unit,
     onRequestClearAll: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     var query by remember { mutableStateOf("") }
     var selectedCategory by remember { mutableStateOf<MemoryCategory?>(null) }
     var showAddDialog by remember { mutableStateOf(false) }
+    var editing by remember { mutableStateOf<MemoryItem?>(null) }
 
     val filtered = remember(memories, query, selectedCategory) {
         memories.filter { item ->
@@ -203,6 +206,9 @@ fun MemoryScreen(
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                 }
+                                IconButton(onClick = { editing = item }) {
+                                    Icon(Icons.Filled.Edit, contentDescription = "Edit memory", tint = JarvisCyan)
+                                }
                                 IconButton(onClick = { onDeleteMemory(item.id) }) {
                                     Icon(Icons.Filled.Delete, contentDescription = "Delete memory", tint = JarvisRose)
                                 }
@@ -212,6 +218,17 @@ fun MemoryScreen(
                 }
             }
         }
+    }
+
+    editing?.let { item ->
+        AddMemoryDialog(
+            existing = item,
+            onDismiss = { editing = null },
+            onSave = { title, content, category ->
+                onUpdateMemory(item.id, title, content, category)
+                editing = null
+            }
+        )
     }
 
     if (showAddDialog) {
@@ -227,16 +244,17 @@ fun MemoryScreen(
 
 @Composable
 private fun AddMemoryDialog(
+    existing: MemoryItem? = null,
     onDismiss: () -> Unit,
     onSave: (String, String, MemoryCategory) -> Unit
 ) {
-    var title by remember { mutableStateOf("") }
-    var content by remember { mutableStateOf("") }
-    var category by remember { mutableStateOf(MemoryCategory.NOTE) }
+    var title by remember { mutableStateOf(existing?.title.orEmpty()) }
+    var content by remember { mutableStateOf(existing?.content.orEmpty()) }
+    var category by remember { mutableStateOf(existing?.category ?: MemoryCategory.NOTE) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Add Approved Memory") },
+        title = { Text(if (existing == null) "Add Approved Memory" else "Edit Memory") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(

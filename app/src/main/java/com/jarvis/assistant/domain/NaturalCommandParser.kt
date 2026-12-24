@@ -89,6 +89,11 @@ object NaturalCommandParser {
         """(?i)\b(?:jarvis|youtube|you\s+tube|open|kholo|karke|khol\s+ke|kar\s+do|karo|yaar|yar|please|ek|a|an|song|gana|gaana|play|chalao|chala\s+do|bajao|lagao|sunao|kar|do|ka|ki|ko|par|pe|on|in|and|aur|hi|mujhe|se|wala|wali)\b"""
     )
 
+    /** The sentence is dictating a message, whatever commands the message text mentions. */
+    private val MESSAGE_INTENT = Regex(
+        """(?i)\b(?:message|msg|sms)\b|میسج|پیغام|मैसेज|मेसेज|\bko\s+(?:bolo|bol\s*do|batao|bata\s*do|kaho|keh\s*do)\b|को\s+(?:बोलो|बताओ|कहो)|کو\s+(?:بولو|بتاؤ|کہو)"""
+    )
+
     fun parse(rawInput: String, nowMillis: Long = System.currentTimeMillis()): ParsedCommand {
         val original = rawInput.trim()
         if (original.isEmpty()) return ParsedCommand.None
@@ -125,6 +130,12 @@ object NaturalCommandParser {
                 .replace(Regex("(?i)(what do you remember( about)?|recall memory|show memories|mera note|meri yaad|yaad hai)"), "")
                 .trim()
             return ParsedCommand.RecallMemory(query)
+        }
+
+        // Dictated messages go first, so "Ali ko message karo ke torch on karo" never toggles the torch.
+        if (MESSAGE_INTENT.containsMatchIn(cleaned)) {
+            val dictated = original.replace(wakePrefixRegex, "").trim()
+            (parseWhatsApp(cleaned, dictated) ?: parseSms(cleaned))?.let { return it }
         }
 
         // Flashlight / Torch (English, Roman Urdu, Urdu, Hindi)
