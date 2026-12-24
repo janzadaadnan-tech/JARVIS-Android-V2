@@ -274,6 +274,9 @@ object NaturalCommandParser {
         // Generic video/song play without explicit "YouTube" keyword ("Play a cricket highlights video", "Open this video https://youtu.be/...")
         parseImplicitYouTubePlay(cleaned)?.let { return it }
 
+        // Last resort: any YouTube mention opens YouTube, so unusual phrasing never reaches the AI.
+        parseYouTubeMention(cleaned)?.let { return it }
+
         return ParsedCommand.None
     }
 
@@ -464,26 +467,30 @@ object NaturalCommandParser {
             return ParsedCommand.PlayOnYouTube(query = leftover, mode = YouTubeActionMode.PLAY_VIDEO)
         }
 
-        // Last resort: any mention of YouTube, in English, Urdu or Hindi spelling, opens YouTube
-        // even when the phrasing is not understood. Leftover words are searched and played.
+        return null
+    }
+
+    /**
+     * Last resort (runs after every other rule): any mention of YouTube, in English, Urdu or
+     * Hindi spelling, opens YouTube even when the phrasing is not understood. Leftover words
+     * are searched and played; an empty leftover just opens YouTube.
+     */
+    private fun parseYouTubeMention(cleaned: String): ParsedCommand? {
         val youtubeName = Regex(
             """(?i)you\s*tube|یو\s*ٹیوب|یوتیوب|यू\s*ट्यूब|यूटयूब|युट्यूब|यूट्यूब"""
         )
-        if (youtubeName.containsMatchIn(cleaned)) {
-            val leftover = cleaned
-                .replace(youtubeName, " ")
-                .replace(YOUTUBE_FILLER_WORDS, " ")
-                .replace(Regex("""[^\p{L}\p{N}\s'&-]"""), " ")
-                .replace(Regex("""\s+"""), " ")
-                .trim()
-            return if (leftover.isBlank()) {
-                ParsedCommand.PlayOnYouTube(query = "", mode = YouTubeActionMode.OPEN)
-            } else {
-                ParsedCommand.PlayOnYouTube(query = leftover, mode = YouTubeActionMode.PLAY_VIDEO)
-            }
+        if (!youtubeName.containsMatchIn(cleaned)) return null
+        val leftover = cleaned
+            .replace(youtubeName, " ")
+            .replace(YOUTUBE_FILLER_WORDS, " ")
+            .replace(Regex("""[^\p{L}\p{N}\s'&-]"""), " ")
+            .replace(Regex("""\s+"""), " ")
+            .trim()
+        return if (leftover.isBlank()) {
+            ParsedCommand.PlayOnYouTube(query = "", mode = YouTubeActionMode.OPEN)
+        } else {
+            ParsedCommand.PlayOnYouTube(query = leftover, mode = YouTubeActionMode.PLAY_VIDEO)
         }
-
-        return null
     }
 
     private fun parseImplicitYouTubePlay(cleaned: String): ParsedCommand? {
