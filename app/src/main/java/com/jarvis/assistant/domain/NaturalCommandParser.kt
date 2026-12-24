@@ -464,6 +464,25 @@ object NaturalCommandParser {
             return ParsedCommand.PlayOnYouTube(query = leftover, mode = YouTubeActionMode.PLAY_VIDEO)
         }
 
+        // Last resort: any mention of YouTube, in English, Urdu or Hindi spelling, opens YouTube
+        // even when the phrasing is not understood. Leftover words are searched and played.
+        val youtubeName = Regex(
+            """(?i)you\s*tube|یو\s*ٹیوب|یوتیوب|यू\s*ट्यूब|यूटयूब|युट्यूब|यूट्यूब"""
+        )
+        if (youtubeName.containsMatchIn(cleaned)) {
+            val leftover = cleaned
+                .replace(youtubeName, " ")
+                .replace(YOUTUBE_FILLER_WORDS, " ")
+                .replace(Regex("""[^\p{L}\p{N}\s'&-]"""), " ")
+                .replace(Regex("""\s+"""), " ")
+                .trim()
+            return if (leftover.isBlank()) {
+                ParsedCommand.PlayOnYouTube(query = "", mode = YouTubeActionMode.OPEN)
+            } else {
+                ParsedCommand.PlayOnYouTube(query = leftover, mode = YouTubeActionMode.PLAY_VIDEO)
+            }
+        }
+
         return null
     }
 
