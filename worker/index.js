@@ -4,7 +4,10 @@ If the user speaks Roman Urdu, reply in Roman Urdu.
 If the user speaks Urdu script, reply in Urdu script.
 If the user speaks Hindi, reply in Hindi.
 Keep responses concise, practical, and helpful so they sound great when read aloud.
-Never pretend you directly performed a phone action unless the app confirms it.`;
+Never pretend you directly performed a phone action unless the app confirms it.
+Read the whole conversation before answering. If the user has made a mistake or their plan has a problem, say so politely and give the correction.
+Messages may be voice dictation with wrong words: work out the intended meaning, and ask one short question if it stays unclear.
+If you are not sure of a fact, say so instead of guessing.`;
 
 const MAX_BODY_BYTES = 50_000;
 const MAX_MESSAGES = 20;
@@ -88,7 +91,7 @@ export default {
         service: "JARVIS AI Backend",
         configured: chatProvider !== "none",
         provider: chatProvider,
-        ttsConfigured: hasElevenKey && hasValidVoiceId
+        ttsConfigured: (hasElevenKey && hasValidVoiceId) || azureConfig(env) !== null
       }, 200);
     }
 
@@ -510,6 +513,82 @@ const TTS_TIMEOUT_MS = 20_000;
 const SAFE_VOICE_ID_PATTERN = /^[a-zA-Z0-9_-]{8,64}$/;
 const ALLOWED_LANG_CODES = new Set(["en", "ur", "hi"]);
 
+// Optional Azure Speech fallback (free F0 tier). Active only when both
+// AZURE_SPEECH_KEY and AZURE_SPEECH_REGION are set on the Worker.
+function azureConfig(env) {
+  const key = typeof env.AZURE_SPEECH_KEY === "string" ? env.AZURE_SPEECH_KEY.trim() : "";
+  const region = typeof env.AZURE_SPEECH_REGION === "string" ? env.AZURE_SPEECH_REGION.trim().toLowerCase() : "";
+  return key && /^[a-z0-9]{3,32}$/.test(region) ? { key, region } : null;
+}
+
+// The voice follows the script of the reply; Latin text (English, Roman Urdu) uses an Indian English voice.
+function azureVoiceFor(text) {
+  if (/[\u0900-\u097F]/.test(text)) return { lang: "hi-IN", name: "hi-IN-MadhurNeural" };
+  if (/[\u0600-\u06FF]/.test(text)) return { lang: "ur-PK", name: "ur-PK-AsadNeural" };
+  return { lang: "en-IN", name: "en-IN-PrabhatNeural" };
+}
+
+function escapeXml(text) {
+  return text
+    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, " ")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;");
+}
+
+function audioResponse(audioBuffer, headers, source) {
+  return new Response(audioBuffer, {
+    status: 200,
+    headers: {
+      "Access-Control-Allow-Origin": headers["Access-Control-Allow-Origin"],
+      "Access-Control-Allow-Methods": headers["Access-Control-Allow-Methods"],
+      "Access-Control-Allow-Headers": headers["Access-Control-Allow-Headers"],
+      "Access-Control-Expose-Headers": "X-Voice-Source",
+      "Content-Type": "audio/mpeg",
+      "X-Content-Type-Options": "nosniff",
+      "Cache-Control": "no-store",
+      "X-Voice-Source": source
+    }
+  });
+}
+
+async function synthesizeAzure(azure, text, headers, respond) {
+  const voice = azureVoiceFor(text);
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), TTS_TIMEOUT_MS);
+  try {
+    const res = await fetch(`https://${azure.region}.tts.speech.microsoft.com/cognitiveservices/v1`, {
+      method: "POST",
+      headers: {
+        "Ocp-Apim-Subscription-Key": azure.key,
+        "Content-Type": "application/ssml+xml",
+        "X-Microsoft-OutputFormat": "audio-24khz-96kbitrate-mono-mp3",
+        "User-Agent": "jarvis-ai-backend"
+      },
+      body: `<speak version="1.0" xml:lang="${voice.lang}"><voice name="${voice.name}">${escapeXml(text)}</voice></speak>`,
+      signal: controller.signal
+    });
+    if (!res.ok) {
+      return respond(
+        { error: "Azure voice synthesis request failed.", status: res.status },
+        res.status === 429 ? 429 : 502
+      );
+    }
+    const audioBuffer = await res.arrayBuffer();
+    if (!audioBuffer || audioBuffer.byteLength === 0) {
+      return respond({ error: "Empty audio stream from voice provider." }, 502);
+    }
+    return audioResponse(audioBuffer, headers, "azure-speech");
+  } catch (error) {
+    if (error && error.name === "AbortError") {
+      return respond({ error: "Voice synthesis timed out." }, 504);
+    }
+    return respond({ error: "Upstream voice synthesis error." }, 502);
+  } finally {
+    clearTimeout(timeoutId);
+  }
+}
+
 async function handleTtsRequest(request, env, headers, respond) {
   if (request.method !== "POST") {
     return respond({ error: "POST method required." }, 405, { Allow: "POST, OPTIONS" });
@@ -526,14 +605,16 @@ async function handleTtsRequest(request, env, headers, respond) {
 
   const elevenLabsKey = typeof env.ELEVENLABS_API_KEY === "string" ? env.ELEVENLABS_API_KEY.trim() : "";
   const voiceId = typeof env.ELEVENLABS_VOICE_ID === "string" ? env.ELEVENLABS_VOICE_ID.trim() : "";
-  if (!elevenLabsKey || !voiceId) {
+  const azure = azureConfig(env);
+  const elevenReady = Boolean(elevenLabsKey) && SAFE_VOICE_ID_PATTERN.test(voiceId);
+  if (!azure && (!elevenLabsKey || !voiceId)) {
     return respond(
       { error: "Dynamic ElevenLabs TTS is not configured on the Worker.", configured: false },
       503
     );
   }
 
-  if (!SAFE_VOICE_ID_PATTERN.test(voiceId)) {
+  if (!azure && !SAFE_VOICE_ID_PATTERN.test(voiceId)) {
     return respond({ error: "Invalid voice configuration on the Worker." }, 500);
   }
 
@@ -604,6 +685,10 @@ async function handleTtsRequest(request, env, headers, respond) {
     upstreamPayload.language_code = rawLang;
   }
 
+  if (!elevenReady) {
+    return synthesizeAzure(azure, cleanText, headers, respond);
+  }
+
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), TTS_TIMEOUT_MS);
 
@@ -621,6 +706,9 @@ async function handleTtsRequest(request, env, headers, respond) {
     });
 
     if (!ttsResponse.ok) {
+      if (azure) {
+        return await synthesizeAzure(azure, cleanText, headers, respond);
+      }
       let message = "Voice synthesis request failed.";
       if (ttsResponse.status === 401 || ttsResponse.status === 403) {
         message = "ElevenLabs API key was rejected or lacks text-to-speech permission.";
@@ -651,19 +739,7 @@ async function handleTtsRequest(request, env, headers, respond) {
       return respond({ error: "Empty audio stream from voice provider." }, 502);
     }
 
-    return new Response(audioBuffer, {
-      status: 200,
-      headers: {
-        "Access-Control-Allow-Origin": headers["Access-Control-Allow-Origin"],
-        "Access-Control-Allow-Methods": headers["Access-Control-Allow-Methods"],
-        "Access-Control-Allow-Headers": headers["Access-Control-Allow-Headers"],
-        "Access-Control-Expose-Headers": "X-Voice-Source",
-        "Content-Type": "audio/mpeg",
-        "X-Content-Type-Options": "nosniff",
-        "Cache-Control": "no-store",
-        "X-Voice-Source": "elevenlabs-dynamic"
-      }
-    });
+    return audioResponse(audioBuffer, headers, "elevenlabs-dynamic");
   } catch (error) {
     if (error && error.name === "AbortError") {
       return respond({ error: "Voice synthesis timed out." }, 504);
