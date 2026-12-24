@@ -498,6 +498,10 @@ object NaturalCommandParser {
 
     /** "file dhoondo <naam>", "<naam> file kholo", "फाइल ढूंढो <naam>", "فائل ڈھونڈو <naam>". */
     private fun parseFindFile(cleaned: String): ParsedCommand? {
+        // "YouTube par ... video search karo" belongs to YouTube, not to local file search.
+        if (Regex("""(?i)you\s*tube|یو\s*ٹیوب|یوتیوب|यू\s*ट्यूब|यूटयूब|युट्यूब|यूट्यूब""").containsMatchIn(cleaned)) {
+            return null
+        }
         val patterns = listOf(
             Regex("""(?i)^(?:find|search|locate|dhoondo|dhundo|dhundho|khojo|ڈھونڈو|ढूंढो|खोजो)\s+(?:the\s+|my\s+|meri\s+|मेरी\s+)?(?:file|files|photo|photos|video|videos|image|document|فائل|फाइल|फ़ाइल|تصویر|ویڈیو)\s+(.+)$"""),
             Regex("""(?i)^(?:file|photo|video|document|فائل|फाइल|फ़ाइल)\s+(.+?)\s+(?:dhoondo|dhundo|dhundho|search karo|kholo|open karo|dikhao|ڈھونڈو|کھولو|ढूंढो|खोलो)$"""),
