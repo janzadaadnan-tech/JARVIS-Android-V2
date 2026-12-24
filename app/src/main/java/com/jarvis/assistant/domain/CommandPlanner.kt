@@ -21,12 +21,16 @@ object CommandPlanner {
         """(?i)(?:\b(?:karo|kar\s+do|batao|bata\s+do|bhejo|bhej\s+do|lagao|laga\s+do|chalao|kholo|dikhao|sunao)|کرو|بتاؤ|بھیجو|لگاؤ|چلاؤ|کھولو|करो|बताओ|भेजो|लगाओ|चलाओ|खोलो)[.!?۔।]*$"""
     )
 
+    /** Dictated message text can contain other commands, so these sentences are never split. */
+    private val messageWords = Regex("""(?i)\b(?:message|msg|sms|text)\b|میسج|پیغام|मैसेज|संदेश""")
+
     fun plan(rawInput: String, nowMillis: Long = System.currentTimeMillis()): List<PlannedStep>? {
         val input = rawInput.trim().replace(wakeOnly, "")
-        if (input.isBlank()) return null
+        if (input.isBlank() || messageWords.containsMatchIn(input)) return null
 
         // Free-text commands may legitimately contain "and"/commas: never cut a message or note apart.
-        if (isFreeText(NaturalCommandParser.parse(input, nowMillis))) return null
+        val whole = NaturalCommandParser.parse(input, nowMillis)
+        if (isFreeText(whole)) return null
 
         val parts = input.split(separator).map { it.trim() }.filter { it.isNotBlank() }
         if (parts.size < 2) return null
@@ -37,10 +41,11 @@ object CommandPlanner {
         if (steps.any { it.command is ParsedCommand.None && !commandEnding.containsMatchIn(it.text) }) return null
 
         // "YouTube kholo aur Tum Hi Ho chalao" is one YouTube request, not two.
+        // Likewise a title with "and" in it: "Play Tom and Jerry on YouTube".
         val opensYouTube = known.any { isBareYouTubeOpen(it.command) }
-        if (opensYouTube && known.any { it.command is ParsedCommand.PlayOnYouTube && !isBareYouTubeOpen(it.command) }) {
-            return null
-        }
+        if (opensYouTube && whole is ParsedCommand.PlayOnYouTube && !isBareYouTubeOpen(whole)) return null
+        val youTubePlays = known.count { it.command is ParsedCommand.PlayOnYouTube && !isBareYouTubeOpen(it.command) }
+        if (youTubePlays > 1 || (opensYouTube && youTubePlays > 0)) return null
         return steps
     }
 
