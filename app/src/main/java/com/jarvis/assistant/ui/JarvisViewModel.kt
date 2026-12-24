@@ -378,6 +378,15 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
             ContinuousListeningService.start(context, _uiState.value.settings.voiceLanguage.code)
             updateSettings { it.copy(continuousListeningEnabled = true) }
             showBanner("Continuous listening started with a visible notification.")
+            if (!android.provider.Settings.canDrawOverlays(context)) {
+                // Needed so voice commands open YouTube/apps directly while JARVIS is in the background.
+                val overlayIntent = android.content.Intent(
+                    android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                    android.net.Uri.parse("package:${context.packageName}")
+                ).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                runCatching { context.startActivity(overlayIntent) }
+                showBanner("Ek baar 'Display over other apps' ON karein, phir commands seedha chalenge.")
+            }
         } else {
             ContinuousListeningService.stop(context)
             updateSettings { it.copy(continuousListeningEnabled = false) }

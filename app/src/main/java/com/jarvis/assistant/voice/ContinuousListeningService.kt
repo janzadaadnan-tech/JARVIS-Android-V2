@@ -378,12 +378,25 @@ class ContinuousListeningService : Service() {
 
     /**
      * Foreground UI: hand the command to the ViewModel directly.
-     * Background UI: Android blocks launching other apps, so post a tap-to-run notification.
+     * Background UI with "Display over other apps" granted: run it via the invisible launcher.
+     * Otherwise Android blocks launching other apps, so post a tap-to-run notification.
      */
     private fun dispatchCommand(command: String) {
-        if (AppForegroundTracker.isForeground.value) {
-            _recognizedCommands.tryEmit(command)
-        } else {
+        when {
+            AppForegroundTracker.isForeground.value -> _recognizedCommands.tryEmit(command)
+            android.provider.Settings.canDrawOverlays(this) -> launchCommandTrampoline(command)
+            else -> postCommandNotification(command)
+        }
+    }
+
+    private fun launchCommandTrampoline(command: String) {
+        val intent = Intent(this, CommandTrampolineActivity::class.java).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            putExtra(EXTRA_RUN_COMMAND, command)
+        }
+        try {
+            startActivity(intent)
+        } catch (_: Exception) {
             postCommandNotification(command)
         }
     }
