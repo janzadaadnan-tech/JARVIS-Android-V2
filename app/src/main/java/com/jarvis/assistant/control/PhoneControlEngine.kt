@@ -4,6 +4,7 @@ import android.Manifest
 import android.app.NotificationManager
 import android.app.SearchManager
 import android.content.ClipData
+import android.content.ContentUris
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
@@ -226,6 +227,52 @@ class PhoneControlEngine(private val context: Context) {
             PhoneActionResult.Success("Gallery opened.")
         } else {
             PhoneActionResult.Failed("No gallery app found on this device.")
+        }
+    }
+
+    /** Finds the most recently modified media file whose name contains [query] and opens it. */
+    fun findAndOpenFile(query: String): PhoneActionResult {
+        val hasMediaAccess = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            ContextCompat.checkSelfPermission(context, Manifest.permission.READ_MEDIA_IMAGES) == PackageManager.PERMISSION_GRANTED ||
+                ContextCompat.checkSelfPermission(context, Manifest.permission.READ_MEDIA_VIDEO) == PackageManager.PERMISSION_GRANTED
+        } else {
+            ContextCompat.checkSelfPermission(context, Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
+        }
+        if (!hasMediaAccess) {
+            return PhoneActionResult.Failed("File dhoondhne ke liye Photos/Videos ki permission do (Settings → Apps → JARVIS → Permissions).")
+        }
+        return try {
+            val collection = MediaStore.Files.getContentUri("external")
+            val projection = arrayOf(
+                MediaStore.Files.FileColumns._ID,
+                MediaStore.Files.FileColumns.DISPLAY_NAME,
+                MediaStore.Files.FileColumns.MIME_TYPE
+            )
+            val selection = "${MediaStore.Files.FileColumns.DISPLAY_NAME} LIKE ?"
+            val args = arrayOf("%$query%")
+            val order = "${MediaStore.Files.FileColumns.DATE_MODIFIED} DESC"
+            val cursor = context.contentResolver.query(collection, projection, selection, args, order)
+                ?: return PhoneActionResult.Failed("File search abhi available nahi.")
+            cursor.use {
+                if (!it.moveToFirst()) {
+                    return PhoneActionResult.Failed("\"$query\" naam ki koi file nahi mili.")
+                }
+                val id = it.getLong(it.getColumnIndexOrThrow(MediaStore.Files.FileColumns._ID))
+                val name = it.getString(it.getColumnIndexOrThrow(MediaStore.Files.FileColumns.DISPLAY_NAME))
+                val mime = it.getString(it.getColumnIndexOrThrow(MediaStore.Files.FileColumns.MIME_TYPE)) ?: "*/*"
+                val fileUri = ContentUris.withAppendedId(collection, id)
+                val viewIntent = Intent(Intent.ACTION_VIEW).apply {
+                    setDataAndType(fileUri, mime)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                if (startActivitySafe(viewIntent)) {
+                    PhoneActionResult.Success("$name khol di.")
+                } else {
+                    PhoneActionResult.Failed("\"$name\" kholne wali app nahi mili.")
+                }
+            }
+        } catch (_: Exception) {
+            PhoneActionResult.Failed("File search mein masla aaya.")
         }
     }
 

@@ -537,6 +537,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
             }
             is ParsedCommand.OpenCamera -> handleActionResult(phoneControl.openCamera())
             is ParsedCommand.OpenGallery -> handleActionResult(phoneControl.openGallery())
+            is ParsedCommand.FindFile -> handleActionResult(phoneControl.findAndOpenFile(command.query))
             is ParsedCommand.OpenDialer -> handleActionResult(phoneControl.openDialer())
             is ParsedCommand.OpenContacts -> handleActionResult(phoneControl.openContacts())
             is ParsedCommand.CallContact -> {

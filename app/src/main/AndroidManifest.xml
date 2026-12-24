@@ -18,6 +18,10 @@
     <uses-permission android:name="android.permission.WRITE_SETTINGS" />
     <!-- "Display over other apps": lets hands-free commands open YouTube/apps directly from background -->
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+    <!-- File search: find photos, videos and files by name -->
+    <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
+    <uses-permission android:name="android.permission.READ_MEDIA_VIDEO" />
+    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
 
     <!-- Alarms, Reminders & Boot Persistence -->
     <uses-permission android:name="com.android.alarm.permission.SET_ALARM" />

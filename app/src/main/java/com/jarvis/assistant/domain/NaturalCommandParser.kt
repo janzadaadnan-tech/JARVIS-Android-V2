@@ -29,6 +29,7 @@ sealed class ParsedCommand {
     ) : ParsedCommand()
     data object OpenCamera : ParsedCommand()
     data object OpenGallery : ParsedCommand()
+    data class FindFile(val query: String) : ParsedCommand()
     data object OpenDialer : ParsedCommand()
     data object OpenContacts : ParsedCommand()
     data class CallContact(val target: String) : ParsedCommand()
@@ -233,6 +234,8 @@ object NaturalCommandParser {
         parseAlarmOrReminder(cleaned, text, nowMillis)?.let { return it }
 
         // Camera / Gallery / Dialer / Contacts
+        parseFindFile(cleaned)?.let { return it }
+
         if (matchesAny(text, listOf("open camera", "launch camera", "camera open", "camera kholo", "take photo", "selfie", "کیمرہ", "कैमरा खोलो", "कैमरा ओपन", "कैमरा"))) {
             return ParsedCommand.OpenCamera
         }
@@ -491,6 +494,20 @@ object NaturalCommandParser {
         } else {
             ParsedCommand.PlayOnYouTube(query = leftover, mode = YouTubeActionMode.PLAY_VIDEO)
         }
+    }
+
+    /** "file dhoondo <naam>", "<naam> file kholo", "फाइल ढूंढो <naam>", "فائل ڈھونڈو <naam>". */
+    private fun parseFindFile(cleaned: String): ParsedCommand? {
+        val patterns = listOf(
+            Regex("""(?i)^(?:find|search|locate|dhoondo|dhundo|dhundho|khojo|ڈھونڈو|ढूंढो|खोजो)\s+(?:the\s+|my\s+|meri\s+|मेरी\s+)?(?:file|files|photo|photos|video|videos|image|document|فائل|फाइल|फ़ाइल|تصویر|ویڈیو)\s+(.+)$"""),
+            Regex("""(?i)^(?:file|photo|video|document|فائل|फाइल|फ़ाइल)\s+(.+?)\s+(?:dhoondo|dhundo|dhundho|search karo|kholo|open karo|dikhao|ڈھونڈو|کھولو|ढूंढो|खोलो)$"""),
+            Regex("""(?i)^(.+?)\s+(?:file|photo|video|document|فائل|फाइल|फ़ाइल)\s+(?:dhoondo|dhundo|dhundho|search karo|kholo|open karo|dikhao|ڈھونڈو|کھولو|ढूंढो|खोलो)$""")
+        )
+        for (pattern in patterns) {
+            val query = pattern.find(cleaned)?.groupValues?.get(1)?.trim().orEmpty()
+            if (query.isNotBlank()) return ParsedCommand.FindFile(query)
+        }
+        return null
     }
 
     private fun parseImplicitYouTubePlay(cleaned: String): ParsedCommand? {
