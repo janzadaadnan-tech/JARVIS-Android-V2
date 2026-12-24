@@ -157,8 +157,9 @@ class ContinuousListeningService : Service() {
                     )
                     putExtra(RecognizerIntent.EXTRA_LANGUAGE, activeLanguageCode)
                     putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, activeLanguageCode)
-                    // Keep wake-word detection on-device when supported
-                    putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, isWakeWait)
+                    // Prefer on-device recognition for wake word AND commands, so voice works without internet
+                    // when the phone has an offline speech pack installed.
+                    putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
                     putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, isWakeWait)
                     putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
                 }
