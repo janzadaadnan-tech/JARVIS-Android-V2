@@ -7,6 +7,7 @@ import androidx.activity.ComponentActivity
 import com.jarvis.assistant.MainActivity
 import com.jarvis.assistant.control.PhoneControlEngine
 import com.jarvis.assistant.data.model.PhoneActionResult
+import com.jarvis.assistant.domain.CommandPlanner
 import com.jarvis.assistant.domain.NaturalCommandParser
 import com.jarvis.assistant.domain.ParsedCommand
 import com.jarvis.assistant.domain.YouTubeActionMode
@@ -23,7 +24,9 @@ class CommandTrampolineActivity : ComponentActivity() {
         val command = intent?.getStringExtra(ContinuousListeningService.EXTRA_RUN_COMMAND).orEmpty()
         val engine = PhoneControlEngine(applicationContext)
 
-        when (val parsed = NaturalCommandParser.parse(command)) {
+        // Multi-command sentences go to JARVIS itself, which runs the whole plan.
+        val single = if (CommandPlanner.plan(command) == null) NaturalCommandParser.parse(command) else ParsedCommand.None
+        when (val parsed = single) {
             is ParsedCommand.OpenApp -> {
                 report(engine.launchAppByQuery(parsed.appQuery))
                 finish()

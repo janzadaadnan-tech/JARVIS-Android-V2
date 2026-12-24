@@ -26,8 +26,10 @@ import com.jarvis.assistant.data.model.VoicePlaybackSource
 import com.jarvis.assistant.data.repository.JarvisRepository
 import com.jarvis.assistant.domain.MediaAction
 import com.jarvis.assistant.domain.NaturalCommandParser
+import com.jarvis.assistant.domain.CommandPlanner
 import com.jarvis.assistant.domain.OfflineAssistantEngine
 import com.jarvis.assistant.domain.ParsedCommand
+import com.jarvis.assistant.domain.PlannedStep
 import com.jarvis.assistant.domain.SystemSettingType
 import com.jarvis.assistant.network.ApiResult
 import com.jarvis.assistant.network.JarvisApiClient
@@ -447,6 +449,13 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
             appendMessage(ChatMessage(role = ChatRole.USER, content = text))
         }
 
+        // Several actions in one sentence: run them as an ordered plan with one honest report.
+        val plan = CommandPlanner.plan(text)
+        if (plan != null) {
+            executePlan(plan)
+            return
+        }
+
         // First try deterministic local command parser for instant, accurate phone controls
         val command = NaturalCommandParser.parse(text)
         if (command !is ParsedCommand.None) {
@@ -456,6 +465,95 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
 
         // Otherwise forward to Cloudflare Worker AI backend (Groq primary / Gemini fallback) with approved memory
         sendToAiBackend(text)
+    }
+
+    /** While a plan step runs, its reply is collected here instead of being posted separately. */
+    private var replyCollector: MutableList<Pair<String, Boolean>>? = null
+
+    /**
+     * Runs on-screen actions first, then app launches, then the one action that needs a confirmation
+     * dialog. Android only lets a background app open another app with "Display over other apps",
+     * so without it only the first launch runs and the rest are reported as not done.
+     */
+    private fun executePlan(plan: List<PlannedStep>) {
+        viewModelScope.launch {
+            val canLaunchFromBackground = android.provider.Settings.canDrawOverlays(getApplication<Application>())
+            val report = mutableListOf<String>()
+            var launches = 0
+            var confirmationUsed = false
+
+            plan.sortedBy { stepOrder(it.command) }.forEach { step ->
+                val order = stepOrder(step.command)
+                when {
+                    step.command is ParsedCommand.None ->
+                        report += "❌ \"${step.text}\": ye kaam main abhi nahi kar sakta."
+                    order == ORDER_CONFIRM && confirmationUsed ->
+                        report += "❌ \"${step.text}\": ek waqt mein ek hi confirmation, isay alag se bolein."
+                    order != ORDER_QUIET && launches > 0 && !canLaunchFromBackground ->
+                        report += "❌ \"${step.text}\": pehle 'Display over other apps' ON karein, ya isay alag se bolein."
+                    else -> {
+                        if (order == ORDER_CONFIRM) confirmationUsed = true
+                        if (order == ORDER_LAUNCH) {
+                            if (launches > 0) kotlinx.coroutines.delay(1_500L)
+                            launches++
+                        }
+                        val command = step.command
+                        val foundVideoId = if (command is ParsedCommand.PlayOnYouTube &&
+                            command.videoId == null &&
+                            command.mode == com.jarvis.assistant.domain.YouTubeActionMode.PLAY_VIDEO &&
+                            command.query.isNotBlank()
+                        ) {
+                            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                phoneControl.resolveFirstYouTubeVideoId(command.query)
+                            }
+                        } else {
+                            null
+                        }
+
+                        val replies = mutableListOf<Pair<String, Boolean>>()
+                        replyCollector = replies
+                        try {
+                            if (command is ParsedCommand.PlayOnYouTube) {
+                                handleActionResult(
+                                    phoneControl.openYouTube(command.query, command.mode, command.videoId ?: foundVideoId)
+                                )
+                            } else {
+                                handleParsedCommand(command)
+                            }
+                        } finally {
+                            replyCollector = null
+                        }
+                        replies.forEach { (message, isError) ->
+                            report += (if (isError) "❌ " else "• ") + message
+                        }
+                    }
+                }
+            }
+            appendAssistantReply(report.joinToString("\n"))
+        }
+    }
+
+    private fun stepOrder(command: ParsedCommand): Int = when (command) {
+        is ParsedCommand.StopSpeaking,
+        is ParsedCommand.ToggleFlashlight,
+        is ParsedCommand.AdjustVolume,
+        is ParsedCommand.SetBrightness,
+        is ParsedCommand.CreateReminder,
+        is ParsedCommand.CheckBattery,
+        is ParsedCommand.ShowDeviceInfo,
+        is ParsedCommand.GetTimeAndDate,
+        is ParsedCommand.VibratePhone,
+        is ParsedCommand.ReadClipboard,
+        is ParsedCommand.SetRingerMode,
+        is ParsedCommand.MediaControl,
+        is ParsedCommand.MorningBriefing,
+        is ParsedCommand.None -> ORDER_QUIET
+        is ParsedCommand.CallContact,
+        is ParsedCommand.SendWhatsApp,
+        is ParsedCommand.SendSms,
+        is ParsedCommand.CreateCalendarEvent,
+        is ParsedCommand.SaveMemory -> ORDER_CONFIRM
+        else -> ORDER_LAUNCH
     }
 
     fun clearPendingPermissionRequest() {
@@ -759,6 +857,10 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     private fun appendAssistantReply(text: String, isError: Boolean = false, speak: Boolean = true) {
+        replyCollector?.let {
+            it += text to isError
+            return
+        }
         val matchedClip = if (!isError && _uiState.value.settings.customVoiceEnabled) {
             CustomVoiceCatalog.findClipForText(text)
         } else null
@@ -1257,5 +1359,11 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     override fun onCleared() {
         voiceManager.destroy()
         super.onCleared()
+    }
+
+    private companion object {
+        const val ORDER_QUIET = 0
+        const val ORDER_LAUNCH = 1
+        const val ORDER_CONFIRM = 2
     }
 }
