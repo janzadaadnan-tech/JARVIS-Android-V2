@@ -110,7 +110,8 @@ fun FuturisticHubSheet(
     onUpdateAlertPrefs: (AlertPreferences) -> Unit,
     onAcknowledgeAlert: (String) -> Unit,
     onClearAcknowledgedAlerts: () -> Unit,
-    onTriggerTestAlert: () -> Unit
+    onTriggerTestAlert: () -> Unit,
+    workerBaseUrl: String = com.jarvis.assistant.config.JarvisConfig.DEFAULT_WORKER_URL
 ) {
     val context = LocalContext.current
     BackHandler { onClose() }
@@ -239,7 +240,8 @@ fun FuturisticHubSheet(
                         lastIntelQuery = lastIntelQuery,
                         lastIntelFetchedAtMillis = lastIntelFetchedAtMillis,
                         onFetchWeather = onFetchWeather,
-                        onFetchIntel = onFetchIntel
+                        onFetchIntel = onFetchIntel,
+                        workerBaseUrl = workerBaseUrl
                     )
 
                     FuturisticModule.GESTURE -> GestureControlScreen(

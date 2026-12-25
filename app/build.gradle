@@ -91,6 +91,9 @@ dependencies {
     // Offline wake-word detection ("Jarvis") without starting the system recognizer beep.
     implementation 'com.alphacephei:vosk-android:0.3.47'
 
+    // Real interactive GPU-accelerated world map for Global Radar (BSD license, API 23+, no key required).
+    implementation 'org.maplibre.gl:android-sdk-opengl:11.11.0'
+
     testImplementation 'junit:junit:4.13.2'
     testImplementation 'org.jetbrains.kotlinx:kotlinx-coroutines-test:1.9.0'
     testImplementation 'org.robolectric:robolectric:4.14.1'

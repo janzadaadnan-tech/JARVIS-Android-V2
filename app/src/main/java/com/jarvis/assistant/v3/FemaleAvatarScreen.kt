@@ -122,7 +122,7 @@ fun FemaleAvatarScreen(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(310.dp)
+                .height(240.dp)
                 .clip(RoundedCornerShape(18.dp))
                 .background(Brush.radialGradient(listOf(glowColor.copy(alpha = 0.18f), JarvisSurfaceOled)))
                 .border(1.dp, glowColor.copy(alpha = 0.55f), RoundedCornerShape(18.dp)),

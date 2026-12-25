@@ -90,6 +90,9 @@ fun SettingsScreen(
     onGrantInstallPermission: () -> Unit = {},
     onOpenReleasesPage: () -> Unit = {},
     onRefreshUpdatePermission: () -> Unit = {},
+    onOpenCreatorCenter: () -> Unit = {},
+    onConnectVidIqOAuth: () -> Unit = {},
+    onDisconnectVidIq: () -> Unit = {},
     onClearHistory: () -> Unit,
     onClearMemory: () -> Unit,
     modifier: Modifier = Modifier
@@ -456,6 +459,81 @@ fun SettingsScreen(
                 onGrantInstallPermission = onGrantInstallPermission,
                 onOpenReleasesPage = onOpenReleasesPage
             )
+        }
+
+        // YouTube Creator & Official vidIQ MCP Integration
+        item {
+            val vidIq = state.vidIqSession
+            SettingsCard(title = "YouTube & vidIQ MCP Integration") {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = if (vidIq.isConnected) Icons.Filled.CloudDone else Icons.Filled.Security,
+                        contentDescription = null,
+                        tint = if (vidIq.isConnected) JarvisEmerald else JarvisCyan,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = vidIq.connectionState.label,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = if (vidIq.isConnected) JarvisEmerald else MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = buildString {
+                                append(vidIq.serverUrl)
+                                if (vidIq.discoveredTools.isNotEmpty()) {
+                                    append(" • ${vidIq.discoveredTools.size} MCP tool(s)")
+                                }
+                                vidIq.creditBalanceText?.let { append(" • Credits: $it") }
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+                if (!vidIq.lastError.isNullOrBlank()) {
+                    Text(
+                        text = vidIq.lastError,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = JarvisRose
+                    )
+                }
+                Text(
+                    text = "Uses official vidIQ OAuth 2.0 + PKCE in your browser (never asks for passwords). Read-only API key mode is available inside Creator Hub.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                if (vidIq.isConnected) {
+                    OutlinedButton(
+                        onClick = onDisconnectVidIq,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("settings_disconnect_vidiq_button")
+                    ) {
+                        Text("Disconnect vidIQ & Clear Tokens", color = JarvisRose)
+                    }
+                } else {
+                    Button(
+                        onClick = onConnectVidIqOAuth,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("settings_connect_vidiq_button")
+                    ) {
+                        Text("CONNECT vidIQ (OAuth Browser)")
+                    }
+                }
+                OutlinedButton(
+                    onClick = onOpenCreatorCenter,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("settings_open_creator_hub_button")
+                ) {
+                    Text("Open YouTube Creator Command Center")
+                }
+            }
         }
 
         // Privacy & Data Management

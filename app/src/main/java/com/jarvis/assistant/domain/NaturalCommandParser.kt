@@ -71,6 +71,8 @@ sealed class ParsedCommand {
     data class ResearchCouncil(val query: String) : ParsedCommand()
     data class WhatIfAnalysis(val scenario: String) : ParsedCommand()
     data class OpenV3Module(val moduleKey: String) : ParsedCommand()
+    // YouTube Creator Command Center & official vidIQ MCP intents
+    data class CreatorAction(val actionKey: String, val query: String) : ParsedCommand()
     data object StopSpeaking : ParsedCommand()
     data object None : ParsedCommand()
 }
@@ -664,6 +666,9 @@ object NaturalCommandParser {
     }
 
     private fun parseV3UniversalIntents(cleaned: String, text: String): ParsedCommand? {
+        // YouTube Creator Command Center & official vidIQ MCP intents (must run before generic YouTube/video matches)
+        parseCreatorAndVidIqIntents(cleaned, text)?.let { return it }
+
         // Module 12: JARVIS TAKE OVER THIS TASK
         if (matchesAny(text, listOf(
                 "take over this task", "take over task", "take over",
@@ -762,6 +767,86 @@ object NaturalCommandParser {
             }
             return ParsedCommand.OpenV3Module(key)
         }
+        return null
+    }
+
+    private fun parseCreatorAndVidIqIntents(cleaned: String, text: String): ParsedCommand? {
+        // 1. Connect vidIQ (EN / Roman Urdu / Urdu / Hindi)
+        if (matchesAny(text, listOf(
+                "vidiq connect", "connect vidiq", "vid iq connect", "connect vid iq",
+                "link vidiq", "vidiq login", "vidiq authorize", "vidiq auth",
+                "vidiq mcp", "vidiq jodo", "vidiq lagao", "vidiq ko connect",
+                "وڈ آئی کیو کنیکٹ", "विदआईक्यू कनेक्ट", "विडआईक्यू कनेक्ट"
+            ))
+        ) {
+            return ParsedCommand.CreatorAction("CONNECT_VIDIQ", cleaned)
+        }
+
+        // 2. YouTube channel growth / analytics report
+        if (matchesAny(text, listOf(
+                "growth report", "channel ki growth", "channel growth", "youtube analytics",
+                "channel analytics", "channel report", "channel stats", "channel ka stats",
+                "channel performance", "subscribers report", "watch time report",
+                "youtube channel ki report", "mere youtube channel", "mera youtube channel",
+                "گروتھ رپورٹ", "چینل رپورٹ", "चैनल ग्रोथ", "ग्रोथ रिपोर्ट", "यूट्यूब एनालिटिक्स"
+            ))
+        ) {
+            return ParsedCommand.CreatorAction("GROWTH_REPORT", cleaned)
+        }
+
+        // 3. SEO / title / description / tag / thumbnail audit
+        if (matchesAny(text, listOf(
+                "seo check", "check seo", "seo analyze", "analyze seo", "seo audit",
+                "seo score", "video ka seo", "latest video ka seo", "title optimize",
+                "description optimize", "tags check", "thumbnail analysis", "thumbnail check",
+                "ایس ای او چیک", "ایس ای او", "एसईओ चेक", "एसईओ एनालाइज", "एसईओ"
+            ))
+        ) {
+            return ParsedCommand.CreatorAction("SEO_CHECK", cleaned)
+        }
+
+        // 4. Competitor & trending video research
+        if (matchesAny(text, listOf(
+                "competitors ki trending", "competitor trending", "competitor analysis",
+                "competitors analysis", "trending videos find", "find trending videos",
+                "competitor video", "competitors video", "outlier videos", "trending topics",
+                "کمپیٹیٹر ٹرینڈنگ", "ٹرینڈنگ ویڈیوز", "कंपटीटर ट्रेंडिंग", "ट्रेंडिंग वीडियो"
+            ))
+        ) {
+            return ParsedCommand.CreatorAction("COMPETITOR_TRENDING", cleaned)
+        }
+
+        // 5. Keyword research for YouTube
+        if (matchesAny(text, listOf(
+                "best keywords", "keywords find", "keyword research", "find keywords",
+                "video ke liye keywords", "video ke liye best keywords", "search keywords",
+                "youtube keywords", "tag research", "viral keywords",
+                "کی ورڈز", "بہترین کی ورڈز", "कीवर्ड रिसर्च", "बेस्ट कीवर्ड"
+            ))
+        ) {
+            return ParsedCommand.CreatorAction("KEYWORD_RESEARCH", cleaned)
+        }
+
+        // 6. Prepare video upload / edit / schedule (always confirmation-gated in UI)
+        if (matchesAny(text, listOf(
+                "upload karne ki tayari", "video upload", "upload video", "prepare upload",
+                "tayari karo upload", "schedule video", "video schedule", "upload draft",
+                "ویڈیو اپ لوڈ", "ویڈیو اپلوڈ", "वीडियो अपलोड", "अपलोड तैयारी"
+            ))
+        ) {
+            return ParsedCommand.CreatorAction("PREPARE_UPLOAD", cleaned)
+        }
+
+        // 7. Open YouTube Creator Command Center dashboard
+        if (matchesAny(text, listOf(
+                "creator command center", "creator hub", "youtube creator", "youtube dashboard",
+                "creator dashboard", "creator center", "vidiq dashboard", "vidiq hub",
+                "کریئیٹر ہب", "کریئیٹر ڈیش بورڈ", "क्रिएटर हब", "क्रिएटर डैशबोर्ड"
+            ))
+        ) {
+            return ParsedCommand.CreatorAction("OPEN_DASHBOARD", cleaned)
+        }
+
         return null
     }
 

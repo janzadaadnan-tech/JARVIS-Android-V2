@@ -87,6 +87,7 @@ fun ControlsScreen(
     onRefreshDevice: () -> Unit,
     onOpenFuturisticSuite: () -> Unit = {},
     onOpenV3Studio: () -> Unit = {},
+    onOpenCreatorCenter: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var torchBrightness by remember { mutableFloatStateOf(70f) }
@@ -179,6 +180,39 @@ fun ControlsScreen(
                         )
                     }
                     Text("OPEN", style = MaterialTheme.typography.labelLarge, color = JarvisEmerald)
+                }
+            }
+        }
+
+        // YouTube Creator Command Center & Official vidIQ MCP Launch Card
+        item {
+            Surface(
+                shape = RoundedCornerShape(18.dp),
+                color = JarvisCyan.copy(alpha = 0.10f),
+                border = BorderStroke(1.2.dp, JarvisCyan.copy(alpha = 0.72f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(onClick = onOpenCreatorCenter)
+                    .testTag("controls_open_creator_center_card")
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            "YouTube Creator Command Center",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = JarvisCyan
+                        )
+                        Text(
+                            "Official vidIQ MCP • Analytics • SEO • Keywords • Competitors • Upload Prep",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Text("OPEN", style = MaterialTheme.typography.labelLarge, color = JarvisCyan)
                 }
             }
         }

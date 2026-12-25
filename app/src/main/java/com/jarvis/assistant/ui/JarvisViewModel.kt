@@ -113,6 +113,18 @@ import com.jarvis.assistant.voice.VoiceAssistantManager
 import com.jarvis.assistant.voice.VoiceStyle
 import com.jarvis.assistant.youtube.YouTubeBridgeStatus
 import com.jarvis.assistant.youtube.YouTubeChannelBridge
+import com.jarvis.assistant.creator.McpCallResult
+import com.jarvis.assistant.creator.McpToolCategory
+import com.jarvis.assistant.creator.McpToolInfo
+import com.jarvis.assistant.creator.PendingCreatorMutation
+import com.jarvis.assistant.creator.VidIqAuthMode
+import com.jarvis.assistant.creator.VidIqConnectionState
+import com.jarvis.assistant.creator.VidIqMcpClient
+import com.jarvis.assistant.creator.VidIqOAuthManager
+import com.jarvis.assistant.creator.VidIqSessionStatus
+import com.jarvis.assistant.creator.VidIqTokenStore
+import com.jarvis.assistant.creator.YouTubeCreatorSnapshot
+import org.json.JSONObject
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -255,7 +267,13 @@ data class JarvisUiState(
     val codeProject: CodeLabProject? = null,
     val femaleVoiceEnabled: Boolean = false,
     val isV3Busy: Boolean = false,
-    val v3Error: String? = null
+    val v3Error: String? = null,
+    // YouTube Creator Command Center & official vidIQ MCP state
+    val showCreatorCenter: Boolean = false,
+    val vidIqSession: VidIqSessionStatus = VidIqSessionStatus(),
+    val creatorSnapshot: YouTubeCreatorSnapshot = YouTubeCreatorSnapshot(),
+    val pendingCreatorMutation: PendingCreatorMutation? = null,
+    val isCreatorBusy: Boolean = false
 )
 
 class JarvisViewModel(application: Application) : AndroidViewModel(application) {
@@ -270,6 +288,8 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     private val ownerSecurityManager = OwnerSecurityManager(application)
     private val emergencyManager = EmergencyManager(application)
     private val smartHomeClient = HomeAssistantClient()
+    private val vidIqStore = VidIqTokenStore(application)
+    private val vidIqMcp = VidIqMcpClient()
 
     private val voiceManager = VoiceAssistantManager(
         context = application,
@@ -404,8 +424,17 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                 gestureConfig = gConfig,
                 alertPrefs = aPrefs,
                 inventionProjects = savedInventions,
-                youTubeBridgeStatus = ytStatus
+                youTubeBridgeStatus = ytStatus,
+                vidIqSession = VidIqSessionStatus(
+                    authMode = vidIqStore.loadAuthMode(),
+                    sessionId = vidIqStore.loadSessionId(),
+                    connectionState = VidIqConnectionState.DISCONNECTED
+                )
             )
+        }
+        // Only mark vidIQ connected after a live MCP handshake succeeds
+        if (vidIqStore.loadActiveBearerToken() != null) {
+            syncVidIqMcpTools(silent = true)
         }
     }
 
@@ -1126,6 +1155,9 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                     setFemaleVoiceEnabled(true)
                 }
                 appendAssistantReply("Opened ${target.label}.")
+            }
+            is ParsedCommand.CreatorAction -> {
+                handleCreatorVoiceAction(command.actionKey, command.query)
             }
             is ParsedCommand.None -> Unit
         }
@@ -2930,6 +2962,606 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
             else -> "Hello! Holographic assistant mode is active and ready for your command."
         }
         voiceManager.speak(sample, _uiState.value.settings.voiceLanguage)
+    }
+    // endregion
+
+    // region YouTube Creator Command Center & Official vidIQ MCP
+    fun openCreatorCenter() {
+        _uiState.update { it.copy(showCreatorCenter = true) }
+    }
+
+    fun closeCreatorCenter() {
+        _uiState.update { it.copy(showCreatorCenter = false) }
+    }
+
+    fun setVidIqUseWorkerAdapter(enabled: Boolean) {
+        _uiState.update {
+            it.copy(
+                vidIqSession = it.vidIqSession.copy(
+                    useWorkerAdapter = enabled,
+                    lastError = null
+                )
+            )
+        }
+    }
+
+    private fun activeVidIqEndpoint(): String {
+        val state = _uiState.value
+        return if (state.vidIqSession.useWorkerAdapter) {
+            state.settings.workerUrl.trimEnd('/') + "/creator/mcp"
+        } else {
+            VidIqSessionStatus.OFFICIAL_VIDIQ_MCP_URL
+        }
+    }
+
+    private fun handleCreatorVoiceAction(actionKey: String, query: String) {
+        openCreatorCenter()
+        when (actionKey) {
+            "CONNECT_VIDIQ" -> {
+                startVidIqOAuth(getApplication())
+                appendAssistantReply(
+                    "Opening YouTube Creator Command Center to connect official vidIQ via browser OAuth 2.0 (PKCE). You can also use Read-Only API Key Mode inside Creator Hub."
+                )
+            }
+            "GROWTH_REPORT" -> {
+                runCreatorCategoryAction(McpToolCategory.ANALYTICS, query)
+                appendAssistantReply(
+                    if (_uiState.value.vidIqSession.isConnected)
+                        "Checking your live vidIQ channel analytics & growth report…"
+                    else
+                        "Opened Creator Hub. Connect vidIQ for real private channel growth metrics — generating a growth strategy guide now."
+                )
+            }
+            "SEO_CHECK" -> {
+                runCreatorCategoryAction(McpToolCategory.SEO, query)
+                appendAssistantReply(
+                    if (_uiState.value.vidIqSession.isConnected)
+                        "Running your discovered vidIQ SEO tool for: $query"
+                    else
+                        "Opened Creator Hub for SEO review. Connect vidIQ for live scoring — generating an AI SEO checklist now."
+                )
+            }
+            "COMPETITOR_TRENDING" -> {
+                runCreatorCategoryAction(McpToolCategory.COMPETITORS, query)
+                appendAssistantReply(
+                    if (_uiState.value.vidIqSession.isConnected)
+                        "Scanning vidIQ competitor & trending video tools…"
+                    else
+                        "Opened Creator Hub Competitors tab. Connect vidIQ for real trending outlier data — preparing research prompts now."
+                )
+            }
+            "KEYWORD_RESEARCH" -> {
+                runCreatorCategoryAction(McpToolCategory.KEYWORDS, query)
+                appendAssistantReply(
+                    if (_uiState.value.vidIqSession.isConnected)
+                        "Running vidIQ keyword research tool…"
+                    else
+                        "Opened Creator Hub SEO & Keywords tab. Connect vidIQ for live search volume & competition scores — drafting keyword ideas now."
+                )
+            }
+            "PREPARE_UPLOAD" -> {
+                appendAssistantReply(
+                    "Opened Creator Hub Upload / Edit tab. Draft your title, description, tags, and thumbnail safely — every change requires your confirmation before running."
+                )
+            }
+            else -> {
+                appendAssistantReply("Opened YouTube Creator Command Center.")
+            }
+        }
+    }
+
+    fun startVidIqOAuth(context: android.content.Context) {
+        if (_uiState.value.isCreatorBusy) return
+        _uiState.update {
+            it.copy(
+                isCreatorBusy = true,
+                vidIqSession = it.vidIqSession.copy(
+                    connectionState = VidIqConnectionState.AUTHORIZING,
+                    lastError = null
+                )
+            )
+        }
+        viewModelScope.launch {
+            val metaResult = VidIqOAuthManager.discoverOAuthMetadata(VidIqSessionStatus.OFFICIAL_VIDIQ_MCP_URL)
+            val metadata = metaResult.getOrElse { err ->
+                _uiState.update {
+                    it.copy(
+                        isCreatorBusy = false,
+                        vidIqSession = it.vidIqSession.copy(
+                            connectionState = VidIqConnectionState.ERROR,
+                            lastError = "vidIQ OAuth discovery failed: ${err.localizedMessage ?: "endpoint unreachable"}. You can retry or use API Key Read-Only Mode."
+                        )
+                    )
+                }
+                return@launch
+            }
+            val regEndpoint = metadata.registrationEndpoint
+            if (regEndpoint.isNullOrBlank()) {
+                _uiState.update {
+                    it.copy(
+                        isCreatorBusy = false,
+                        vidIqSession = it.vidIqSession.copy(
+                            connectionState = VidIqConnectionState.ERROR,
+                            lastError = "vidIQ did not expose automatic dynamic client registration on this server. Configure VIDIQ_OAUTH_CLIENT_ID on the Worker adapter or use API Key Read-Only Mode."
+                        )
+                    )
+                }
+                return@launch
+            }
+            val clientId = VidIqOAuthManager.registerPublicClient(
+                registrationEndpoint = regEndpoint,
+                redirectUri = VidIqSessionStatus.OAUTH_REDIRECT_URI
+            ).getOrElse { err ->
+                _uiState.update {
+                    it.copy(
+                        isCreatorBusy = false,
+                        vidIqSession = it.vidIqSession.copy(
+                            connectionState = VidIqConnectionState.ERROR,
+                            lastError = "vidIQ OAuth client registration was not accepted: ${err.localizedMessage ?: "unknown error"}. Use API Key Read-Only Mode or configure Worker OAuth credentials."
+                        )
+                    )
+                }
+                return@launch
+            }
+            val verifier = VidIqOAuthManager.generateCodeVerifier()
+            val challenge = VidIqOAuthManager.generateCodeChallenge(verifier)
+            val oauthState = VidIqOAuthManager.generateState()
+            vidIqStore.savePendingOAuthState(
+                state = oauthState,
+                codeVerifier = verifier,
+                clientId = clientId,
+                tokenEndpoint = metadata.tokenEndpoint
+            )
+            val authUrl = VidIqOAuthManager.buildAuthorizationUrl(
+                metadata = metadata,
+                clientId = clientId,
+                redirectUri = VidIqSessionStatus.OAUTH_REDIRECT_URI,
+                codeChallenge = challenge,
+                state = oauthState
+            )
+            if (!VidIqOAuthManager.isAllowedHttpsEndpoint(authUrl)) {
+                vidIqStore.clearPendingOAuth()
+                _uiState.update {
+                    it.copy(
+                        isCreatorBusy = false,
+                        vidIqSession = it.vidIqSession.copy(
+                            connectionState = VidIqConnectionState.ERROR,
+                            lastError = "Blocked untrusted OAuth authorization URL."
+                        )
+                    )
+                }
+                return@launch
+            }
+            runCatching {
+                val browserIntent = android.content.Intent(
+                    android.content.Intent.ACTION_VIEW,
+                    android.net.Uri.parse(authUrl)
+                ).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                context.startActivity(browserIntent)
+            }.onSuccess {
+                _uiState.update { it.copy(isCreatorBusy = false) }
+                showBanner("Complete vidIQ sign-in in your browser to finish connecting.")
+            }.onFailure { err ->
+                vidIqStore.clearPendingOAuth()
+                _uiState.update {
+                    it.copy(
+                        isCreatorBusy = false,
+                        vidIqSession = it.vidIqSession.copy(
+                            connectionState = VidIqConnectionState.ERROR,
+                            lastError = "No browser app available to open vidIQ OAuth: ${err.localizedMessage ?: "failed"}"
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    fun handleVidIqOAuthCallback(uri: android.net.Uri) {
+        if (uri.scheme != "jarvis" || uri.host != "vidiq-callback") return
+        val error = uri.getQueryParameter("error")
+        if (!error.isNullOrBlank()) {
+            vidIqStore.clearPendingOAuth()
+            val desc = uri.getQueryParameter("error_description") ?: error
+            _uiState.update {
+                it.copy(
+                    showCreatorCenter = true,
+                    isCreatorBusy = false,
+                    vidIqSession = it.vidIqSession.copy(
+                        connectionState = VidIqConnectionState.ERROR,
+                        lastError = "vidIQ authorization cancelled/failed: $desc"
+                    )
+                )
+            }
+            return
+        }
+        val code = uri.getQueryParameter("code").orEmpty()
+        val returnedState = uri.getQueryParameter("state").orEmpty()
+        val pending = vidIqStore.loadPendingOAuth()
+        if (pending == null || code.isBlank() || returnedState.isBlank() ||
+            !VidIqOAuthManager.constantTimeEquals(pending.state, returnedState)
+        ) {
+            vidIqStore.clearPendingOAuth()
+            _uiState.update {
+                it.copy(
+                    showCreatorCenter = true,
+                    isCreatorBusy = false,
+                    vidIqSession = it.vidIqSession.copy(
+                        connectionState = VidIqConnectionState.ERROR,
+                        lastError = "OAuth state check failed or expired. Please tap CONNECT vidIQ again."
+                    )
+                )
+            }
+            return
+        }
+        vidIqStore.clearPendingOAuth()
+        _uiState.update {
+            it.copy(
+                showCreatorCenter = true,
+                isCreatorBusy = true,
+                vidIqSession = it.vidIqSession.copy(
+                    connectionState = VidIqConnectionState.AUTHORIZING,
+                    lastError = null
+                )
+            )
+        }
+        viewModelScope.launch {
+            val useWorker = _uiState.value.vidIqSession.useWorkerAdapter
+            val tokenResult = if (useWorker) {
+                exchangeVidIqCodeViaWorker(
+                    tokenEndpoint = pending.tokenEndpoint,
+                    code = code,
+                    codeVerifier = pending.codeVerifier,
+                    clientId = pending.clientId,
+                    redirectUri = VidIqSessionStatus.OAUTH_REDIRECT_URI
+                )
+            } else {
+                VidIqOAuthManager.exchangeCodeForTokens(
+                    tokenEndpoint = pending.tokenEndpoint,
+                    code = code,
+                    codeVerifier = pending.codeVerifier,
+                    clientId = pending.clientId,
+                    redirectUri = VidIqSessionStatus.OAUTH_REDIRECT_URI
+                )
+            }
+            tokenResult.onSuccess { bundle ->
+                vidIqStore.saveOAuthTokens(bundle)
+                syncVidIqMcpTools(silent = false)
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        isCreatorBusy = false,
+                        vidIqSession = it.vidIqSession.copy(
+                            connectionState = VidIqConnectionState.ERROR,
+                            lastError = "OAuth token exchange failed: ${err.localizedMessage ?: "unknown error"}"
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    private suspend fun exchangeVidIqCodeViaWorker(
+        tokenEndpoint: String,
+        code: String,
+        codeVerifier: String,
+        clientId: String,
+        redirectUri: String
+    ): Result<com.jarvis.assistant.creator.OAuthTokenBundle> = withContext(Dispatchers.IO) {
+        runCatching {
+            val workerUrl = _uiState.value.settings.workerUrl.trimEnd('/') + "/creator/oauth/exchange"
+            val payload = JSONObject().apply {
+                put("tokenEndpoint", tokenEndpoint)
+                put("code", code)
+                put("codeVerifier", codeVerifier)
+                put("clientId", clientId)
+                put("redirectUri", redirectUri)
+            }
+            val bytes = payload.toString().toByteArray(Charsets.UTF_8)
+            val conn = (java.net.URL(workerUrl).openConnection() as java.net.HttpURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = 12_000
+                readTimeout = 20_000
+                doOutput = true
+                setRequestProperty("Content-Type", "application/json")
+                setRequestProperty("Accept", "application/json")
+            }
+            try {
+                conn.setFixedLengthStreamingMode(bytes.size)
+                conn.outputStream.use { it.write(bytes) }
+                val codeHttp = conn.responseCode
+                val stream = if (codeHttp in 200..299) conn.inputStream else conn.errorStream
+                val body = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+                if (codeHttp !in 200..299) {
+                    throw IllegalStateException("Worker OAuth exchange HTTP $codeHttp: ${body.take(200)}")
+                }
+                VidIqOAuthManager.parseTokenResponse(body, clientId)
+            } finally {
+                conn.disconnect()
+            }
+        }
+    }
+
+    fun connectVidIqReadOnlyApiKey(apiKey: String) {
+        val trimmed = apiKey.trim()
+        if (trimmed.length < 8) {
+            _uiState.update {
+                it.copy(
+                    vidIqSession = it.vidIqSession.copy(
+                        lastError = "Enter a valid vidIQ API key (never paste your Google or vidIQ password)."
+                    )
+                )
+            }
+            return
+        }
+        vidIqStore.saveReadOnlyApiKey(trimmed)
+        _uiState.update {
+            it.copy(
+                vidIqSession = it.vidIqSession.copy(
+                    authMode = VidIqAuthMode.API_KEY_READ_ONLY,
+                    connectionState = VidIqConnectionState.AUTHORIZING,
+                    lastError = null
+                )
+            )
+        }
+        syncVidIqMcpTools(silent = false)
+    }
+
+    fun syncVidIqMcpTools(silent: Boolean = false) {
+        val bearer = vidIqStore.loadActiveBearerToken()
+        val authMode = vidIqStore.loadAuthMode()
+        if (bearer.isNullOrBlank() && !_uiState.value.vidIqSession.useWorkerAdapter) {
+            if (!silent) {
+                _uiState.update {
+                    it.copy(
+                        isCreatorBusy = false,
+                        vidIqSession = it.vidIqSession.copy(
+                            connectionState = VidIqConnectionState.DISCONNECTED,
+                            lastError = "Not connected yet. Tap CONNECT vidIQ (OAuth Browser) or enter a read-only API key."
+                        )
+                    )
+                }
+            }
+            return
+        }
+        _uiState.update { it.copy(isCreatorBusy = !silent) }
+        viewModelScope.launch {
+            val endpoint = activeVidIqEndpoint()
+            when (val initRes = vidIqMcp.initialize(endpoint, bearer)) {
+                is McpCallResult.Error -> {
+                    _uiState.update {
+                        it.copy(
+                            isCreatorBusy = false,
+                            vidIqSession = it.vidIqSession.copy(
+                                connectionState = if (silent && initRes.isUnauthorized) VidIqConnectionState.DISCONNECTED else VidIqConnectionState.ERROR,
+                                lastError = initRes.message
+                            )
+                        )
+                    }
+                    if (!silent) showBanner(initRes.message)
+                }
+                is McpCallResult.Success -> {
+                    vidIqStore.saveSessionId(initRes.sessionId)
+                    val (tools, toolsErr) = vidIqMcp.listTools(endpoint, bearer, initRes.sessionId)
+                    val nextConnState = when {
+                        authMode == VidIqAuthMode.OAUTH -> VidIqConnectionState.CONNECTED
+                        authMode == VidIqAuthMode.API_KEY_READ_ONLY -> VidIqConnectionState.READ_ONLY_CONNECTED
+                        _uiState.value.vidIqSession.useWorkerAdapter -> VidIqConnectionState.READ_ONLY_CONNECTED
+                        else -> VidIqConnectionState.READ_ONLY_CONNECTED
+                    }
+                    val balanceTool = VidIqMcpClient.findBestTool(tools, McpToolCategory.BALANCE)
+                    var balanceText: String? = null
+                    if (balanceTool != null && !balanceTool.isWriteOperation) {
+                        val bRes = vidIqMcp.callTool(
+                            endpointUrl = endpoint,
+                            bearerToken = bearer,
+                            sessionId = initRes.sessionId,
+                            tool = balanceTool,
+                            arguments = JSONObject(),
+                            allowWriteOperations = false
+                        )
+                        if (bRes is McpCallResult.Success) {
+                            balanceText = bRes.textSummary.take(120)
+                        }
+                    }
+                    _uiState.update {
+                        it.copy(
+                            isCreatorBusy = false,
+                            vidIqSession = it.vidIqSession.copy(
+                                connectionState = nextConnState,
+                                authMode = if (authMode == VidIqAuthMode.NONE) VidIqAuthMode.API_KEY_READ_ONLY else authMode,
+                                serverUrl = endpoint,
+                                sessionId = initRes.sessionId,
+                                discoveredTools = tools,
+                                creditBalanceText = balanceText ?: it.vidIqSession.creditBalanceText,
+                                lastError = toolsErr,
+                                connectedAtMillis = System.currentTimeMillis()
+                            ),
+                            creatorSnapshot = it.creatorSnapshot.copy(
+                                isDemoPreview = false,
+                                dataSourceLabel = if (nextConnState == VidIqConnectionState.CONNECTED)
+                                    "LIVE vidIQ MCP (OAuth Authorized)"
+                                else
+                                    "LIVE vidIQ MCP (Read-Only API Key Mode)"
+                            )
+                        )
+                    }
+                    if (!silent) showBanner("vidIQ MCP connected — discovered ${tools.size} live tool(s).")
+                }
+            }
+        }
+    }
+
+    fun disconnectVidIq() {
+        vidIqStore.disconnectAndClearAll()
+        _uiState.update {
+            it.copy(
+                pendingCreatorMutation = null,
+                vidIqSession = VidIqSessionStatus(),
+                creatorSnapshot = YouTubeCreatorSnapshot()
+            )
+        }
+        showBanner("vidIQ disconnected and all stored tokens cleared.")
+    }
+
+    fun runCreatorCategoryAction(category: McpToolCategory, query: String) {
+        val session = _uiState.value.vidIqSession
+        if (!session.isConnected) {
+            val prompt = when (category) {
+                McpToolCategory.ANALYTICS -> "Provide a clear YouTube channel growth audit checklist and top 5 metrics to track (growth rate, CTR, AVD, returning viewers, Shorts conversion)."
+                McpToolCategory.SEO -> "Provide a YouTube SEO audit checklist, 3 high-CTR title formulas, description template, and tag strategy for: ${query.ifBlank { "latest YouTube video" }}"
+                McpToolCategory.COMPETITORS -> "Suggest a practical YouTube competitor and trending outlier video research workflow for: ${query.ifBlank { "my niche" }}"
+                McpToolCategory.KEYWORDS -> "Generate 10 long-tail YouTube keyword ideas grouped by search intent for: ${query.ifBlank { "tech & AI tutorials" }}"
+                else -> "Help optimize my YouTube channel for: ${query.ifBlank { category.label }}"
+            }
+            runCreatorSeoAiFallback(prompt)
+            return
+        }
+        val tool = VidIqMcpClient.findBestTool(session.discoveredTools, category)
+        if (tool == null) {
+            _uiState.update {
+                it.copy(
+                    creatorSnapshot = it.creatorSnapshot.copy(
+                        liveReportText = "Your connected vidIQ MCP session did not advertise a \"${category.label}\" tool among its ${session.discoveredTools.size} discovered tools. Check the Discovered MCP Tools list below or tap Sync Tools."
+                    )
+                )
+            }
+            return
+        }
+        runCreatorDiscoveredTool(tool, query)
+    }
+
+    fun runCreatorDiscoveredTool(tool: McpToolInfo, query: String) {
+        val session = _uiState.value.vidIqSession
+        val args = JSONObject().apply {
+            if (query.isNotBlank()) {
+                val schemaLower = tool.inputSchemaJson.lowercase()
+                when {
+                    schemaLower.contains("\"query\"") -> put("query", query)
+                    schemaLower.contains("\"keyword\"") -> put("keyword", query)
+                    schemaLower.contains("\"topic\"") -> put("topic", query)
+                    schemaLower.contains("\"video_id\"") -> put("video_id", query)
+                    schemaLower.contains("\"videoid\"") -> put("videoId", query)
+                }
+            }
+        }
+        if (tool.isWriteOperation) {
+            if (!session.canMutateVideos) {
+                _uiState.update {
+                    it.copy(
+                        vidIqSession = it.vidIqSession.copy(
+                            lastError = "Read-only mode active: \"${tool.name}\" requires vidIQ OAuth browser authorization."
+                        )
+                    )
+                }
+                return
+            }
+            requestCreatorMutation(
+                PendingCreatorMutation(
+                    toolName = tool.name,
+                    humanTitle = "Confirm vidIQ Action: ${tool.name}",
+                    summary = "JARVIS will execute \"${tool.name}\" with arguments:\n${args.toString(2)}",
+                    argumentsJson = args.toString()
+                )
+            )
+            return
+        }
+        executeVidIqToolInternal(tool, args)
+    }
+
+    private fun executeVidIqToolInternal(tool: McpToolInfo, args: JSONObject) {
+        val session = _uiState.value.vidIqSession
+        val bearer = vidIqStore.loadActiveBearerToken()
+        _uiState.update { it.copy(isCreatorBusy = true) }
+        viewModelScope.launch {
+            val res = vidIqMcp.callTool(
+                endpointUrl = activeVidIqEndpoint(),
+                bearerToken = bearer,
+                sessionId = session.sessionId,
+                tool = tool,
+                arguments = args,
+                allowWriteOperations = session.canMutateVideos
+            )
+            when (res) {
+                is McpCallResult.Success -> {
+                    _uiState.update {
+                        it.copy(
+                            isCreatorBusy = false,
+                            vidIqSession = it.vidIqSession.copy(
+                                lastToolName = tool.name,
+                                lastToolOutput = res.textSummary,
+                                creditBalanceText = if (tool.category == McpToolCategory.BALANCE) res.textSummary.take(120) else it.vidIqSession.creditBalanceText,
+                                lastError = null
+                            ),
+                            creatorSnapshot = it.creatorSnapshot.copy(
+                                liveReportText = "[${tool.name}]\n\n${res.textSummary}",
+                                updatedAtMillis = System.currentTimeMillis()
+                            )
+                        )
+                    }
+                }
+                is McpCallResult.Error -> {
+                    _uiState.update {
+                        it.copy(
+                            isCreatorBusy = false,
+                            vidIqSession = it.vidIqSession.copy(lastError = res.message)
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun requestCreatorMutation(mutation: PendingCreatorMutation) {
+        _uiState.update { it.copy(pendingCreatorMutation = mutation) }
+    }
+
+    fun dismissCreatorMutation() {
+        _uiState.update { it.copy(pendingCreatorMutation = null) }
+    }
+
+    fun confirmCreatorMutation() {
+        val mutation = _uiState.value.pendingCreatorMutation ?: return
+        val session = _uiState.value.vidIqSession
+        _uiState.update { it.copy(pendingCreatorMutation = null) }
+        if (!session.canMutateVideos) {
+            showBanner("Cannot modify channel: connect vidIQ via OAuth (API-key mode is read-only).")
+            return
+        }
+        val tool = session.discoveredTools.firstOrNull { it.name == mutation.toolName }
+        if (tool == null) {
+            showBanner("No discovered vidIQ mutation tool named \"${mutation.toolName}\". Re-sync tools or complete draft in YouTube Studio.")
+            return
+        }
+        val args = runCatching { JSONObject(mutation.argumentsJson) }.getOrDefault(JSONObject())
+        executeVidIqToolInternal(tool, args)
+    }
+
+    fun runCreatorSeoAiFallback(prompt: String) {
+        _uiState.update { it.copy(isCreatorBusy = true) }
+        viewModelScope.launch {
+            val fullPrompt = "$prompt\n\nImportant: Do NOT invent private analytics numbers. Clearly label recommendations as AI strategy guidance until vidIQ / YouTube OAuth is connected."
+            when (val res = apiClient.sendChat(_uiState.value.settings.workerUrl, listOf(ChatMessage(role = ChatRole.USER, content = fullPrompt)), "auto")) {
+                is ApiResult.Success -> {
+                    _uiState.update {
+                        it.copy(
+                            isCreatorBusy = false,
+                            creatorSnapshot = it.creatorSnapshot.copy(
+                                liveReportText = "AI Strategy Guidance (Demo / Public Mode — connect vidIQ for real private analytics):\n\n${res.reply}",
+                                updatedAtMillis = System.currentTimeMillis()
+                            )
+                        )
+                    }
+                }
+                is ApiResult.Error -> {
+                    _uiState.update {
+                        it.copy(
+                            isCreatorBusy = false,
+                            vidIqSession = it.vidIqSession.copy(lastError = res.message)
+                        )
+                    }
+                }
+            }
+        }
     }
     // endregion
 

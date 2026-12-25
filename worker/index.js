@@ -114,7 +114,10 @@ export default {
         imageConfigured: Boolean(env.IMAGE_API_KEY || env.OPENAI_API_KEY || env.HF_API_KEY || env.AI),
         videoConfigured: Boolean(env.VIDEO_API_KEY),
         model3dConfigured: Boolean(env.MESHY_API_KEY || env.TRIPO_API_KEY),
-        version: "3.0"
+        vidiqMcpAdapter: true,
+        vidiqServerKeyConfigured: Boolean(env.VIDIQ_API_KEY),
+        radarConfigEndpoint: true,
+        version: "3.2"
       }, 200);
     }
 
@@ -145,6 +148,27 @@ export default {
     }
     if (url.pathname === "/v3/model3d") {
       return handleV3Model3DRequest(request, env, respond);
+    }
+
+    // --- Official vidIQ MCP backend adapter (strictly allowlisted, zero SSRF) ---
+    if (url.pathname === "/creator/mcp") {
+      return handleVidIqMcpProxy(request, env, respond);
+    }
+    if (url.pathname === "/creator/oauth/exchange") {
+      return handleVidIqOAuthExchange(request, env, respond);
+    }
+
+    // --- Global Radar map provider readiness (booleans only, never leaks API keys) ---
+    if (url.pathname === "/radar/config" && request.method === "GET") {
+      return respond({
+        status: "ok",
+        freeVectorProvider: "openfreemap",
+        freeTerrainProvider: "opentopomap",
+        freeSatelliteProvider: "eox-sentinel2",
+        freeWeatherTimezoneProvider: "open-meteo",
+        paidSatelliteConfigured: Boolean(env.MAPTILER_API_KEY || env.GOOGLE_MAPS_API_KEY || env.MAPBOX_ACCESS_TOKEN),
+        paidTerrain3dConfigured: Boolean(env.MAPTILER_API_KEY || env.GOOGLE_MAPS_API_KEY)
+      }, 200);
     }
 
     if (url.pathname !== "/chat") {
@@ -1740,5 +1764,128 @@ async function handleV3Model3DRequest(request, env, respond) {
 
   return respond({ error: "3D provider adapter ready for Meshy; Tripo async task polling requires webhook setup." }, 501);
 }
+
+// =========================================================================
+// Official vidIQ Remote MCP Adapter (v3.1)
+// Strictly forwards to https://mcp.vidiq.com/mcp (no arbitrary URLs / SSRF).
+// Server-side VIDIQ_API_KEY is optional read-only fallback; never exposed.
+// =========================================================================
+
+const VIDIQ_OFFICIAL_MCP_ENDPOINT = "https://mcp.vidiq.com/mcp";
+
+function isAllowedVidIqHttpsUrl(rawUrl) {
+  try {
+    const u = new URL(rawUrl);
+    if (u.protocol !== "https:") return false;
+    const host = u.hostname.toLowerCase();
+    return host === "vidiq.com" || host.endsWith(".vidiq.com");
+  } catch {
+    return false;
+  }
+}
+
+async function handleVidIqMcpProxy(request, env, respond) {
+  if (request.method !== "POST") {
+    return respond({ error: "POST method required." }, 405, { Allow: "POST, OPTIONS" });
+  }
+  const clientIp = request.headers.get("CF-Connecting-IP") || "unknown";
+  if (!checkRateLimit(clientIp)) {
+    return respond({ error: "Too many requests. Please wait a moment." }, 429, { "Retry-After": "60" });
+  }
+  const rawBody = await request.text().catch(() => "");
+  if (!rawBody || rawBody.length > 200_000) {
+    return respond({ error: "Invalid MCP JSON-RPC payload." }, 400);
+  }
+  const callerAuth = request.headers.get("Authorization") || "";
+  const sessionId = request.headers.get("Mcp-Session-Id") || "";
+  const authHeader = callerAuth.startsWith("Bearer ")
+    ? callerAuth
+    : (env.VIDIQ_API_KEY ? `Bearer ${env.VIDIQ_API_KEY}` : "");
+
+  if (!authHeader) {
+    return respond({ error: "vidIQ authorization required. Connect via OAuth or pass a Bearer token." }, 401);
+  }
+
+  // Enforce read-only when falling back to server-side VIDIQ_API_KEY
+  if (!callerAuth.startsWith("Bearer ") && env.VIDIQ_API_KEY) {
+    try {
+      const rpc = JSON.parse(rawBody);
+      const toolName = String(rpc?.params?.name || "").toLowerCase();
+      if (rpc?.method === "tools/call" && /(update|edit|publish|upload|schedule|delete|remove|modify)/.test(toolName)) {
+        return respond({ error: "Server API-key fallback is read-only; user OAuth required for mutations." }, 403);
+      }
+    } catch {
+      return respond({ error: "Malformed JSON-RPC request." }, 400);
+    }
+  }
+
+  try {
+    const outHeaders = {
+      "Content-Type": "application/json; charset=utf-8",
+      "Accept": "application/json, text/event-stream",
+      "Authorization": authHeader
+    };
+    if (sessionId) outHeaders["Mcp-Session-Id"] = sessionId;
+
+    const upstream = await fetch(VIDIQ_OFFICIAL_MCP_ENDPOINT, {
+      method: "POST",
+      headers: outHeaders,
+      body: rawBody
+    });
+    const text = await upstream.text();
+    const resHeaders = {
+      "Content-Type": upstream.headers.get("Content-Type") || "application/json; charset=utf-8",
+      "Cache-Control": "no-store",
+      "Access-Control-Allow-Origin": "*",
+      "X-Content-Type-Options": "nosniff"
+    };
+    const returnedSession = upstream.headers.get("Mcp-Session-Id");
+    if (returnedSession) resHeaders["Mcp-Session-Id"] = returnedSession;
+    return new Response(text, { status: upstream.status, headers: resHeaders });
+  } catch (err) {
+    return respond({ error: `vidIQ MCP relay failed: ${err?.message || "network error"}` }, 502);
+  }
+}
+
+async function handleVidIqOAuthExchange(request, env, respond) {
+  if (request.method !== "POST") {
+    return respond({ error: "POST method required." }, 405, { Allow: "POST, OPTIONS" });
+  }
+  let body;
+  try {
+    body = JSON.parse(await request.text());
+  } catch {
+    return respond({ error: "Invalid JSON payload." }, 400);
+  }
+  const tokenEndpoint = String(body?.token_endpoint || "");
+  if (!isAllowedVidIqHttpsUrl(tokenEndpoint)) {
+    return respond({ error: "Refusing token exchange: endpoint must be HTTPS *.vidiq.com." }, 400);
+  }
+  const params = new URLSearchParams();
+  params.set("grant_type", String(body?.grant_type || "authorization_code"));
+  if (body?.code) params.set("code", String(body.code));
+  if (body?.refresh_token) params.set("refresh_token", String(body.refresh_token));
+  if (body?.redirect_uri) params.set("redirect_uri", String(body.redirect_uri));
+  if (body?.code_verifier) params.set("code_verifier", String(body.code_verifier));
+  params.set("client_id", String(body?.client_id || env.VIDIQ_OAUTH_CLIENT_ID || ""));
+  if (env.VIDIQ_OAUTH_CLIENT_SECRET) {
+    params.set("client_secret", env.VIDIQ_OAUTH_CLIENT_SECRET);
+  }
+  try {
+    const r = await fetch(tokenEndpoint, {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded", "Accept": "application/json" },
+      body: params.toString()
+    });
+    const text = await r.text();
+    return new Response(text, {
+      status: r.status,
+      headers: { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store", "Access-Control-Allow-Origin": "*" }
+    });
+  } catch (err) {
+    return respond({ error: `OAuth exchange error: ${err?.message || "network error"}` }, 502);
+  }
+}
+
 
 

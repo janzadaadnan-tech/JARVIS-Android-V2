@@ -64,6 +64,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.jarvis.assistant.data.model.JarvisTab
 import com.jarvis.assistant.futuristic.FuturisticHubSheet
 import com.jarvis.assistant.v3.V3StudioSheet
+import com.jarvis.assistant.creator.YouTubeCreatorScreen
 import com.jarvis.assistant.quickaccess.JarvisQuickAccess
 import com.jarvis.assistant.ui.JarvisViewModel
 import com.jarvis.assistant.ui.components.ConfirmationDialog
@@ -85,6 +86,7 @@ import com.jarvis.assistant.voice.PendingVoiceCommand
 
 class MainActivity : ComponentActivity() {
     private val pendingLaunchAction = mutableStateOf<String?>(null)
+    private val pendingOAuthCallbackUri = mutableStateOf<android.net.Uri?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -99,7 +101,9 @@ class MainActivity : ComponentActivity() {
                     vm = vm,
                     state = state,
                     launchAction = pendingLaunchAction.value,
-                    onLaunchActionConsumed = { pendingLaunchAction.value = null }
+                    onLaunchActionConsumed = { pendingLaunchAction.value = null },
+                    oauthCallbackUri = pendingOAuthCallbackUri.value,
+                    onOAuthCallbackConsumed = { pendingOAuthCallbackUri.value = null }
                 )
             }
         }
@@ -135,6 +139,11 @@ class MainActivity : ComponentActivity() {
             pendingLaunchAction.value = action
             intent.removeExtra(JarvisQuickAccess.EXTRA_LAUNCH_ACTION)
         }
+        val data = intent.data
+        if (data != null && data.scheme == "jarvis" && data.host == "vidiq-callback") {
+            pendingOAuthCallbackUri.value = data
+            intent.data = null
+        }
     }
 }
 
@@ -143,7 +152,9 @@ private fun JarvisRootApp(
     vm: JarvisViewModel,
     state: com.jarvis.assistant.ui.JarvisUiState,
     launchAction: String? = null,
-    onLaunchActionConsumed: () -> Unit = {}
+    onLaunchActionConsumed: () -> Unit = {},
+    oauthCallbackUri: android.net.Uri? = null,
+    onOAuthCallbackConsumed: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val snackbarHostState = remember { SnackbarHostState() }
@@ -258,6 +269,12 @@ private fun JarvisRootApp(
             snackbarHostState.showSnackbar(msg)
             vm.dismissBanner()
         }
+    }
+
+    LaunchedEffect(oauthCallbackUri) {
+        val uri = oauthCallbackUri ?: return@LaunchedEffect
+        onOAuthCallbackConsumed()
+        vm.handleVidIqOAuthCallback(uri)
     }
 
     LaunchedEffect(launchAction) {
@@ -401,7 +418,8 @@ private fun JarvisRootApp(
                     onOpenTab = vm::selectTab,
                     onOpenCommandCenter = vm::openCommandCenter,
                     onOpenFuturisticSuite = { vm.openFuturisticSuite() },
-                    onOpenV3Studio = { vm.openV3Studio() }
+                    onOpenV3Studio = { vm.openV3Studio() },
+                    onOpenCreatorCenter = vm::openCreatorCenter
                 )
                 JarvisTab.CONTROLS -> ControlsScreen(
                     state = state,
@@ -418,7 +436,8 @@ private fun JarvisRootApp(
                     onLaunchApp = vm::launchApp,
                     onRefreshDevice = vm::refreshDeviceInfo,
                     onOpenFuturisticSuite = { vm.openFuturisticSuite() },
-                    onOpenV3Studio = { vm.openV3Studio() }
+                    onOpenV3Studio = { vm.openV3Studio() },
+                    onOpenCreatorCenter = vm::openCreatorCenter
                 )
                 JarvisTab.MEMORY -> MemoryScreen(
                     memories = state.memories,
@@ -455,6 +474,9 @@ private fun JarvisRootApp(
                     onGrantInstallPermission = vm::grantUpdateInstallPermission,
                     onOpenReleasesPage = vm::openReleasesPage,
                     onRefreshUpdatePermission = vm::refreshUpdateInstallPermission,
+                    onOpenCreatorCenter = vm::openCreatorCenter,
+                    onConnectVidIqOAuth = { vm.startVidIqOAuth(context) },
+                    onDisconnectVidIq = vm::disconnectVidIq,
                     onClearHistory = {
                         if (state.ownerSecurityConfig.biometricGateEnabled &&
                             state.biometricCapability == com.jarvis.assistant.security.BiometricCapability.READY
@@ -636,7 +658,8 @@ private fun JarvisRootApp(
             onUpdateAlertPrefs = vm::updateAlertPreferences,
             onAcknowledgeAlert = vm::acknowledgeTacticalAlert,
             onClearAcknowledgedAlerts = vm::clearAcknowledgedAlerts,
-            onTriggerTestAlert = vm::triggerTestTacticalAlert
+            onTriggerTestAlert = vm::triggerTestTacticalAlert,
+            workerBaseUrl = state.settings.workerUrl
         )
     }
 
@@ -704,6 +727,30 @@ private fun JarvisRootApp(
             onUpdateCodeProject = vm::updateCodeLabProject,
             onToggleFemaleVoice = vm::setFemaleVoiceEnabled,
             onPreviewFemaleVoice = vm::previewFemaleVoice
+        )
+    }
+
+    if (state.showCreatorCenter) {
+        YouTubeCreatorScreen(
+            session = state.vidIqSession,
+            snapshot = state.creatorSnapshot,
+            pendingMutation = state.pendingCreatorMutation,
+            isBusy = state.isCreatorBusy,
+            isListening = state.isListening,
+            audioLevel = state.audioLevel,
+            onClose = vm::closeCreatorCenter,
+            onMicClick = handleMicClick,
+            onStartVidIqOAuth = { vm.startVidIqOAuth(context) },
+            onConnectReadOnlyApiKey = vm::connectVidIqReadOnlyApiKey,
+            onToggleWorkerAdapter = vm::setVidIqUseWorkerAdapter,
+            onRefreshMcpTools = { vm.syncVidIqMcpTools(silent = false) },
+            onDisconnectVidIq = vm::disconnectVidIq,
+            onRunCategoryAction = vm::runCreatorCategoryAction,
+            onRunDiscoveredTool = vm::runCreatorDiscoveredTool,
+            onRequestMutation = vm::requestCreatorMutation,
+            onConfirmMutation = vm::confirmCreatorMutation,
+            onDismissMutation = vm::dismissCreatorMutation,
+            onRunSeoAiFallback = vm::runCreatorSeoAiFallback
         )
     }
 }
