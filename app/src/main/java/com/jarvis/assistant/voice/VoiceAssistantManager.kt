@@ -1,7 +1,9 @@
 package com.jarvis.assistant.voice
 
+import android.Manifest
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioManager
@@ -17,9 +19,15 @@ import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import androidx.annotation.RawRes
+import androidx.core.content.ContextCompat
 import com.jarvis.assistant.data.model.VoiceLanguage
 import com.jarvis.assistant.data.model.VoicePlaybackSource
 import com.jarvis.assistant.network.TtsResult
+import java.io.File
+import java.util.Locale
+import java.util.UUID
+import java.util.concurrent.atomic.AtomicInteger
+import kotlin.math.abs
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -30,11 +38,6 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.io.File
-import java.util.Locale
-import java.util.UUID
-import java.util.concurrent.atomic.AtomicInteger
-import kotlin.math.abs
 
 enum class VoiceSourcePlan {
     LOCAL_MP3,
@@ -286,7 +289,7 @@ class VoiceAssistantManager(
 
             try {
                 if (speechRecognizer == null) {
-                    speechRecognizer = SpeechRecognizer.createSpeechRecognizer(context.applicationContext)
+                    speechRecognizer = SpeechEngines.create(context.applicationContext)
                     speechRecognizer?.setRecognitionListener(recognitionListener)
                 }
 
@@ -928,6 +931,26 @@ class VoiceAssistantManager(
                 } finally {
                     speechRecognizer = null
                 }
+            }
+            if (error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS &&
+                ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
+                PackageManager.PERMISSION_GRANTED
+            ) {
+                try {
+                    speechRecognizer?.destroy()
+                } catch (_: Exception) {
+                } finally {
+                    speechRecognizer = null
+                }
+                onVoiceError(
+                    if (SpeechEngines.switchToNext(context.applicationContext)) {
+                        "That speech service refused. Switched to another one, tap the mic again."
+                    } else {
+                        "No speech service could use the microphone. Installed: " +
+                            SpeechEngines.installedNames(context.applicationContext)
+                    }
+                )
+                return
             }
             val message = when (error) {
                 SpeechRecognizer.ERROR_AUDIO -> "Audio recording error."

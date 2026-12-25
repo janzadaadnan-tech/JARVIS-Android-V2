@@ -266,7 +266,7 @@ class ContinuousListeningService : Service() {
                     destroySpeechRecognizer()
                 }
                 if (recognizer == null) {
-                    recognizer = SpeechRecognizer.createSpeechRecognizer(applicationContext).also {
+                    recognizer = SpeechEngines.create(applicationContext).also {
                         it.setRecognitionListener(listener)
                     }
                 } else {
@@ -466,6 +466,21 @@ class ContinuousListeningService : Service() {
 
             if (error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) {
                 restoreSystemStreams()
+                val appHasMic = ContextCompat.checkSelfPermission(
+                    this@ContinuousListeningService, Manifest.permission.RECORD_AUDIO
+                ) == PackageManager.PERMISSION_GRANTED
+                if (appHasMic) {
+                    // The speech service refused, not JARVIS: try another one and keep listening.
+                    destroySpeechRecognizer()
+                    if (SpeechEngines.switchToNext(applicationContext)) {
+                        scheduleRestart(400L)
+                    } else {
+                        _lastError.value = "No speech service could use the microphone. Installed: " +
+                            SpeechEngines.installedNames(applicationContext)
+                        returnToWakeWait(IDLE_RESTART_MS)
+                    }
+                    return
+                }
                 stateMachine.onMicPermissionMissing()
                 publishState(ListeningState.PERMISSION_REQUIRED)
                 _lastError.value = "Microphone permission is required for Hands-Free Mode."
