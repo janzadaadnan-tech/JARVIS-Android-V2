@@ -1328,7 +1328,8 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                                 text = result.reply,
                                 language = replyLang,
                                 messageId = activeMsgId,
-                                notifyFallback = true
+                                notifyFallback = true,
+                                allowLocalClipMatch = false
                             )
                         }
                     } else {
@@ -1384,9 +1385,10 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         )
         appendMessage(msg)
         if (speak && !isError && _uiState.value.settings.voiceOutputEnabled) {
+            val replyLang = LanguageDetector.detect(msg.content) ?: _uiState.value.settings.voiceLanguage
             voiceManager.speak(
                 text = msg.content,
-                language = _uiState.value.settings.voiceLanguage,
+                language = replyLang,
                 messageId = msg.id,
                 clipKey = msg.audioClipKey,
                 notifyFallback = true
@@ -1709,6 +1711,9 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             val health = apiClient.checkHealthDetailed(_uiState.value.settings.workerUrl)
             lastHealthStatus = health
+            if (showFeedback && health.reachable && health.ttsConfigured) {
+                voiceManager.resetDynamicTtsCooldown()
+            }
             val resultMessage = if (health.reachable) {
                 val base = "Connected (${health.httpCode}, ${health.latencyMs}ms): " +
                     "provider=${health.provider}, chat=${if (health.chatConfigured) "OK" else "OFF"}, " +
@@ -1757,6 +1762,13 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
             if (active == VoicePlaybackSource.CUSTOM_MP3 || active == VoicePlaybackSource.ELEVENLABS_TTS) {
                 voiceManager.stopSpeaking()
             }
+        } else if (!previous.customVoiceEnabled && next.customVoiceEnabled) {
+            if (_uiState.value.activeVoiceSource == VoicePlaybackSource.SYSTEM_TTS) {
+                voiceManager.stopSpeaking()
+            }
+            if (_uiState.value.femaleVoiceEnabled) {
+                voiceManager.setVoiceGender(false)
+            }
         }
         voiceManager.configureVoice(
             language = next.voiceLanguage,
@@ -1764,7 +1776,12 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
             pitch = next.speechPitch,
             useCustomVoice = next.customVoiceEnabled
         )
-        _uiState.update { it.copy(settings = next) }
+        _uiState.update {
+            it.copy(
+                settings = next,
+                femaleVoiceEnabled = if (!previous.customVoiceEnabled && next.customVoiceEnabled) false else it.femaleVoiceEnabled
+            )
+        }
         if (previous.voiceLanguage != next.voiceLanguage ||
             previous.wakeWordEnabled != next.wakeWordEnabled ||
             previous.wakeSoundFeedbackEnabled != next.wakeSoundFeedbackEnabled
@@ -1809,7 +1826,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
             VoiceLanguage.ROMAN_URDU -> "Assalam-o-Alaikum. JARVIS aap ki madad ke liye tayyar hai."
             VoiceLanguage.HI_IN -> "नमस्ते। जार्विस आपकी मदद के लिए तैयार है।"
         }
-        voiceManager.speak(sample, lang, notifyFallback = true)
+        voiceManager.speak(sample, lang, notifyFallback = true, allowLocalClipMatch = false)
     }
 
     fun updateWorkerUrl(rawUrl: String): Boolean {
@@ -2955,7 +2972,16 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun setFemaleVoiceEnabled(enabled: Boolean) {
+        val s = _uiState.value.settings
         voiceManager.setVoiceGender(enabled)
+        if (!enabled) {
+            voiceManager.configureVoice(
+                language = s.voiceLanguage,
+                rate = s.speechSpeed,
+                pitch = s.speechPitch,
+                useCustomVoice = s.customVoiceEnabled
+            )
+        }
         _uiState.update { it.copy(femaleVoiceEnabled = enabled) }
     }
 

@@ -39,14 +39,16 @@ object CustomVoiceCatalog {
         val normalized = normalize(text)
         if (normalized.isEmpty()) return null
 
-        // Exact or substring match against registered transcripts
+        // Exact match against registered transcripts
         allClips.firstOrNull { normalize(it.transcript) == normalized }?.let { return it }
 
-        // Support previous English welcome message or direct intro requests
-        if (normalized.startsWith("welcome back i am jarvis") ||
-            normalized.contains("main jarvis hoon aapka personal ai assistant") ||
-            normalized.contains("hello main jarvis hoon")
-        ) {
+        // Support dedicated short greeting variants only (never match long dynamic AI replies)
+        val isShortEnglishGreeting = normalized.length <= 120 &&
+            normalized.startsWith("welcome back i am jarvis")
+        val isShortIntroGreeting = normalized.length <= 260 &&
+            (normalized.startsWith("hello main jarvis hoon aapka personal ai assistant") ||
+                normalized.startsWith("main jarvis hoon aapka personal ai assistant"))
+        if (isShortEnglishGreeting || isShortIntroGreeting) {
             return welcomeClip
         }
 

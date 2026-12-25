@@ -171,7 +171,7 @@ fun SettingsScreen(
                     else -> "Plays jarvis_voice.mp3 for the greeting and calls dynamic ElevenLabs /tts on your Worker for chat replies (Android TTS fallback on error)."
                 }
                 ToggleRow(
-                    title = "Use ElevenLabs MP3 Voice",
+                    title = "Use ElevenLabs Dynamic Voice",
                     subtitle = customVoiceSubtitle,
                     checked = settings.customVoiceEnabled,
                     onCheckedChange = { enabled -> onUpdateSettings { it.copy(customVoiceEnabled = enabled) } }
@@ -181,8 +181,8 @@ fun SettingsScreen(
                     state.isSynthesizingVoice -> "Active Voice: Synthesizing ElevenLabs audio…"
                     state.isSpeaking && state.activeVoiceSource != com.jarvis.assistant.data.model.VoicePlaybackSource.NONE ->
                         "Active Voice: Playing ${state.activeVoiceSource.label}"
-                    !settings.customVoiceEnabled -> "Active Voice: Android TTS (Custom voice disabled)"
-                    state.workerTtsConfigured == true -> "Active Voice: ElevenLabs Local MP3 + Dynamic Worker TTS"
+                    !settings.customVoiceEnabled -> "Active Voice: Android TTS (ElevenLabs disabled)"
+                    state.workerTtsConfigured == true -> "Active Voice: Dynamic ElevenLabs TTS (greeting MP3 separate)"
                     else -> "Active Voice: Local Greeting MP3 + Android TTS Fallback"
                 }
                 Text(
@@ -190,6 +190,13 @@ fun SettingsScreen(
                     style = MaterialTheme.typography.bodySmall,
                     color = JarvisCyan
                 )
+                state.ttsNote?.takeIf { it.isNotBlank() }?.let { note ->
+                    Text(
+                        text = note,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
 
                 Text("Language", style = MaterialTheme.typography.titleSmall)
                 Row(
@@ -233,7 +240,7 @@ fun SettingsScreen(
                 ) {
                     Icon(Icons.Filled.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text("Play jarvis_voice.mp3")
+                    Text("Preview Greeting (jarvis_voice.mp3)")
                 }
 
                 OutlinedButton(
@@ -244,7 +251,7 @@ fun SettingsScreen(
                 ) {
                     Icon(Icons.AutoMirrored.Filled.VolumeUp, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text("Test TTS Fallback")
+                    Text("Test Dynamic Voice / TTS")
                 }
 
                 ToggleRow(

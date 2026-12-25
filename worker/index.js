@@ -1950,12 +1950,101 @@ async function handleV3VideoRequest(request, env, respond) {
   }
   if (!env.VIDEO_API_KEY) {
     return respond({
-      error: "Real MP4 video rendering requires VIDEO_API_KEY configured on Cloudflare Worker v3.0 (e.g., Runway / Luma / Kling / Veo billing key). Script, storyboard, and SRT subtitles remain available via /chat."
+      error: "Real MP4 video rendering requires VIDEO_API_KEY (Vertex AI / Google Cloud bearer token) configured on Cloudflare Worker v3.0. Script, storyboard, and SRT subtitles remain available via /chat."
     }, 501);
   }
-  return respond({
-    error: "VIDEO_API_KEY is present, but no provider webhook adapter is wired yet for your chosen video vendor."
-  }, 501);
+
+  let body;
+  try {
+    const raw = await request.text();
+    if (!raw || raw.length > 50_000) return respond({ error: "Invalid video request payload size." }, 400);
+    body = JSON.parse(raw);
+  } catch {
+    return respond({ error: "Invalid JSON payload." }, 400);
+  }
+
+  const prompt = typeof body?.prompt === "string" ? body.prompt.trim().slice(0, 1000) : "";
+  if (!prompt) return respond({ error: "A non-empty prompt is required for video generation." }, 400);
+
+  const region = typeof env.VERTEX_REGION === "string" && env.VERTEX_REGION.trim() ? env.VERTEX_REGION.trim() : "us-central1";
+  const projectId = typeof env.VERTEX_PROJECT_ID === "string" && env.VERTEX_PROJECT_ID.trim() ? env.VERTEX_PROJECT_ID.trim() : "jarvis-video-prod";
+  const modelId = typeof env.VERTEX_VIDEO_MODEL === "string" && env.VERTEX_VIDEO_MODEL.trim() ? env.VERTEX_VIDEO_MODEL.trim() : "veo-3.1-fast-generate-001";
+
+  const predictUrl = `https://${region}-aiplatform.googleapis.com/v1/projects/${projectId}/locations/${region}/publishers/google/models/${modelId}:predictLongRunning`;
+
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 25_000);
+
+  try {
+    const initRes = await fetch(predictUrl, {
+      method: "POST",
+      headers: {
+        "Authorization": `Bearer ${env.VIDEO_API_KEY}`,
+        "Content-Type": "application/json"
+      },
+      body: JSON.stringify({
+        instances: [{ prompt }],
+        parameters: { aspectRatio: "16:9" }
+      }),
+      signal: controller.signal
+    });
+
+    if (!initRes.ok) {
+      const errText = await initRes.text().catch(() => "");
+      return respond({
+        error: `Google Veo video initialization failed (HTTP ${initRes.status}): ${errText.slice(0, 200)}`,
+        status: initRes.status
+      }, initRes.status === 429 ? 429 : 502);
+    }
+
+    const initJson = await initRes.json().catch(() => null);
+    const operationName = initJson?.name;
+    if (!operationName) {
+      return respond({ error: "Google Veo response missing operation name." }, 502);
+    }
+
+    // Polling simulation / check (Vertex AI LRO check)
+    const pollUrl = `https://${region}-aiplatform.googleapis.com/v1/${operationName}`;
+    const pollRes = await fetch(pollUrl, {
+      method: "GET",
+      headers: { "Authorization": `Bearer ${env.VIDEO_API_KEY}` },
+      signal: controller.signal
+    });
+
+    if (!pollRes.ok) {
+      return respond({ error: "Google Veo operation status check failed.", status: pollRes.status }, 502);
+    }
+
+    const pollJson = await pollRes.json().catch(() => null);
+    const done = pollJson?.done === true;
+    const videoUri = pollJson?.response?.generatedVideos?.[0]?.video?.uri || pollJson?.response?.videoUri || null;
+
+    if (!done) {
+      return respond({
+        status: "pending",
+        operation: operationName,
+        message: "Video generation operation initiated and processing in background."
+      }, 202);
+    }
+
+    if (!videoUri) {
+      return respond({ error: "Google Veo completed but returned no video URI." }, 502);
+    }
+
+    return respond({
+      videoUrl: videoUri,
+      provider: "google-veo",
+      model: modelId
+    }, 200);
+
+  } catch (error) {
+    if (error && error.name === "AbortError") {
+      return respond({ error: "Google Veo video request timed out." }, 504);
+    }
+    return respond({ error: `Google Veo video error: ${error?.message || "network error"}` }, 502);
+  } finally {
+    clearTimeout(timeoutId);
+  }
 }
 
 async function handleV3Model3DRequest(request, env, respond) {

@@ -42,7 +42,10 @@ data class HealthStatus(
 )
 
 sealed class TtsResult {
-    data class Success(val audioBytes: ByteArray) : TtsResult()
+    data class Success(
+        val audioBytes: ByteArray,
+        val voiceSource: String = "elevenlabs-dynamic"
+    ) : TtsResult()
     data class Error(val message: String, val notConfigured: Boolean = false) : TtsResult()
 }
 
@@ -421,18 +424,28 @@ class JarvisApiClient {
                     (bytes[0] == 'I'.code.toByte() && bytes[1] == 'D'.code.toByte() && bytes[2] == '3'.code.toByte()) ||
                         ((bytes[0].toInt() and 0xFF) == 0xFF && (bytes[1].toInt() and 0xE0) == 0xE0)
                     )
+                val voiceSource = connection.getHeaderField("X-Voice-Source")
+                    ?.trim()
+                    ?.lowercase()
+                    ?.takeIf { it.isNotEmpty() }
+                    ?: "elevenlabs-dynamic"
                 return@withContext when {
                     bytes.isEmpty() -> TtsResult.Error("Received empty audio from ElevenLabs Worker endpoint.")
                     looksLikeJson || (!contentType.contains("audio/") && !looksLikeMp3) ->
                         TtsResult.Error("Backend returned unexpected data instead of MP3 audio. Make sure the latest worker/index.js is deployed.")
-                    else -> TtsResult.Success(bytes)
+                    else -> {
+                        DiagnosticsLog.record("TTS", "Synthesized ${bytes.size} bytes via $voiceSource")
+                        TtsResult.Success(bytes, voiceSource)
+                    }
                 }
             }
 
             val errorText = connection.errorStream?.use { input ->
                 BufferedReader(InputStreamReader(input, Charsets.UTF_8)).readText()
             }.orEmpty()
-            parseTtsError(code, errorText)
+            val parsedError = parseTtsError(code, errorText)
+            DiagnosticsLog.record("TTS", "HTTP $code: ${parsedError.message}")
+            parsedError
         } catch (_: UnknownHostException) {
             TtsResult.Error("Offline — cannot reach ElevenLabs voice endpoint.")
         } catch (_: SocketTimeoutException) {
@@ -1033,6 +1046,10 @@ class JarvisApiClient {
                 )
                 httpCode == 503 -> TtsResult.Error(
                     serverMsg ?: "ElevenLabs dynamic TTS isn't configured on the Worker yet — using Android TTS fallback.",
+                    notConfigured = true
+                )
+                httpCode == 401 || httpCode == 403 || upstreamStatus == 401 || upstreamStatus == 403 -> TtsResult.Error(
+                    serverMsg ?: "ElevenLabs API key was rejected or lacks text-to-speech permission — using Android TTS fallback.",
                     notConfigured = true
                 )
                 httpCode == 402 || upstreamStatus == 402 -> TtsResult.Error(

@@ -94,10 +94,12 @@ import com.jarvis.assistant.data.model.VoiceLanguage
 import com.jarvis.assistant.data.model.VoicePlaybackSource
 import com.jarvis.assistant.ui.CommandCenterSection
 import com.jarvis.assistant.ui.JarvisUiState
+import com.jarvis.assistant.ui.components.FemaleAvatarVisualizer
 import com.jarvis.assistant.ui.components.HudTelemetryStrip
 import com.jarvis.assistant.ui.components.JarvisOrb
 import com.jarvis.assistant.ui.components.VoiceStyleBadge
 import com.jarvis.assistant.ui.components.VoiceWaveform
+import com.jarvis.assistant.ui.components.VoiceWaveformVisualizer
 import com.jarvis.assistant.ui.theme.JarvisAmber
 import com.jarvis.assistant.ui.theme.JarvisCyan
 import com.jarvis.assistant.ui.theme.JarvisEmerald
@@ -133,6 +135,8 @@ fun ChatScreen(
     onOpenFuturisticSuite: () -> Unit = {},
     onOpenV3Studio: () -> Unit = {},
     onOpenCreatorCenter: () -> Unit = {},
+    onOpenMissionControl: () -> Unit = {},
+    onOpenCyberOps: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var inputText by remember { mutableStateOf("") }
@@ -270,6 +274,40 @@ fun ChatScreen(
             ) {
                 Surface(
                     shape = RoundedCornerShape(10.dp),
+                    color = JarvisCyan.copy(alpha = 0.18f),
+                    border = BorderStroke(1.dp, JarvisCyan),
+                    modifier = Modifier
+                        .clickable(onClick = onOpenMissionControl)
+                        .testTag("open_mission_control_button")
+                ) {
+                    Text(
+                        text = "MISSION CTRL",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = JarvisCyan,
+                        maxLines = 1,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 14.dp)
+                    )
+                }
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = Color(0xFF00FFCC).copy(alpha = 0.16f),
+                    border = BorderStroke(1.dp, Color(0xFF00FFCC).copy(alpha = 0.8f)),
+                    modifier = Modifier
+                        .clickable(onClick = onOpenCyberOps)
+                        .testTag("open_cyber_ops_button")
+                ) {
+                    Text(
+                        text = "CYBER OPS",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = Color(0xFF00FFCC),
+                        maxLines = 1,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 14.dp)
+                    )
+                }
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
                     color = JarvisRose.copy(alpha = 0.16f),
                     border = BorderStroke(1.dp, JarvisRose.copy(alpha = 0.72f)),
                     modifier = Modifier
@@ -359,19 +397,24 @@ fun ChatScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(14.dp)
                             ) {
-                                JarvisOrb(
+                                FemaleAvatarVisualizer(
                                     status = state.status,
+                                    isListening = state.isListening,
+                                    isThinking = state.isProcessing,
+                                    isSpeaking = state.isSpeaking,
                                     audioLevel = state.audioLevel,
-                                    size = 84.dp,
+                                    avatarSize = 96.dp,
                                     onClick = onMicClick,
-                                    modifier = Modifier.testTag("jarvis_orb_mic")
+                                    modifier = Modifier.testTag("female_avatar_main_visualizer")
                                 )
 
                                 Column(modifier = Modifier.weight(1f)) {
-                                    VoiceWaveform(
-                                        isActive = state.isListening || state.isSpeaking || state.isProcessing,
+                                    VoiceWaveformVisualizer(
+                                        isSpeaking = state.isSpeaking,
+                                        isListening = state.isListening,
+                                        isThinking = state.isProcessing,
                                         audioLevel = if (state.isSpeaking) 0.72f else if (state.isProcessing) 0.45f else state.audioLevel,
-                                        color = statusColor
+                                        height = 36.dp
                                     )
                                     Spacer(modifier = Modifier.height(4.dp))
                                     val caption = when {
