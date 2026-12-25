@@ -39,6 +39,8 @@ class JarvisRepository(context: Context) {
             speechSpeed = settingsPrefs.getFloat(KEY_SPEECH_SPEED, 1.0f).coerceIn(0.6f, 1.6f),
             speechPitch = settingsPrefs.getFloat(KEY_SPEECH_PITCH, 1.0f).coerceIn(0.7f, 1.4f),
             continuousListeningEnabled = settingsPrefs.getBoolean(KEY_CONTINUOUS_LISTEN, false),
+            wakeWordEnabled = settingsPrefs.getBoolean(KEY_WAKE_WORD_ENABLED, true),
+            wakeSoundFeedbackEnabled = settingsPrefs.getBoolean(KEY_WAKE_SOUND_FEEDBACK, true),
             oledBlackTheme = settingsPrefs.getBoolean(KEY_OLED_THEME, false),
             notificationsEnabled = settingsPrefs.getBoolean(KEY_NOTIFICATIONS, true),
             workerUrl = safeUrl
@@ -54,6 +56,8 @@ class JarvisRepository(context: Context) {
             .putFloat(KEY_SPEECH_SPEED, settings.speechSpeed.coerceIn(0.6f, 1.6f))
             .putFloat(KEY_SPEECH_PITCH, settings.speechPitch.coerceIn(0.7f, 1.4f))
             .putBoolean(KEY_CONTINUOUS_LISTEN, settings.continuousListeningEnabled)
+            .putBoolean(KEY_WAKE_WORD_ENABLED, settings.wakeWordEnabled)
+            .putBoolean(KEY_WAKE_SOUND_FEEDBACK, settings.wakeSoundFeedbackEnabled)
             .putBoolean(KEY_OLED_THEME, settings.oledBlackTheme)
             .putBoolean(KEY_NOTIFICATIONS, settings.notificationsEnabled)
             .putString(KEY_WORKER_URL, safeUrl)
@@ -295,6 +299,8 @@ class JarvisRepository(context: Context) {
         private const val KEY_SPEECH_SPEED = "speech_speed"
         private const val KEY_SPEECH_PITCH = "speech_pitch"
         private const val KEY_CONTINUOUS_LISTEN = "continuous_listen"
+        private const val KEY_WAKE_WORD_ENABLED = "wake_word_enabled"
+        private const val KEY_WAKE_SOUND_FEEDBACK = "wake_sound_feedback"
         private const val KEY_OLED_THEME = "oled_theme"
         private const val KEY_NOTIFICATIONS = "notifications_enabled"
         private const val KEY_WORKER_URL = "worker_url"

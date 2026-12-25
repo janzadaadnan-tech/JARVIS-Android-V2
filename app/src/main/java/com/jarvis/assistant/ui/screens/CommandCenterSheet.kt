@@ -22,6 +22,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.AccessibilityNew
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.CheckCircle
@@ -30,7 +31,6 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Error
 import androidx.compose.material.icons.filled.Fingerprint
 import androidx.compose.material.icons.filled.Home
-import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Screenshot
 import androidx.compose.material.icons.filled.Search
@@ -104,6 +104,8 @@ fun CommandCenterSheet(
     onTestBiometricPrompt: () -> Unit,
     onUpdateVoiceConsent: (Boolean) -> Unit,
     onEnrollPassphrase: (String) -> Unit,
+    onVerifyPassphrase: (String) -> Boolean = { false },
+    onClearPassphrase: () -> Unit = {},
     onAddTrustedContact: (String, String) -> Unit,
     onRemoveTrustedContact: (String) -> Unit,
     onPrepareSos: (String, Boolean) -> Unit,
@@ -209,6 +211,8 @@ fun CommandCenterSheet(
                             onTestBiometricPrompt = onTestBiometricPrompt,
                             onUpdateVoiceConsent = onUpdateVoiceConsent,
                             onEnrollPassphrase = onEnrollPassphrase,
+                            onVerifyPassphrase = onVerifyPassphrase,
+                            onClearPassphrase = onClearPassphrase,
                             onAddTrustedContact = onAddTrustedContact,
                             onRemoveTrustedContact = onRemoveTrustedContact,
                             onPrepareSos = onPrepareSos,
@@ -398,15 +402,25 @@ private fun MissionAndIntelContent(
                             .padding(vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(Icons.Filled.OpenInNew, contentDescription = null, tint = JarvisCyan, modifier = Modifier.size(14.dp))
+                        Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = "Open source link", tint = JarvisCyan, modifier = Modifier.size(14.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text(
-                            text = src.title,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.primary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = src.title,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.primary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            src.publishedAt?.takeIf { it.isNotBlank() }?.let { pubDate ->
+                                Text(
+                                    text = pubDate,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -468,6 +482,21 @@ private fun VisionContent(
                 label = { Text("What should JARVIS look for? (Optional)") },
                 modifier = Modifier.fillMaxWidth().testTag("vision_prompt_input")
             )
+            Spacer(Modifier.height(6.dp))
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                val quickPrompts = listOf(
+                    "Summarize" to "Summarize what is on this screen clearly and list key actions.",
+                    "Read Text" to "Extract and transcribe all readable text clearly.",
+                    "Explain Error" to "Explain any error or warning shown and suggest how to fix it."
+                )
+                items(quickPrompts) { (label, promptText) ->
+                    FilterChip(
+                        selected = visionPrompt == promptText,
+                        onClick = { visionPrompt = promptText },
+                        label = { Text(label) }
+                    )
+                }
+            }
             Spacer(Modifier.height(10.dp))
             Button(
                 onClick = { onCaptureCameraVision(visionPrompt) },
@@ -530,12 +559,15 @@ private fun SecurityAndEmergencyContent(
     onTestBiometricPrompt: () -> Unit,
     onUpdateVoiceConsent: (Boolean) -> Unit,
     onEnrollPassphrase: (String) -> Unit,
+    onVerifyPassphrase: (String) -> Boolean,
+    onClearPassphrase: () -> Unit,
     onAddTrustedContact: (String, String) -> Unit,
     onRemoveTrustedContact: (String) -> Unit,
     onPrepareSos: (String, Boolean) -> Unit,
     onRequestLocationPermission: () -> Unit
 ) {
     var passInput by remember { mutableStateOf("") }
+    var passVerifyResult by remember { mutableStateOf<String?>(null) }
     var contactName by remember { mutableStateOf("") }
     var contactPhone by remember { mutableStateOf("") }
     var sosNote by remember { mutableStateOf("") }
@@ -598,15 +630,49 @@ private fun SecurityAndEmergencyContent(
                 modifier = Modifier.fillMaxWidth()
             )
             Spacer(Modifier.height(6.dp))
-            OutlinedButton(
-                onClick = {
-                    onEnrollPassphrase(passInput)
-                    passInput = ""
-                },
-                enabled = passInput.length >= 4,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Text("Save Encrypted Passphrase")
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(
+                    onClick = {
+                        onEnrollPassphrase(passInput)
+                        passInput = ""
+                        passVerifyResult = null
+                    },
+                    enabled = passInput.length >= 4,
+                    modifier = Modifier.weight(1f).testTag("save_passphrase_button")
+                ) {
+                    Text("Save Passphrase")
+                }
+                if (state.ownerSecurityConfig.hasPassphraseFallback) {
+                    OutlinedButton(
+                        onClick = {
+                            val ok = onVerifyPassphrase(passInput)
+                            passVerifyResult = if (ok) "Passphrase verified." else "Passphrase did not match."
+                            passInput = ""
+                        },
+                        enabled = passInput.isNotEmpty(),
+                        modifier = Modifier.weight(1f).testTag("verify_passphrase_button")
+                    ) {
+                        Text("Verify")
+                    }
+                }
+            }
+            if (state.ownerSecurityConfig.hasPassphraseFallback) {
+                TextButton(
+                    onClick = {
+                        onClearPassphrase()
+                        passVerifyResult = null
+                    },
+                    modifier = Modifier.testTag("clear_passphrase_button")
+                ) {
+                    Text("Clear Saved Passphrase", color = JarvisRose)
+                }
+            }
+            passVerifyResult?.let { msg ->
+                Text(
+                    text = msg,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (msg.contains("verified", ignoreCase = true)) JarvisEmerald else JarvisRose
+                )
             }
         }
 
@@ -833,7 +899,7 @@ private fun SmartHomeAndIntegrationsContent(
                 onClick = onOpenYouTubeStudio,
                 modifier = Modifier.fillMaxWidth().testTag("open_youtube_studio_button")
             ) {
-                Icon(Icons.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
+                Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(Modifier.width(8.dp))
                 Text("Open YouTube Studio")
             }

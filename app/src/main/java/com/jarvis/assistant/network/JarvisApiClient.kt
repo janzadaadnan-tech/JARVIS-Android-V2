@@ -47,7 +47,8 @@ sealed class TtsResult {
 
 data class IntelSource(
     val title: String,
-    val url: String
+    val url: String,
+    val publishedAt: String? = null
 )
 
 data class WeatherReport(
@@ -75,7 +76,9 @@ sealed class IntelResult {
         val weather: WeatherReport?,
         val headlines: String,
         val sources: List<IntelSource>,
-        val generatedAt: String? = null
+        val generatedAt: String? = null,
+        val weatherError: String? = null,
+        val newsError: String? = null
     ) : IntelResult()
     data class Error(val message: String, val endpointMissing: Boolean = false) : IntelResult()
 }
@@ -632,11 +635,16 @@ class JarvisApiClient {
                 }
                 "briefing" -> {
                     val weather = json.optJSONObject("weather")?.let { parseWeatherObject(it) }
-                    val headlines = json.optString("headlines").trim()
-                        .ifEmpty { json.optString("reply").trim() }
+                    val headlines = json.takeIf { !it.isNull("headlines") }?.optString("headlines")?.trim().orEmpty()
+                        .ifEmpty { json.takeIf { !it.isNull("news") }?.optString("news")?.trim().orEmpty() }
+                        .ifEmpty { json.takeIf { !it.isNull("reply") }?.optString("reply")?.trim().orEmpty() }
                     val generatedAt = json.takeIf { !it.isNull("generatedAt") }
                         ?.optString("generatedAt")?.trim()?.takeIf { it.isNotEmpty() }
-                    IntelResult.Briefing(weather, headlines, sources, generatedAt)
+                    val weatherError = json.takeIf { !it.isNull("weatherError") }
+                        ?.optString("weatherError")?.trim()?.takeIf { it.isNotEmpty() }
+                    val newsError = json.takeIf { !it.isNull("newsError") }
+                        ?.optString("newsError")?.trim()?.takeIf { it.isNotEmpty() }
+                    IntelResult.Briefing(weather, headlines, sources, generatedAt, weatherError, newsError)
                 }
                 else -> {
                     val answer = json.optString("reply").trim()
@@ -659,7 +667,9 @@ class JarvisApiClient {
                 if (!url.startsWith("https://", ignoreCase = true)) continue
                 if (!seen.add(url.lowercase())) continue
                 val title = obj.optString("title").trim().ifEmpty { url }
-                out.add(IntelSource(title = title.take(120), url = url))
+                val publishedAt = obj.takeIf { !it.isNull("publishedAt") }
+                    ?.optString("publishedAt")?.trim()?.takeIf { it.isNotEmpty() }
+                out.add(IntelSource(title = title.take(120), url = url, publishedAt = publishedAt))
             }
             return out
         }
@@ -667,6 +677,9 @@ class JarvisApiClient {
         private fun parseWeatherObject(obj: JSONObject): WeatherReport? {
             val location = obj.optString("location").trim()
             if (location.isEmpty() || !obj.has("temperatureC")) return null
+            val sourceUrl = (obj.takeIf { !it.isNull("sourceUrl") }?.optString("sourceUrl")
+                ?: obj.takeIf { !it.isNull("source") }?.optString("source"))
+                ?.trim()?.takeIf { it.startsWith("https://", ignoreCase = true) }
             return WeatherReport(
                 locationLabel = location,
                 temperatureC = obj.optDouble("temperatureC", 0.0),
@@ -677,8 +690,7 @@ class JarvisApiClient {
                 lowC = if (obj.has("lowC") && !obj.isNull("lowC")) obj.optDouble("lowC") else null,
                 rainChancePercent = if (obj.has("rainChancePercent") && !obj.isNull("rainChancePercent")) obj.optInt("rainChancePercent") else null,
                 condition = obj.optString("condition").trim().ifEmpty { "Unknown" },
-                sourceUrl = obj.takeIf { !it.isNull("sourceUrl") }?.optString("sourceUrl")
-                    ?.trim()?.takeIf { it.startsWith("https://", ignoreCase = true) }
+                sourceUrl = sourceUrl
             )
         }
 

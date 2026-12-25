@@ -98,6 +98,8 @@ data class AppSettings(
     val speechSpeed: Float = 1.0f,
     val speechPitch: Float = 1.0f,
     val continuousListeningEnabled: Boolean = false,
+    val wakeWordEnabled: Boolean = true,
+    val wakeSoundFeedbackEnabled: Boolean = true,
     val oledBlackTheme: Boolean = false,
     val notificationsEnabled: Boolean = true,
     val workerUrl: String = com.jarvis.assistant.config.JarvisConfig.DEFAULT_WORKER_URL

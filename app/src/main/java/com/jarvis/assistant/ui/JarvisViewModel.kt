@@ -67,6 +67,7 @@ import com.jarvis.assistant.update.ReleaseInfo
 import com.jarvis.assistant.vision.VisionCaptureHelper
 import com.jarvis.assistant.voice.ContinuousListeningService
 import com.jarvis.assistant.voice.CustomVoiceCatalog
+import com.jarvis.assistant.voice.ListeningState
 import com.jarvis.assistant.voice.PendingVoiceCommand
 import com.jarvis.assistant.voice.VoiceAssistantManager
 import com.jarvis.assistant.voice.VoiceStyle
@@ -136,6 +137,8 @@ data class JarvisUiState(
     val ttsNote: String? = null,
     val continuousServiceRunning: Boolean = false,
     val wakeWordAwake: Boolean = false,
+    val listeningState: ListeningState = ListeningState.IDLE,
+    val listeningEngineMode: String = "Inactive",
     val batteryOptimizationIgnored: Boolean = true,
     val pendingConfirmation: PendingConfirmation? = null,
     val bannerMessage: String? = null,
@@ -328,11 +331,13 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     private fun observeVoiceFlows() {
         viewModelScope.launch {
             voiceManager.isListening.collect { listening ->
+                ContinuousListeningService.notifyManualMicActive(listening)
                 _uiState.update { it.copy(isListening = listening, status = computeStatus(it.copy(isListening = listening))) }
             }
         }
         viewModelScope.launch {
             voiceManager.isSpeaking.collect { speaking ->
+                ContinuousListeningService.notifyTtsSpeaking(speaking)
                 _uiState.update { it.copy(isSpeaking = speaking, status = computeStatus(it.copy(isSpeaking = speaking))) }
             }
         }
@@ -382,6 +387,16 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             ContinuousListeningService.isAwakeForCommand.collect { awake ->
                 _uiState.update { it.copy(wakeWordAwake = awake) }
+            }
+        }
+        viewModelScope.launch {
+            ContinuousListeningService.listeningState.collect { lState ->
+                _uiState.update { it.copy(listeningState = lState) }
+            }
+        }
+        viewModelScope.launch {
+            ContinuousListeningService.engineMode.collect { mode ->
+                _uiState.update { it.copy(listeningEngineMode = mode) }
             }
         }
         viewModelScope.launch {
@@ -490,9 +505,15 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     fun toggleContinuousListening(enable: Boolean) {
         val context = getApplication<Application>()
         if (enable) {
-            ContinuousListeningService.start(context, _uiState.value.settings.voiceLanguage.code)
+            val s = _uiState.value.settings
+            ContinuousListeningService.start(
+                context = context,
+                languageCode = s.voiceLanguage.code,
+                wakeWordEnabled = s.wakeWordEnabled,
+                soundFeedbackEnabled = s.wakeSoundFeedbackEnabled
+            )
             updateSettings { it.copy(continuousListeningEnabled = true) }
-            showBanner("Continuous listening started with a visible notification.")
+            showBanner("Hands-Free Mode started with a visible microphone notification.")
             if (!android.provider.Settings.canDrawOverlays(context)) {
                 // Needed so voice commands open YouTube/apps directly while JARVIS is in the background.
                 val overlayIntent = android.content.Intent(
@@ -505,8 +526,45 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         } else {
             ContinuousListeningService.stop(context)
             updateSettings { it.copy(continuousListeningEnabled = false) }
-            showBanner("Continuous listening stopped.")
+            showBanner("Hands-Free Mode stopped.")
         }
+    }
+
+    fun setWakeWordEnabled(enabled: Boolean) {
+        updateSettings { it.copy(wakeWordEnabled = enabled) }
+        showBanner(
+            if (enabled) "Wake word \"Jarvis\" detection enabled."
+            else "Wake word detection paused."
+        )
+    }
+
+    fun setWakeSoundFeedbackEnabled(enabled: Boolean) {
+        updateSettings { it.copy(wakeSoundFeedbackEnabled = enabled) }
+        showBanner(
+            if (enabled) "Single wake confirmation chime enabled."
+            else "Silent wake activation enabled."
+        )
+    }
+
+    fun restartListeningService() {
+        val context = getApplication<Application>()
+        val s = _uiState.value.settings
+        if (androidx.core.content.ContextCompat.checkSelfPermission(
+                context,
+                android.Manifest.permission.RECORD_AUDIO
+            ) != android.content.pm.PackageManager.PERMISSION_GRANTED
+        ) {
+            showBanner("Grant Microphone permission first to restart Hands-Free Mode.")
+            return
+        }
+        ContinuousListeningService.restart(
+            context = context,
+            languageCode = s.voiceLanguage.code,
+            wakeWordEnabled = s.wakeWordEnabled,
+            soundFeedbackEnabled = s.wakeSoundFeedbackEnabled
+        )
+        updateSettings { it.copy(continuousListeningEnabled = true) }
+        showBanner("Restarting Hands-Free listening service…")
     }
     // endregion
 
@@ -1363,6 +1421,17 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
             useCustomVoice = next.customVoiceEnabled
         )
         _uiState.update { it.copy(settings = next) }
+        if (previous.voiceLanguage != next.voiceLanguage ||
+            previous.wakeWordEnabled != next.wakeWordEnabled ||
+            previous.wakeSoundFeedbackEnabled != next.wakeSoundFeedbackEnabled
+        ) {
+            ContinuousListeningService.updatePreferences(
+                context = getApplication(),
+                languageCode = next.voiceLanguage.code,
+                wakeWordEnabled = next.wakeWordEnabled,
+                soundFeedbackEnabled = next.wakeSoundFeedbackEnabled
+            )
+        }
         if (!previous.customVoiceEnabled && next.customVoiceEnabled) {
             pingBackendHealth()
         }
@@ -1641,6 +1710,12 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     fun verifyOwnerPassphrase(passphrase: String): Boolean =
         ownerSecurityManager.verifyPassphrase(passphrase)
 
+    fun clearOwnerPassphrase() {
+        ownerSecurityManager.clearPassphrase()
+        _uiState.update { it.copy(ownerSecurityConfig = ownerSecurityManager.loadConfig()) }
+        showBanner("Owner fallback passphrase cleared.")
+    }
+
     fun addTrustedContact(name: String, phone: String) {
         val cleanName = name.trim()
         val cleanPhone = phone.trim()
@@ -1741,7 +1816,10 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                         )
                     }
                     val sourceFooter = if (res.sources.isNotEmpty()) {
-                        "\n\nSources:\n" + res.sources.take(4).joinToString("\n") { "• ${it.title}: ${it.url}" }
+                        "\n\nSources:\n" + res.sources.take(4).joinToString("\n") {
+                            val dateSuffix = it.publishedAt?.takeIf { d -> d.isNotBlank() }?.let { d -> " ($d)" } ?: ""
+                            "• ${it.title}$dateSuffix: ${it.url}"
+                        }
                     } else ""
                     appendAssistantReply(res.answer + sourceFooter)
                 }
@@ -1766,10 +1844,22 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                 withContext(Dispatchers.IO) { DailyIntelligenceEngine.readUpcomingEvents(app) }
             } else emptyList()
             val briefingRes = apiClient.fetchDailyBriefing(stateSnap.settings.workerUrl, city)
-            val weather = (briefingRes as? IntelResult.Briefing)?.weather ?: stateSnap.lastWeather
-            val headlines = (briefingRes as? IntelResult.Briefing)?.headlines
-            val sources = (briefingRes as? IntelResult.Briefing)?.sources.orEmpty()
-            val weatherNote = if (weather == null && briefingRes is IntelResult.Error) briefingRes.message else null
+            val briefing = briefingRes as? IntelResult.Briefing
+            val weather = briefing?.weather ?: stateSnap.lastWeather
+            val headlines = briefing?.headlines
+            val sources = briefing?.sources.orEmpty()
+            val weatherNote = when {
+                weather != null -> null
+                briefing?.weatherError != null -> briefing.weatherError
+                briefingRes is IntelResult.Error -> briefingRes.message
+                else -> null
+            }
+            val newsNote = when {
+                !headlines.isNullOrBlank() -> null
+                briefing?.newsError != null -> briefing.newsError
+                briefingRes is IntelResult.Error -> briefingRes.message
+                else -> null
+            }
             val info = _uiState.value.deviceInfo ?: phoneControl.getDeviceInfo()
             val report = DailyIntelligenceReport(
                 generatedAtMillis = System.currentTimeMillis(),
@@ -1781,7 +1871,8 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                 calendarPermissionGranted = hasCal,
                 memoryCount = _uiState.value.memories.size,
                 deviceInfo = info,
-                weatherNote = weatherNote
+                weatherNote = weatherNote,
+                newsNote = newsNote
             )
             val text = DailyIntelligenceEngine.formatReport(report)
             _uiState.update {

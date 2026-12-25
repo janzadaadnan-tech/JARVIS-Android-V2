@@ -433,6 +433,9 @@ private fun JarvisRootApp(
                     state = state,
                     onUpdateSettings = vm::updateSettings,
                     onToggleContinuousListening = handleContinuousToggle,
+                    onSetWakeWordEnabled = vm::setWakeWordEnabled,
+                    onSetWakeSoundFeedbackEnabled = vm::setWakeSoundFeedbackEnabled,
+                    onRestartListeningService = vm::restartListeningService,
                     onOpenBatteryOptimization = vm::openBatteryOptimizationSettings,
                     onPlayCustomVoice = vm::testCustomVoice,
                     onTestVoice = vm::testVoice,
@@ -446,8 +449,32 @@ private fun JarvisRootApp(
                     onGrantInstallPermission = vm::grantUpdateInstallPermission,
                     onOpenReleasesPage = vm::openReleasesPage,
                     onRefreshUpdatePermission = vm::refreshUpdateInstallPermission,
-                    onClearHistory = vm::requestClearHistory,
-                    onClearMemory = vm::requestClearMemory
+                    onClearHistory = {
+                        if (state.ownerSecurityConfig.biometricGateEnabled &&
+                            state.biometricCapability == com.jarvis.assistant.security.BiometricCapability.READY
+                        ) {
+                            launchPlatformBiometricPrompt(
+                                context = context,
+                                onSuccess = vm::requestClearHistory,
+                                onError = { err -> vm.showBanner(err) }
+                            )
+                        } else {
+                            vm.requestClearHistory()
+                        }
+                    },
+                    onClearMemory = {
+                        if (state.ownerSecurityConfig.biometricGateEnabled &&
+                            state.biometricCapability == com.jarvis.assistant.security.BiometricCapability.READY
+                        ) {
+                            launchPlatformBiometricPrompt(
+                                context = context,
+                                onSuccess = vm::requestClearMemory,
+                                onError = { err -> vm.showBanner(err) }
+                            )
+                        } else {
+                            vm.requestClearMemory()
+                        }
+                    }
                 )
             }
         }
@@ -511,9 +538,23 @@ private fun JarvisRootApp(
             },
             onUpdateVoiceConsent = vm::updateOwnerVoiceConsent,
             onEnrollPassphrase = vm::enrollOwnerPassphrase,
+            onVerifyPassphrase = vm::verifyOwnerPassphrase,
+            onClearPassphrase = vm::clearOwnerPassphrase,
             onAddTrustedContact = vm::addTrustedContact,
             onRemoveTrustedContact = vm::removeTrustedContact,
-            onPrepareSos = vm::prepareEmergencySos,
+            onPrepareSos = { note, includeLoc ->
+                if (state.ownerSecurityConfig.biometricGateEnabled &&
+                    state.biometricCapability == com.jarvis.assistant.security.BiometricCapability.READY
+                ) {
+                    launchPlatformBiometricPrompt(
+                        context = context,
+                        onSuccess = { vm.prepareEmergencySos(note, includeLoc) },
+                        onError = { err -> vm.showBanner(err) }
+                    )
+                } else {
+                    vm.prepareEmergencySos(note, includeLoc)
+                }
+            },
             onRequestLocationPermission = {
                 locationPermissionLauncher.launch(
                     arrayOf(

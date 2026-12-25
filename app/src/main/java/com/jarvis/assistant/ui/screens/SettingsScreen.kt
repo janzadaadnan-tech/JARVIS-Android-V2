@@ -72,6 +72,9 @@ fun SettingsScreen(
     state: JarvisUiState,
     onUpdateSettings: ((AppSettings) -> AppSettings) -> Unit,
     onToggleContinuousListening: (Boolean) -> Unit,
+    onSetWakeWordEnabled: (Boolean) -> Unit = {},
+    onSetWakeSoundFeedbackEnabled: (Boolean) -> Unit = {},
+    onRestartListeningService: () -> Unit = {},
     onOpenBatteryOptimization: () -> Unit,
     onPlayCustomVoice: () -> Unit,
     onTestVoice: () -> Unit,
@@ -242,6 +245,58 @@ fun SettingsScreen(
                     checked = state.continuousServiceRunning,
                     onCheckedChange = onToggleContinuousListening
                 )
+
+                ToggleRow(
+                    title = "Wake Word Detection",
+                    subtitle = "Enable or pause \"Jarvis\" detection while keeping Hands-Free service ready.",
+                    checked = settings.wakeWordEnabled,
+                    onCheckedChange = onSetWakeWordEnabled
+                )
+
+                ToggleRow(
+                    title = "Wake Confirmation Chime",
+                    subtitle = "Play ONE short gentle chime only when \"Jarvis\" is heard (system beeps are muted during idle standby).",
+                    checked = settings.wakeSoundFeedbackEnabled,
+                    onCheckedChange = onSetWakeSoundFeedbackEnabled
+                )
+
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                    border = BorderStroke(1.dp, JarvisSurfaceBorder),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            text = "Listening Status: ${state.listeningState.label}",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = if (state.continuousServiceRunning) JarvisCyan else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.testTag("handsfree_listening_status")
+                        )
+                        Text(
+                            text = "Engine: ${state.listeningEngineMode}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Text(
+                            text = "Android 14+ shows an ongoing microphone notification while active. Repeated system start/stop beeps are suppressed automatically during quiet standby.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+
+                OutlinedButton(
+                    onClick = onRestartListeningService,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("restart_listening_service_button")
+                ) {
+                    Text("Restart Listening Service")
+                }
 
                 if (!state.batteryOptimizationIgnored) {
                     OutlinedButton(

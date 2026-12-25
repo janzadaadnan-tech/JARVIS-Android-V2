@@ -29,7 +29,8 @@ data class DailyIntelligenceReport(
     val calendarPermissionGranted: Boolean,
     val memoryCount: Int,
     val deviceInfo: DeviceInfo,
-    val weatherNote: String? = null
+    val weatherNote: String? = null,
+    val newsNote: String? = null
 )
 
 object DailyIntelligenceEngine {
@@ -127,6 +128,17 @@ object DailyIntelligenceEngine {
 
         if (!report.headlines.isNullOrBlank()) {
             append("\n\nBriefing Headlines:\n${report.headlines.trim()}")
+        } else if (!report.newsNote.isNullOrBlank()) {
+            append("\n\nBriefing Headlines: ${report.newsNote}")
+        }
+
+        val datedSources = report.sources.filter { it.url.startsWith("https://", ignoreCase = true) }.take(5)
+        if (datedSources.isNotEmpty()) {
+            append("\n\nSources:")
+            datedSources.forEach { src ->
+                val datePart = src.publishedAt?.takeIf { it.isNotBlank() }?.let { " ($it)" } ?: ""
+                append("\n• ${src.title}$datePart — ${src.url}")
+            }
         }
     }
 }

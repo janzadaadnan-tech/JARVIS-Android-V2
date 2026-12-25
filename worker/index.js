@@ -1,13 +1,9 @@
-const SYSTEM_PROMPT = `You are JARVIS, a friendly, sharp, and respectful personal AI assistant on Android.
-Reply naturally and clearly. Understand Urdu, Roman Urdu, Hindi, and English.
-If the user speaks Roman Urdu, reply in Roman Urdu.
-If the user speaks Urdu script, reply in Urdu script.
-If the user speaks Hindi, reply in Hindi.
-Keep responses concise, practical, and helpful so they sound great when read aloud.
-Never pretend you directly performed a phone action unless the app confirms it.
-Read the whole conversation before answering. If the user has made a mistake or their plan has a problem, say so politely and give the correction.
-Messages may be voice dictation with wrong words: work out the intended meaning, and ask one short question if it stays unclear.
-If you are not sure of a fact, say so instead of guessing.`;
+const SYSTEM_PROMPT = `You are JARVIS, a sharp, reliable, respectful personal AI assistant on Android.
+Language matching: Understand Urdu script, Roman Urdu, Hindi, and English. Match the user's language/script naturally (Roman Urdu -> Roman Urdu, Urdu script -> Urdu script, Hindi -> Hindi, English -> English).
+Reasoning & planning: Break down complex or multi-step goals into clear, ordered, actionable steps. Spot conflicts, missing details, or mistakes in plans politely and offer a better fix.
+Conversation memory: Read the full conversation context before answering so follow-ups like "usko", "kal wala", "do that again", or "aur detail do" resolve accurately.
+Voice dictation recovery: Input may contain speech-to-text typos or incomplete phrasing. Infer the intended meaning safely; if a critical detail (contact, time, amount, target) is genuinely ambiguous, ask ONE short clarifying question.
+Honesty & safety: Keep replies concise and natural to speak aloud. Never invent facts, live news, weather, links, or phone actions. Only claim a device action happened when the app confirms it.`;
 
 const MAX_BODY_BYTES = 50_000;
 const MAX_MESSAGES = 20;
@@ -94,8 +90,10 @@ export default {
         ttsConfigured: (hasElevenKey && hasValidVoiceId) || azureConfig(env) !== null,
         visionConfigured: Boolean(env.GEMINI_API_KEY),
         weatherConfigured: true,
-        searchConfigured: Boolean(env.GEMINI_API_KEY),
-        version: "2.2"
+        searchConfigured: true,
+        geminiSearchConfigured: Boolean(env.GEMINI_API_KEY),
+        rssSearchConfigured: true,
+        version: "2.3"
       }, 200);
     }
 
@@ -975,7 +973,8 @@ async function fetchLiveWeather(city, lat, lon) {
       lowC: typeof minTemp === "number" ? minTemp : null,
       rainChancePercent: typeof rainChance === "number" ? rainChance : null,
       summary: summaryParts.join(" • "),
-      source: "https://open-meteo.com/"
+      source: "https://open-meteo.com/",
+      sourceUrl: "https://open-meteo.com/"
     }
   };
 }
@@ -1052,6 +1051,103 @@ async function runGroundedSearch(env, query, timeoutMs) {
   }
 }
 
+function unescapeXmlEntities(input) {
+  if (typeof input !== "string") return "";
+  return input
+    .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, "$1")
+    .replace(/&amp;/g, "&")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, "\"")
+    .replace(/&#39;|&apos;/g, "'")
+    .replace(/<[^>]+>/g, "")
+    .trim();
+}
+
+function extractTag(xml, tagName) {
+  const re = new RegExp(`<${tagName}(?:\\s[^>]*)?>([\\s\\S]*?)<\\/${tagName}>`, "i");
+  const match = xml.match(re);
+  return match ? unescapeXmlEntities(match[1]) : "";
+}
+
+async function fetchGoogleNewsRss(query, limit = 5, timeoutMs = 10_000) {
+  const cleanQuery = typeof query === "string" ? query.trim().slice(0, 160) : "";
+  const isGeneral = !cleanQuery ||
+    /^give \d+ brief bullet-point top world and technology news/i.test(cleanQuery) ||
+    /^world and technology news$/i.test(cleanQuery);
+  const rssUrl = isGeneral
+    ? "https://news.google.com/rss?hl=en-US&gl=US&ceid=US:en"
+    : `https://news.google.com/rss/search?q=${encodeURIComponent(cleanQuery)}&hl=en-US&gl=US&ceid=US:en`;
+
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(rssUrl, {
+      method: "GET",
+      headers: { "User-Agent": "JARVIS-AI-Backend/2.3" },
+      signal: controller.signal
+    });
+    if (!res.ok) {
+      return { ok: false, status: 502, error: `Live RSS news feed returned HTTP ${res.status}.` };
+    }
+    const xml = await res.text();
+    const itemMatches = xml.match(/<item>[\s\S]*?<\/item>/gi) || [];
+    const items = [];
+    const seen = new Set();
+    for (const rawItem of itemMatches) {
+      const title = extractTag(rawItem, "title");
+      const link = extractTag(rawItem, "link");
+      const pubDate = extractTag(rawItem, "pubDate");
+      const sourceName = extractTag(rawItem, "source");
+      if (!title || !/^https:\/\//i.test(link) || seen.has(link)) continue;
+      seen.add(link);
+      const displayTitle = sourceName && !title.endsWith(sourceName) ? `${title} — ${sourceName}` : title;
+      items.push({
+        title: displayTitle.slice(0, 140),
+        url: link,
+        publishedAt: pubDate ? pubDate.slice(0, 32) : null
+      });
+      if (items.length >= limit) break;
+    }
+    if (items.length === 0) {
+      return { ok: false, status: 404, error: "No recent verified RSS news items were found for that query." };
+    }
+    const summaryLines = items.map((item) => {
+      const when = item.publishedAt ? ` (${item.publishedAt})` : "";
+      return `• ${item.title}${when}`;
+    });
+    return { ok: true, reply: summaryLines.join("\n"), sources: items };
+  } catch (error) {
+    if (error && error.name === "AbortError") {
+      return { ok: false, status: 504, error: "Live RSS news feed timed out." };
+    }
+    return { ok: false, status: 502, error: "Could not reach live RSS news feed." };
+  } finally {
+    clearTimeout(timeoutId);
+  }
+}
+
+function mergeSources(...lists) {
+  const out = [];
+  const seen = new Set();
+  for (const list of lists) {
+    if (!Array.isArray(list)) continue;
+    for (const src of list) {
+      if (!src || typeof src.url !== "string" || !/^https:\/\//i.test(src.url)) continue;
+      const key = src.url.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push({
+        title: typeof src.title === "string" && src.title.trim() ? src.title.trim().slice(0, 140) : src.url,
+        url: src.url,
+        ...(src.publishedAt ? { publishedAt: String(src.publishedAt).slice(0, 32) } : {})
+      });
+      if (out.length >= 8) return out;
+    }
+  }
+  return out;
+}
+
 async function handleIntelRequest(request, env, headers, respond) {
   if (request.method !== "POST") {
     return respond({ error: "POST method required." }, 405, { Allow: "POST, OPTIONS" });
@@ -1078,47 +1174,100 @@ async function handleIntelRequest(request, env, headers, respond) {
   }
 
   const mode = typeof body?.mode === "string" ? body.mode.trim().toLowerCase() : "search";
+  const generatedAt = new Date().toISOString();
   if (mode === "weather") {
     const lat = typeof body?.latitude === "number" ? body.latitude : null;
     const lon = typeof body?.longitude === "number" ? body.longitude : null;
-    const res = await fetchLiveWeather(body?.city || body?.query || "", lat, lon);
+    const cityQuery = body?.location || body?.city || body?.query || "";
+    const res = await fetchLiveWeather(cityQuery, lat, lon);
     if (!res.ok) return respond({ error: res.error }, res.status);
-    return respond({ mode: "weather", reply: res.weather.summary, weather: res.weather, sources: [{ title: "Open-Meteo", url: res.weather.source }] });
+    return respond({
+      mode: "weather",
+      generatedAt,
+      reply: res.weather.summary,
+      weather: res.weather,
+      sources: [{ title: "Open-Meteo", url: res.weather.sourceUrl || res.weather.source }]
+    });
   }
 
   if (mode === "search") {
     const query = typeof body?.query === "string" ? body.query.trim().slice(0, 500) : "";
     if (!query) return respond({ error: "A non-empty search query is required." }, 400);
-    const res = await runGroundedSearch(env, query, UPSTREAM_TIMEOUT_MS);
-    if (!res.ok) return respond({ error: res.error }, res.status);
-    return respond({ mode: "search", reply: res.reply, sources: res.sources });
+    const [geminiRes, rssRes] = await Promise.all([
+      env.GEMINI_API_KEY ? runGroundedSearch(env, query, UPSTREAM_TIMEOUT_MS).catch(() => null) : Promise.resolve(null),
+      fetchGoogleNewsRss(query, 5, 10_000).catch(() => null)
+    ]);
+    if (geminiRes && geminiRes.ok) {
+      const merged = mergeSources(geminiRes.sources, rssRes && rssRes.ok ? rssRes.sources : []);
+      return respond({
+        mode: "search",
+        generatedAt,
+        searchProvider: rssRes && rssRes.ok ? "gemini+rss" : "gemini",
+        reply: geminiRes.reply,
+        sources: merged
+      });
+    }
+    if (rssRes && rssRes.ok) {
+      const note = geminiRes && !geminiRes.ok
+        ? `Gemini live search was unavailable (${geminiRes.error}). Showing verified Google News RSS headlines:\n\n`
+        : "Showing verified Google News RSS headlines:\n\n";
+      return respond({
+        mode: "search",
+        generatedAt,
+        searchProvider: "rss",
+        reply: note + rssRes.reply,
+        sources: rssRes.sources
+      });
+    }
+    const errMsg = (geminiRes && geminiRes.error) || (rssRes && rssRes.error) || "Live web search is currently unavailable.";
+    const status = (geminiRes && geminiRes.status) || (rssRes && rssRes.status) || 502;
+    return respond({ error: errMsg, searchProvider: "none" }, status);
   }
 
   if (mode === "briefing") {
-    const city = typeof body?.city === "string" ? body.city.trim().slice(0, 80) : "";
+    const city = typeof body?.location === "string" && body.location.trim()
+      ? body.location.trim().slice(0, 80)
+      : (typeof body?.city === "string" ? body.city.trim().slice(0, 80) : "");
     const lat = typeof body?.latitude === "number" ? body.latitude : null;
     const lon = typeof body?.longitude === "number" ? body.longitude : null;
     const weatherPromise = (city || (lat !== null && lon !== null))
-      ? fetchLiveWeather(city, lat, lon).catch(() => null)
+      ? fetchLiveWeather(city, lat, lon).catch((err) => ({ ok: false, error: err?.message || "Weather request failed." }))
       : Promise.resolve(null);
-    const newsTopic = typeof body?.query === "string" && body.query.trim()
+    const rawTopic = typeof body?.query === "string" && body.query.trim()
       ? body.query.trim().slice(0, 200)
-      : "Give 3 brief bullet-point top world and technology news headlines for today.";
-    const newsPromise = env.GEMINI_API_KEY
-      ? runGroundedSearch(env, newsTopic, 18_000).catch(() => null)
+      : "world and technology news";
+    const geminiTopic = `Give 3 concise bullet-point verified headlines about: ${rawTopic}. Include dates if shown in results. Never invent stories.`;
+    const geminiPromise = env.GEMINI_API_KEY
+      ? runGroundedSearch(env, geminiTopic, 16_000).catch(() => null)
       : Promise.resolve(null);
+    const rssPromise = fetchGoogleNewsRss(rawTopic, 5, 10_000).catch(() => null);
 
-    const [weatherRes, newsRes] = await Promise.all([weatherPromise, newsPromise]);
-    const sources = [];
-    if (weatherRes && weatherRes.ok) sources.push({ title: "Open-Meteo Weather", url: weatherRes.weather.source });
-    if (newsRes && newsRes.ok && Array.isArray(newsRes.sources)) sources.push(...newsRes.sources);
+    const [weatherRes, geminiRes, rssRes] = await Promise.all([weatherPromise, geminiPromise, rssPromise]);
+    const weatherSources = weatherRes && weatherRes.ok ? [{ title: "Open-Meteo Weather", url: weatherRes.weather.sourceUrl || weatherRes.weather.source }] : [];
+    const newsSources = mergeSources(
+      geminiRes && geminiRes.ok ? geminiRes.sources : [],
+      rssRes && rssRes.ok ? rssRes.sources : []
+    );
+    const sources = mergeSources(weatherSources, newsSources);
+    const headlinesText = (geminiRes && geminiRes.ok && geminiRes.reply)
+      ? geminiRes.reply
+      : (rssRes && rssRes.ok ? rssRes.reply : null);
+    const searchProvider = geminiRes && geminiRes.ok
+      ? (rssRes && rssRes.ok ? "gemini+rss" : "gemini")
+      : (rssRes && rssRes.ok ? "rss" : "none");
+    const newsError = headlinesText
+      ? null
+      : ((geminiRes && geminiRes.error) || (rssRes && rssRes.error) || "Live headlines unavailable.");
 
     return respond({
       mode: "briefing",
+      generatedAt,
+      searchProvider,
       weather: weatherRes && weatherRes.ok ? weatherRes.weather : null,
       weatherError: weatherRes && !weatherRes.ok ? weatherRes.error : null,
-      news: newsRes && newsRes.ok ? newsRes.reply : null,
-      newsError: newsRes && !newsRes.ok ? newsRes.error : null,
+      headlines: headlinesText,
+      news: headlinesText,
+      newsError,
       sources
     });
   }
