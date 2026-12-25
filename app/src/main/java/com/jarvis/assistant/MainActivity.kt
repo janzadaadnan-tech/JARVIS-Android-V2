@@ -63,6 +63,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.jarvis.assistant.data.model.JarvisTab
 import com.jarvis.assistant.futuristic.FuturisticHubSheet
+import com.jarvis.assistant.v3.V3StudioSheet
 import com.jarvis.assistant.quickaccess.JarvisQuickAccess
 import com.jarvis.assistant.ui.JarvisViewModel
 import com.jarvis.assistant.ui.components.ConfirmationDialog
@@ -399,7 +400,8 @@ private fun JarvisRootApp(
                     onCopied = vm::toastShort,
                     onOpenTab = vm::selectTab,
                     onOpenCommandCenter = vm::openCommandCenter,
-                    onOpenFuturisticSuite = { vm.openFuturisticSuite() }
+                    onOpenFuturisticSuite = { vm.openFuturisticSuite() },
+                    onOpenV3Studio = { vm.openV3Studio() }
                 )
                 JarvisTab.CONTROLS -> ControlsScreen(
                     state = state,
@@ -415,7 +417,8 @@ private fun JarvisRootApp(
                     onShareText = vm::shareText,
                     onLaunchApp = vm::launchApp,
                     onRefreshDevice = vm::refreshDeviceInfo,
-                    onOpenFuturisticSuite = { vm.openFuturisticSuite() }
+                    onOpenFuturisticSuite = { vm.openFuturisticSuite() },
+                    onOpenV3Studio = { vm.openV3Studio() }
                 )
                 JarvisTab.MEMORY -> MemoryScreen(
                     memories = state.memories,
@@ -634,6 +637,73 @@ private fun JarvisRootApp(
             onAcknowledgeAlert = vm::acknowledgeTacticalAlert,
             onClearAcknowledgedAlerts = vm::clearAcknowledgedAlerts,
             onTriggerTestAlert = vm::triggerTestTacticalAlert
+        )
+    }
+
+    if (state.showV3Studio) {
+        V3StudioSheet(
+            activeModule = state.activeV3Module,
+            workerBaseUrl = state.settings.workerUrl,
+            v3ApiClient = vm.v3ApiClient,
+            isListening = state.status == com.jarvis.assistant.data.model.AssistantStatus.LISTENING,
+            isThinking = state.status == com.jarvis.assistant.data.model.AssistantStatus.PROCESSING,
+            isSpeaking = state.isSpeaking,
+            audioLevel = state.audioLevel,
+            voicePackNote = state.ttsNote,
+            screenIntelEnabled = state.screenIntelEnabled,
+            isAnalyzingScreen = state.isAnalyzingVision,
+            lastVisionSummary = state.lastVisionSummary,
+            takeOverSession = state.takeOverSession,
+            councilResult = state.councilResult,
+            isRunningCouncil = state.isRunningCouncil,
+            routerProviders = state.routerProviders,
+            scienceReport = state.scienceReport,
+            whatIfReport = state.whatIfReport,
+            digitalTwinParams = state.digitalTwinParams,
+            robotDevices = state.robotDevices,
+            activeMesh = state.activeMesh,
+            generatedImage = state.generatedImage,
+            videoProject = state.videoProject,
+            websiteProject = state.websiteProject,
+            codeProject = state.codeProject,
+            femaleVoiceEnabled = state.femaleVoiceEnabled,
+            isBusy = state.isV3Busy,
+            v3Error = state.v3Error,
+            onSelectModule = vm::selectV3Module,
+            onClose = vm::closeV3Studio,
+            onStartTakeOver = vm::startTakeOverTask,
+            onApproveTakeOverStep = vm::approveTakeOverStep,
+            onSkipTakeOverStep = vm::skipTakeOverStep,
+            onPauseTakeOver = vm::pauseTakeOverTask,
+            onResumeTakeOver = vm::resumeTakeOverTask,
+            onCancelTakeOver = vm::cancelTakeOverTask,
+            onToggleScreenIntel = vm::setScreenIntelEnabled,
+            onAnalyzeCurrentScreen = { prompt ->
+                pendingScreenPrompt.value = prompt
+                val mpm = context.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as? MediaProjectionManager
+                if (mpm != null) {
+                    screenProjectionLauncher.launch(mpm.createScreenCaptureIntent())
+                } else {
+                    vm.showBanner("Screen capture is unavailable on this device.")
+                }
+            },
+            onOpenAccessibilitySettings = vm::openAccessibilitySettings,
+            onRunCouncil = vm::runIntelligenceCouncil,
+            onRefreshRouter = vm::refreshModelRouterStatus,
+            onRunScience = vm::runScienceAnalysis,
+            onRunWhatIf = vm::runWhatIfAnalysis,
+            onUpdateTwinParams = vm::updateDigitalTwinParams,
+            onAddRobot = vm::addRobotDevice,
+            onUpdateRobot = vm::updateRobotDevice,
+            onRemoveRobot = vm::removeRobotDevice,
+            onUpdateMesh = vm::updateActiveMesh,
+            onGenerateImage = vm::generateV3Image,
+            onGenerateVideo = vm::generateVideoProject,
+            onGenerateWebsite = vm::generateWebsiteProject,
+            onGenerateCode = vm::generateCodeLabProject,
+            onUpdateCodeProject = vm::updateCodeLabProject,
+            onToggleFemaleVoice = vm::setFemaleVoiceEnabled,
+            onPreviewFemaleVoice = vm::previewFemaleVoice
         )
     }
 }

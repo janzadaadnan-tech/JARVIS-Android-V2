@@ -110,6 +110,7 @@ class VoiceAssistantManager(
     private var activeLanguage: VoiceLanguage = VoiceLanguage.EN_US
     private var lastDetectedLanguage: VoiceLanguage? = null
     private var customVoiceEnabled: Boolean = true
+    private var preferFemaleVoice: Boolean = false
     private var speechRate: Float = 1.0f
     private var speechPitch: Float = 1.0f
     private var activeVoiceStyle: VoiceStyle = VoiceStyle.PROFESSIONAL
@@ -264,6 +265,29 @@ class VoiceAssistantManager(
         lastSpokenStyle = style
     }
 
+    /**
+     * Switches between classic JARVIS voice (male/default) and a female assistant voice
+     * using installed Android TTS voices matched to the active locale (en/ur/hi).
+     */
+    fun setVoiceGender(isFemale: Boolean) {
+        preferFemaleVoice = isFemale
+        if (isFemale) {
+            customVoiceEnabled = false
+        }
+        if (ttsReady) {
+            applyLanguageToTts(activeLanguage)
+            val pitchTarget = if (isFemale) speechPitch.coerceAtLeast(1.08f) else speechPitch
+            tts?.setPitch(pitchTarget)
+        }
+        _ttsAvailabilityNote.value = if (isFemale) {
+            "Female assistant voice mode active (device voice availability depends on installed TTS packs)."
+        } else {
+            null
+        }
+    }
+
+    fun isFemaleVoiceEnabled(): Boolean = preferFemaleVoice
+
     private fun resolveStyleForText(text: String): VoiceStyle =
         if (autoToneEnabled) VoiceToneEngine.detectStyleForText(text, activeVoiceStyle) else activeVoiceStyle
 
@@ -305,6 +329,21 @@ class VoiceAssistantManager(
                 TextToSpeech.LANG_NOT_SUPPORTED
             }
             if (result != TextToSpeech.LANG_MISSING_DATA && result != TextToSpeech.LANG_NOT_SUPPORTED) {
+                if (preferFemaleVoice) {
+                    val voices = runCatching { engine.voices }.getOrNull().orEmpty()
+                    val localeMatch = voices.filter { v ->
+                        v.locale.language.equals(candidate.language, ignoreCase = true) && !v.isNetworkConnectionRequired
+                    }
+                    val femaleVoice = localeMatch.firstOrNull { v ->
+                        val n = v.name.lowercase(Locale.US)
+                        n.contains("female") || n.contains("-sfg") || n.contains("-iom") ||
+                            n.contains("-iog") || n.contains("-hif") || n.contains("-urpf") ||
+                            n.contains("tpf") || n.contains("rjs")
+                    } ?: localeMatch.firstOrNull()
+                    if (femaleVoice != null) {
+                        runCatching { engine.voice = femaleVoice }
+                    }
+                }
                 if (candidate.language == "ur" || candidate.language == "hi") {
                     _ttsAvailabilityNote.value = null
                 }

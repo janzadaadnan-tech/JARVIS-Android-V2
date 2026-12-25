@@ -130,6 +130,7 @@ fun ChatScreen(
     onOpenTab: (JarvisTab) -> Unit = {},
     onOpenCommandCenter: (CommandCenterSection) -> Unit = {},
     onOpenFuturisticSuite: () -> Unit = {},
+    onOpenV3Studio: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var inputText by remember { mutableStateOf("") }
@@ -221,6 +222,21 @@ fun ChatScreen(
                         text = "SUITE",
                         style = MaterialTheme.typography.labelSmall,
                         color = JarvisCyan,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 12.dp)
+                    )
+                }
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = JarvisEmerald.copy(alpha = 0.16f),
+                    border = BorderStroke(1.dp, JarvisEmerald.copy(alpha = 0.72f)),
+                    modifier = Modifier
+                        .clickable(onClick = onOpenV3Studio)
+                        .testTag("open_v3_studio_button")
+                ) {
+                    Text(
+                        text = "V3",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = JarvisEmerald,
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 12.dp)
                     )
                 }

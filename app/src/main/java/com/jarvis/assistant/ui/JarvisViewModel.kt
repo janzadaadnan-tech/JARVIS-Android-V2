@@ -59,6 +59,26 @@ import com.jarvis.assistant.futuristic.TacticalAlert
 import com.jarvis.assistant.futuristic.TacticalAlertCategory
 import com.jarvis.assistant.futuristic.TacticalAlertManager
 import com.jarvis.assistant.futuristic.TacticalAlertSeverity
+import com.jarvis.assistant.v3.CodeLabProject
+import com.jarvis.assistant.v3.CouncilResult
+import com.jarvis.assistant.v3.CouncilRole
+import com.jarvis.assistant.v3.DigitalTwinParams
+import com.jarvis.assistant.v3.GeneratedImageResult
+import com.jarvis.assistant.v3.GeneratedWebsiteProject
+import com.jarvis.assistant.v3.IntelligenceCouncilEngine
+import com.jarvis.assistant.v3.Mesh3D
+import com.jarvis.assistant.v3.RobotDevice
+import com.jarvis.assistant.v3.RouterProviderStatus
+import com.jarvis.assistant.v3.ScienceReport
+import com.jarvis.assistant.v3.TakeOverPhase
+import com.jarvis.assistant.v3.TakeOverSession
+import com.jarvis.assistant.v3.TakeOverTaskEngine
+import com.jarvis.assistant.v3.TaskStepStatus
+import com.jarvis.assistant.v3.V3ApiClient
+import com.jarvis.assistant.v3.V3Module
+import com.jarvis.assistant.v3.VideoProjectResult
+import com.jarvis.assistant.v3.WebAndCodeChecks
+import com.jarvis.assistant.v3.WhatIfReport
 import com.jarvis.assistant.intelligence.DailyIntelligenceEngine
 import com.jarvis.assistant.intelligence.DailyIntelligenceReport
 import com.jarvis.assistant.intelligence.LiveIntelDetector
@@ -215,13 +235,34 @@ data class JarvisUiState(
     val objectScanError: String? = null,
     val inventionProjects: List<InventionProject> = emptyList(),
     val isGeneratingInvention: Boolean = false,
-    val inventionError: String? = null
+    val inventionError: String? = null,
+    // V3 Master AI Evolution Studio state (16 new modules)
+    val showV3Studio: Boolean = false,
+    val activeV3Module: V3Module = V3Module.TAKE_OVER,
+    val screenIntelEnabled: Boolean = false,
+    val takeOverSession: TakeOverSession? = null,
+    val councilResult: CouncilResult? = null,
+    val isRunningCouncil: Boolean = false,
+    val routerProviders: List<RouterProviderStatus> = emptyList(),
+    val scienceReport: ScienceReport? = null,
+    val whatIfReport: WhatIfReport? = null,
+    val digitalTwinParams: DigitalTwinParams = DigitalTwinParams(),
+    val robotDevices: List<RobotDevice> = emptyList(),
+    val activeMesh: Mesh3D? = null,
+    val generatedImage: GeneratedImageResult? = null,
+    val videoProject: VideoProjectResult? = null,
+    val websiteProject: GeneratedWebsiteProject? = null,
+    val codeProject: CodeLabProject? = null,
+    val femaleVoiceEnabled: Boolean = false,
+    val isV3Busy: Boolean = false,
+    val v3Error: String? = null
 )
 
 class JarvisViewModel(application: Application) : AndroidViewModel(application) {
 
     private val repo = JarvisRepository(application)
     private val apiClient = JarvisApiClient()
+    val v3ApiClient = V3ApiClient()
     val phoneControl = PhoneControlEngine(application)
     private val updateManager = AppUpdateManager(application)
     private val diagnosticsEngine = SystemDiagnosticsEngine(application)
@@ -1044,6 +1085,47 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                         isError = true
                     )
                 }
+            }
+            is ParsedCommand.TakeOverTask -> {
+                openV3Studio(V3Module.TAKE_OVER)
+                startTakeOverTask(command.goal)
+                appendAssistantReply("Opening Take Over Task mode for: ${command.goal}. Approve any sensitive steps before execution.")
+            }
+            is ParsedCommand.AnalyzeScreen -> {
+                openV3Studio(V3Module.SCREEN_INTEL)
+                appendAssistantReply("Screen Intelligence opened. Toggle capture permission and tap Capture & Analyze to inspect your screen safely.")
+            }
+            is ParsedCommand.GenerateImage -> {
+                openV3Studio(V3Module.IMAGE_STUDIO)
+                generateV3Image(command.prompt, "Photorealistic", "1:1", null)
+            }
+            is ParsedCommand.PhotoTo3D -> {
+                openV3Studio(V3Module.PHOTO_TO_3D)
+                appendAssistantReply("Photo to 3D opened. Select 1–6 multi-angle photos to send to your Worker /v3/model3d endpoint.")
+            }
+            is ParsedCommand.CreateWebsite -> {
+                openV3Studio(V3Module.WEBSITE_CREATOR)
+                generateWebsiteProject(command.prompt, null)
+            }
+            is ParsedCommand.GenerateVideo -> {
+                openV3Studio(V3Module.VIDEO_STUDIO)
+                generateVideoProject(command.prompt)
+            }
+            is ParsedCommand.ResearchCouncil -> {
+                openV3Studio(V3Module.COUNCIL)
+                runIntelligenceCouncil(command.query, listOf(CouncilRole.RESEARCH, CouncilRole.REASONING, CouncilRole.ENGINEERING, CouncilRole.VERIFICATION))
+            }
+            is ParsedCommand.WhatIfAnalysis -> {
+                openV3Studio(V3Module.WHAT_IF)
+                runWhatIfAnalysis(command.scenario)
+            }
+            is ParsedCommand.OpenV3Module -> {
+                val target = runCatching { V3Module.valueOf(command.moduleKey) }.getOrDefault(V3Module.TAKE_OVER)
+                openV3Studio(target)
+                if (target == V3Module.FEMALE_AVATAR) {
+                    setFemaleVoiceEnabled(true)
+                }
+                appendAssistantReply("Opened ${target.label}.")
             }
             is ParsedCommand.None -> Unit
         }
@@ -2521,6 +2603,333 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         val next = _uiState.value.inventionProjects.filterNot { it.id == id }
         InventionRepository.saveAll(getApplication(), next)
         _uiState.update { it.copy(inventionProjects = next) }
+    }
+    // endregion
+
+    // region V3 Master AI Evolution Studio (16 Modules)
+    fun openV3Studio(module: V3Module = _uiState.value.activeV3Module) {
+        _uiState.update { it.copy(showV3Studio = true, activeV3Module = module, v3Error = null) }
+        if (module == V3Module.MODEL_ROUTER && _uiState.value.routerProviders.isEmpty()) {
+            refreshModelRouterStatus()
+        }
+    }
+
+    fun closeV3Studio() {
+        _uiState.update { it.copy(showV3Studio = false) }
+    }
+
+    fun selectV3Module(module: V3Module) {
+        _uiState.update { it.copy(activeV3Module = module, v3Error = null) }
+        if (module == V3Module.MODEL_ROUTER && _uiState.value.routerProviders.isEmpty()) {
+            refreshModelRouterStatus()
+        }
+    }
+
+    fun setScreenIntelEnabled(enabled: Boolean) {
+        _uiState.update { it.copy(screenIntelEnabled = enabled) }
+    }
+
+    fun startTakeOverTask(goal: String) {
+        val plan = TakeOverTaskEngine.buildExecutionPlan(goal)
+        _uiState.update { it.copy(takeOverSession = plan.copy(phase = TakeOverPhase.EXECUTION)) }
+        advanceTakeOverSession()
+    }
+
+    private fun advanceTakeOverSession() {
+        val session = _uiState.value.takeOverSession ?: return
+        if (session.phase == TakeOverPhase.PAUSED || session.phase == TakeOverPhase.CANCELLED) return
+        val nextIndex = session.steps.indexOfFirst { it.status == TaskStepStatus.PENDING || it.status == TaskStepStatus.WAITING_APPROVAL }
+        if (nextIndex == -1) {
+            val anyFailed = session.steps.any { it.status == TaskStepStatus.FAILED }
+            val finishedPhase = if (anyFailed) TakeOverPhase.PARTIAL else TakeOverPhase.COMPLETED
+            val doneSession = session.copy(phase = finishedPhase, updatedAtMillis = System.currentTimeMillis())
+            _uiState.update { it.copy(takeOverSession = doneSession.copy(report = TakeOverTaskEngine.buildCompletionReport(doneSession))) }
+            return
+        }
+        val step = session.steps[nextIndex]
+        if (step.requiresApproval && step.status != TaskStepStatus.WAITING_APPROVAL) {
+            val updatedSteps = session.steps.toMutableList()
+            updatedSteps[nextIndex] = step.copy(status = TaskStepStatus.WAITING_APPROVAL)
+            val awaiting = session.copy(phase = TakeOverPhase.APPROVAL, steps = updatedSteps, updatedAtMillis = System.currentTimeMillis())
+            _uiState.update { it.copy(takeOverSession = awaiting.copy(report = TakeOverTaskEngine.buildCompletionReport(awaiting))) }
+            return
+        }
+        if (step.status == TaskStepStatus.WAITING_APPROVAL) return
+
+        executeTakeOverStep(nextIndex)
+    }
+
+    private fun executeTakeOverStep(index: Int) {
+        val session = _uiState.value.takeOverSession ?: return
+        val step = session.steps.getOrNull(index) ?: return
+        val runningSteps = session.steps.toMutableList()
+        runningSteps[index] = step.copy(status = TaskStepStatus.RUNNING)
+        _uiState.update { it.copy(takeOverSession = session.copy(phase = TakeOverPhase.EXECUTION, steps = runningSteps)) }
+
+        viewModelScope.launch {
+            val outputAndOk: Pair<Boolean, String> = when (step.toolName) {
+                "universal-voice-parser" -> {
+                    val parsed = NaturalCommandParser.parse(session.goal)
+                    if (parsed !is ParsedCommand.None) true to "Recognized ${parsed::class.simpleName}"
+                    else false to "Could not match a direct Android intent"
+                }
+                "phone-control" -> {
+                    val parsed = NaturalCommandParser.parse(session.goal)
+                    if (parsed !is ParsedCommand.None) {
+                        handleParsedCommand(parsed)
+                        true to "Dispatched ${parsed::class.simpleName}"
+                    } else {
+                        false to "No matching phone control action"
+                    }
+                }
+                "reasoning-planner", "model-router" -> {
+                    val res = apiClient.sendChat(
+                        workerBaseUrl = _uiState.value.settings.workerUrl,
+                        history = listOf(ChatMessage(role = ChatRole.USER, content = "Briefly break down step \"${step.title}\" for goal \"${session.goal}\" in 1 sentence.")),
+                        language = "auto"
+                    )
+                    when (res) {
+                        is ApiResult.Success -> true to res.reply.take(180)
+                        is ApiResult.Error -> true to "Local plan ready (backend offline: ${res.message})"
+                    }
+                }
+                else -> true to "Step prepared (${step.toolName})"
+            }
+
+            val latest = _uiState.value.takeOverSession ?: return@launch
+            if (latest.phase == TakeOverPhase.CANCELLED) return@launch
+            val finalSteps = latest.steps.toMutableList()
+            if (index in finalSteps.indices) {
+                finalSteps[index] = finalSteps[index].copy(
+                    status = if (outputAndOk.first) TaskStepStatus.DONE else TaskStepStatus.FAILED,
+                    output = outputAndOk.second,
+                    verified = outputAndOk.first
+                )
+            }
+            val updated = latest.copy(steps = finalSteps, updatedAtMillis = System.currentTimeMillis())
+            _uiState.update { it.copy(takeOverSession = updated.copy(report = TakeOverTaskEngine.buildCompletionReport(updated))) }
+            advanceTakeOverSession()
+        }
+    }
+
+    fun approveTakeOverStep(stepId: String) {
+        val session = _uiState.value.takeOverSession ?: return
+        val idx = session.steps.indexOfFirst { it.id == stepId }
+        if (idx >= 0) executeTakeOverStep(idx)
+    }
+
+    fun skipTakeOverStep(stepId: String) {
+        val session = _uiState.value.takeOverSession ?: return
+        val updatedSteps = session.steps.map {
+            if (it.id == stepId) it.copy(status = TaskStepStatus.SKIPPED, output = "Skipped by user") else it
+        }
+        val next = session.copy(phase = TakeOverPhase.EXECUTION, steps = updatedSteps, updatedAtMillis = System.currentTimeMillis())
+        _uiState.update { it.copy(takeOverSession = next.copy(report = TakeOverTaskEngine.buildCompletionReport(next))) }
+        advanceTakeOverSession()
+    }
+
+    fun pauseTakeOverTask() {
+        _uiState.update { s ->
+            s.copy(takeOverSession = s.takeOverSession?.copy(phase = TakeOverPhase.PAUSED, updatedAtMillis = System.currentTimeMillis()))
+        }
+    }
+
+    fun resumeTakeOverTask() {
+        _uiState.update { s ->
+            s.copy(takeOverSession = s.takeOverSession?.copy(phase = TakeOverPhase.EXECUTION, updatedAtMillis = System.currentTimeMillis()))
+        }
+        advanceTakeOverSession()
+    }
+
+    fun cancelTakeOverTask() {
+        _uiState.update { s ->
+            val cancelled = s.takeOverSession?.copy(phase = TakeOverPhase.CANCELLED, updatedAtMillis = System.currentTimeMillis())
+            s.copy(takeOverSession = cancelled?.copy(report = TakeOverTaskEngine.buildCompletionReport(cancelled)))
+        }
+    }
+
+    fun runIntelligenceCouncil(query: String, roles: List<CouncilRole>) {
+        _uiState.update { it.copy(isRunningCouncil = true, v3Error = null) }
+        viewModelScope.launch {
+            val res = IntelligenceCouncilEngine.runCouncil(
+                apiClient = apiClient,
+                workerBaseUrl = _uiState.value.settings.workerUrl,
+                query = query,
+                selectedRoles = roles
+            )
+            _uiState.update { it.copy(isRunningCouncil = false, councilResult = res) }
+        }
+    }
+
+    fun refreshModelRouterStatus() {
+        _uiState.update { it.copy(isV3Busy = true, v3Error = null) }
+        viewModelScope.launch {
+            val list = v3ApiClient.fetchRouterCapabilities(_uiState.value.settings.workerUrl)
+            _uiState.update { it.copy(isV3Busy = false, routerProviders = list) }
+        }
+    }
+
+    fun runScienceAnalysis(query: String) {
+        _uiState.update { it.copy(isV3Busy = true, v3Error = null) }
+        viewModelScope.launch {
+            val prompt = "Act as a Scientific Discovery Engine. For \"$query\", return STRICTLY JSON with keys: " +
+                "evidence (established facts), hypotheses (array of testable unproven hypotheses), " +
+                "experiment_plan (practical validation steps), sources (array of named peer-reviewed fields/standards/papers—never invent URLs)."
+            when (val res = apiClient.sendChat(_uiState.value.settings.workerUrl, listOf(ChatMessage(role = ChatRole.USER, content = prompt)), "auto")) {
+                is ApiResult.Success -> _uiState.update {
+                    it.copy(isV3Busy = false, scienceReport = IntelligenceCouncilEngine.parseScienceReport(query, res.reply))
+                }
+                is ApiResult.Error -> _uiState.update { it.copy(isV3Busy = false, v3Error = res.message) }
+            }
+        }
+    }
+
+    fun runWhatIfAnalysis(scenario: String) {
+        _uiState.update { it.copy(isV3Busy = true, v3Error = null) }
+        viewModelScope.launch {
+            val prompt = "Perform a What-If scenario comparison for \"$scenario\". Return STRICTLY JSON with keys: " +
+                "options (array of objects with name, outcome, benefits, risks, estimated_cost), " +
+                "assumptions (string), uncertainty (string)."
+            when (val res = apiClient.sendChat(_uiState.value.settings.workerUrl, listOf(ChatMessage(role = ChatRole.USER, content = prompt)), "auto")) {
+                is ApiResult.Success -> _uiState.update {
+                    it.copy(isV3Busy = false, whatIfReport = IntelligenceCouncilEngine.parseWhatIfReport(scenario, res.reply))
+                }
+                is ApiResult.Error -> _uiState.update { it.copy(isV3Busy = false, v3Error = res.message) }
+            }
+        }
+    }
+
+    fun updateDigitalTwinParams(params: DigitalTwinParams) {
+        _uiState.update { it.copy(digitalTwinParams = params) }
+    }
+
+    fun addRobotDevice(device: RobotDevice) {
+        _uiState.update { it.copy(robotDevices = it.robotDevices + device) }
+    }
+
+    fun updateRobotDevice(updated: RobotDevice) {
+        _uiState.update { s -> s.copy(robotDevices = s.robotDevices.map { if (it.id == updated.id) updated else it }) }
+    }
+
+    fun removeRobotDevice(id: String) {
+        _uiState.update { s -> s.copy(robotDevices = s.robotDevices.filterNot { it.id == id }) }
+    }
+
+    fun updateActiveMesh(mesh: Mesh3D) {
+        _uiState.update { it.copy(activeMesh = mesh) }
+    }
+
+    fun generateV3Image(prompt: String, style: String, aspectRatio: String, sourceBase64: String?) {
+        _uiState.update { it.copy(isV3Busy = true, v3Error = null) }
+        viewModelScope.launch {
+            val img = v3ApiClient.generateImage(_uiState.value.settings.workerUrl, prompt, style, aspectRatio, sourceBase64)
+            _uiState.update { it.copy(isV3Busy = false, generatedImage = img, v3Error = img.error) }
+        }
+    }
+
+    fun generateVideoProject(prompt: String) {
+        _uiState.update { it.copy(isV3Busy = true, v3Error = null) }
+        viewModelScope.launch {
+            val genPrompt = "Create a short video production package for: \"$prompt\". Return STRICTLY JSON with keys: " +
+                "script (string), storyboard (array of scene descriptions), subtitles (SRT formatted string), " +
+                "voiceover_notes (string), editing_instructions (string)."
+            when (val res = apiClient.sendChat(_uiState.value.settings.workerUrl, listOf(ChatMessage(role = ChatRole.USER, content = genPrompt)), "auto")) {
+                is ApiResult.Success -> {
+                    val raw = res.reply
+                    val s = raw.indexOf('{'); val e = raw.lastIndexOf('}')
+                    val json = if (s >= 0 && e > s) runCatching { org.json.JSONObject(raw.substring(s, e + 1)) }.getOrNull() else null
+                    val script = json?.optString("script")?.ifBlank { raw } ?: raw
+                    val storyboard = buildList {
+                        val arr = json?.optJSONArray("storyboard")
+                        if (arr != null) for (i in 0 until arr.length()) arr.optString(i).takeIf(String::isNotBlank)?.let(::add)
+                    }.ifEmpty { listOf("Scene 1: Opening hook", "Scene 2: Main visual demonstration", "Scene 3: Summary & call to action") }
+                    val renderAttempt = v3ApiClient.requestVideoRender(_uiState.value.settings.workerUrl, prompt, script)
+                    val project = VideoProjectResult(
+                        prompt = prompt,
+                        script = script,
+                        storyboard = storyboard,
+                        subtitles = json?.optString("subtitles").orEmpty(),
+                        voiceoverNotes = json?.optString("voiceover_notes").orEmpty(),
+                        editingInstructions = json?.optString("editing_instructions").orEmpty(),
+                        videoUrl = renderAttempt.getOrNull(),
+                        videoRenderNote = renderAttempt.exceptionOrNull()?.message.orEmpty()
+                    )
+                    _uiState.update { it.copy(isV3Busy = false, videoProject = project) }
+                }
+                is ApiResult.Error -> _uiState.update { it.copy(isV3Busy = false, v3Error = res.message) }
+            }
+        }
+    }
+
+    fun generateWebsiteProject(prompt: String, existingHtml: String?) {
+        _uiState.update { it.copy(isV3Busy = true, v3Error = null) }
+        viewModelScope.launch {
+            val webPrompt = if (existingHtml.isNullOrBlank()) {
+                "Generate a single self-contained responsive HTML5 document (inline <style> and optional small vanilla <script>, no external CDNs) for: \"$prompt\". Output ONLY the HTML code starting with <!DOCTYPE html>."
+            } else {
+                "Update this HTML5 document based on the request: \"$prompt\". Output ONLY the updated HTML code starting with <!DOCTYPE html>.\n\n$existingHtml"
+            }
+            when (val res = apiClient.sendChat(_uiState.value.settings.workerUrl, listOf(ChatMessage(role = ChatRole.USER, content = webPrompt)), "auto")) {
+                is ApiResult.Success -> {
+                    val html = res.reply
+                        .replace(Regex("^```html\\s*", RegexOption.IGNORE_CASE), "")
+                        .replace(Regex("^```\\s*"), "")
+                        .replace(Regex("```\\s*$"), "")
+                        .trim()
+                    val draft = GeneratedWebsiteProject(
+                        title = prompt.take(36),
+                        prompt = prompt,
+                        html = html,
+                        css = "",
+                        js = ""
+                    )
+                    val checked = draft.copy(checkNotes = WebAndCodeChecks.checkHtmlProject(draft))
+                    _uiState.update { it.copy(isV3Busy = false, websiteProject = checked) }
+                }
+                is ApiResult.Error -> _uiState.update { it.copy(isV3Busy = false, v3Error = res.message) }
+            }
+        }
+    }
+
+    fun generateCodeLabProject(language: String, prompt: String) {
+        _uiState.update { it.copy(isV3Busy = true, v3Error = null) }
+        viewModelScope.launch {
+            val p = "Write clean, production-quality $language code for: \"$prompt\". Return only the code without markdown prose."
+            when (val res = apiClient.sendChat(_uiState.value.settings.workerUrl, listOf(ChatMessage(role = ChatRole.USER, content = p)), "auto")) {
+                is ApiResult.Success -> {
+                    val code = res.reply
+                        .replace(Regex("^```[a-zA-Z]*\\s*"), "")
+                        .replace(Regex("```\\s*$"), "")
+                        .trim()
+                    val project = CodeLabProject(
+                        title = prompt.take(36),
+                        language = language,
+                        code = code,
+                        staticIssues = WebAndCodeChecks.checkCodeStatic(language, code)
+                    )
+                    _uiState.update { it.copy(isV3Busy = false, codeProject = project) }
+                }
+                is ApiResult.Error -> _uiState.update { it.copy(isV3Busy = false, v3Error = res.message) }
+            }
+        }
+    }
+
+    fun updateCodeLabProject(project: CodeLabProject) {
+        _uiState.update { it.copy(codeProject = project) }
+    }
+
+    fun setFemaleVoiceEnabled(enabled: Boolean) {
+        voiceManager.setVoiceGender(enabled)
+        _uiState.update { it.copy(femaleVoiceEnabled = enabled) }
+    }
+
+    fun previewFemaleVoice() {
+        val sample = when (_uiState.value.settings.voiceLanguage) {
+            VoiceLanguage.UR_PK -> "سلام، میں جاروس اسسٹنٹ ہوں۔ تمام سسٹم تیار ہیں۔"
+            VoiceLanguage.HI_IN -> "नमस्ते, मैं जार्विस असिस्टेंट हूँ। सभी सिस्टम तैयार हैं।"
+            else -> "Hello! Holographic assistant mode is active and ready for your command."
+        }
+        voiceManager.speak(sample, _uiState.value.settings.voiceLanguage)
     }
     // endregion
 

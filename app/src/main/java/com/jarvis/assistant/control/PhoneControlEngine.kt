@@ -190,10 +190,32 @@ class PhoneControlEngine(private val context: Context) {
             SystemSettingType.MOBILE_DATA -> Settings.ACTION_DATA_ROAMING_SETTINGS to "Mobile Data settings"
             SystemSettingType.AIRPLANE -> Settings.ACTION_AIRPLANE_MODE_SETTINGS to "Airplane Mode settings"
             SystemSettingType.DND -> Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS to "Do Not Disturb settings"
+            SystemSettingType.CAMERA -> {
+                val camPkg = resolveDefaultCameraPackage()
+                if (camPkg != null) {
+                    val camDetails = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$camPkg"))
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    if (startActivitySafe(camDetails) || tryStartDirect(camDetails)) {
+                        return PhoneActionResult.Success("Opened Camera app settings & permissions.")
+                    }
+                }
+                Settings.ACTION_PRIVACY_SETTINGS to "Camera & Privacy settings"
+            }
+            SystemSettingType.PRIVACY -> Settings.ACTION_PRIVACY_SETTINGS to "Privacy settings"
+            SystemSettingType.BATTERY -> Intent.ACTION_POWER_USAGE_SUMMARY to "Battery settings"
+            SystemSettingType.STORAGE -> Settings.ACTION_INTERNAL_STORAGE_SETTINGS to "Storage settings"
+            SystemSettingType.NOTIFICATIONS -> Settings.ACTION_APP_NOTIFICATION_SETTINGS to "Notification settings"
+            SystemSettingType.ACCESSIBILITY -> Settings.ACTION_ACCESSIBILITY_SETTINGS to "Accessibility settings"
+            SystemSettingType.DEVELOPER -> Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS to "Developer options"
             SystemSettingType.APP_INFO,
             SystemSettingType.GENERAL -> Settings.ACTION_SETTINGS to "Android settings"
         }
-        val primaryIntent = Intent(action).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        val primaryIntent = Intent(action).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            if (type == SystemSettingType.NOTIFICATIONS && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+            }
+        }
         val fallbackIntent = Intent(Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         val opened = startActivitySafe(primaryIntent) ||
             tryStartDirect(primaryIntent) ||
@@ -204,6 +226,14 @@ class PhoneControlEngine(private val context: Context) {
         } else {
             PhoneActionResult.Failed("Could not open $label on this device.")
         }
+    }
+
+    private fun resolveDefaultCameraPackage(): String? = try {
+        val camIntent = Intent(MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA)
+        context.packageManager.resolveActivity(camIntent, PackageManager.MATCH_DEFAULT_ONLY)
+            ?.activityInfo?.packageName
+    } catch (_: Exception) {
+        null
     }
 
     private fun tryStartDirect(intent: Intent): Boolean = try {
@@ -729,19 +759,31 @@ class PhoneControlEngine(private val context: Context) {
     ): PhoneActionResult {
         val cleanQuery = query?.trim().orEmpty()
         val safeVideoId = videoId?.trim()?.takeIf { SAFE_YOUTUBE_VIDEO_ID.matches(it) }
-        val ytPackage = listOf("com.google.android.youtube", "com.google.android.apps.youtube.music")
-            .firstOrNull { isPackageVisibleAndInstalled(context.packageManager, it) }
+        val ytPackage = listOf(
+            "com.google.android.youtube",
+            "com.google.android.apps.youtube.music",
+            "app.revanced.android.youtube",
+            "com.vanced.android.youtube"
+        ).firstOrNull { isPackageVisibleAndInstalled(context.packageManager, it) }
         val isOnline = getNetworkStatus().second
 
         if (mode == YouTubeActionMode.OPEN) {
             if (ytPackage != null) {
                 val launch = context.packageManager.getLaunchIntentForPackage(ytPackage)
-                if (launch != null && startActivitySafe(launch)) {
+                if (launch != null && (startActivitySafe(launch) || tryStartDirect(launch))) {
+                    return PhoneActionResult.Success("Opened YouTube.")
+                }
+                val directMain = Intent(Intent.ACTION_VIEW, Uri.parse("https://www.youtube.com")).apply {
+                    setPackage(ytPackage)
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                if (startActivitySafe(directMain) || tryStartDirect(directMain)) {
                     return PhoneActionResult.Success("Opened YouTube.")
                 }
             }
             val webIntent = Intent(Intent.ACTION_VIEW, Uri.parse("https://www.youtube.com"))
-            return if (startActivitySafe(webIntent)) {
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            return if (startActivitySafe(webIntent) || tryStartDirect(webIntent)) {
                 PhoneActionResult.Success("YouTube app isn't installed, so I opened YouTube in your browser.")
             } else {
                 PhoneActionResult.Failed("YouTube is not installed and no browser could open it.")
@@ -975,6 +1017,15 @@ class PhoneControlEngine(private val context: Context) {
         }
 
         val normalizedQuery = normalizeAppKey(cleanQuery)
+        if (normalizedQuery in setOf("youtube", "yt", "you")) {
+            return openYouTube(mode = YouTubeActionMode.OPEN)
+        }
+        if (normalizedQuery in setOf("settings", "phonesettings", "mobilesettings", "androidsettings")) {
+            return openSetting(SystemSettingType.GENERAL)
+        }
+        if (normalizedQuery in setOf("camera", "cam")) {
+            return openCamera()
+        }
         val pm = context.packageManager
 
         // 1. Check well-known app aliases directly (reliable even if launcher labels are localized)
@@ -985,7 +1036,7 @@ class PhoneControlEngine(private val context: Context) {
             } catch (_: Exception) {
                 null
             }
-            if (intent != null && startActivitySafe(intent)) {
+            if (intent != null && (startActivitySafe(intent) || tryStartDirect(intent))) {
                 return PhoneActionResult.Success("Opened ${cleanQuery.replaceFirstChar { it.uppercase() }}.")
             }
         }
@@ -998,7 +1049,16 @@ class PhoneControlEngine(private val context: Context) {
             return launchApp(match.packageName, match.label)
         }
 
-        // 3. Friendly honest error if not installed or hidden
+        // 3. Web fallback for popular services if native app isn't installed
+        val webFallback = WEB_APP_FALLBACKS[normalizedQuery]
+        if (webFallback != null) {
+            val webIntent = Intent(Intent.ACTION_VIEW, Uri.parse(webFallback)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            if (startActivitySafe(webIntent) || tryStartDirect(webIntent)) {
+                return PhoneActionResult.Success("${cleanQuery.replaceFirstChar { it.uppercase() }} app isn't installed, so I opened it in your browser.")
+            }
+        }
+
+        // 4. Friendly honest error if not installed or hidden
         return if (knownCandidates.isNotEmpty()) {
             PhoneActionResult.Failed("${cleanQuery.replaceFirstChar { it.uppercase() }} doesn't appear to be installed on this device.")
         } else {
@@ -1195,17 +1255,34 @@ class PhoneControlEngine(private val context: Context) {
     }
 
     companion object {
+        private val WEB_APP_FALLBACKS: Map<String, String> = mapOf(
+            "youtube" to "https://www.youtube.com",
+            "yt" to "https://www.youtube.com",
+            "instagram" to "https://www.instagram.com",
+            "facebook" to "https://www.facebook.com",
+            "gmail" to "https://mail.google.com",
+            "googleaistudio" to "https://aistudio.google.com",
+            "aistudio" to "https://aistudio.google.com",
+            "github" to "https://github.com",
+            "chatgpt" to "https://chatgpt.com"
+        )
+
         private val KNOWN_APP_PACKAGES: Map<String, List<String>> = mapOf(
             "whatsapp" to listOf("com.whatsapp", "com.whatsapp.w4b"),
             "wa" to listOf("com.whatsapp", "com.whatsapp.w4b"),
             "whatsappmessenger" to listOf("com.whatsapp"),
             "whatsappbusiness" to listOf("com.whatsapp.w4b"),
-            "youtube" to listOf("com.google.android.youtube"),
-            "yt" to listOf("com.google.android.youtube"),
+            "youtube" to listOf("com.google.android.youtube", "app.revanced.android.youtube", "com.vanced.android.youtube"),
+            "yt" to listOf("com.google.android.youtube", "app.revanced.android.youtube"),
             "youtubemusic" to listOf("com.google.android.apps.youtube.music"),
             "ytmusic" to listOf("com.google.android.apps.youtube.music"),
+            "youtubestudio" to listOf("com.google.android.apps.youtube.creator"),
             "chrome" to listOf("com.android.chrome"),
             "googlechrome" to listOf("com.android.chrome"),
+            "gmail" to listOf("com.google.android.gm"),
+            "maps" to listOf("com.google.android.apps.maps"),
+            "playstore" to listOf("com.android.vending"),
+            "tiktok" to listOf("com.zhiliaoapp.musically"),
             "instagram" to listOf("com.instagram.android"),
             "insta" to listOf("com.instagram.android"),
             "ig" to listOf("com.instagram.android"),

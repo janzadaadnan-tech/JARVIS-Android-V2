@@ -5,7 +5,9 @@ import com.jarvis.assistant.data.model.RepeatInterval
 import java.util.Calendar
 
 enum class SystemSettingType {
-    WIFI, BLUETOOTH, SOUND, LOCATION, DISPLAY, HOTSPOT, MOBILE_DATA, AIRPLANE, DND, APP_INFO, GENERAL
+    WIFI, BLUETOOTH, SOUND, LOCATION, DISPLAY, HOTSPOT, MOBILE_DATA, AIRPLANE, DND,
+    CAMERA, PRIVACY, BATTERY, STORAGE, NOTIFICATIONS, ACCESSIBILITY, DEVELOPER,
+    APP_INFO, GENERAL
 }
 
 enum class MediaAction {
@@ -59,6 +61,16 @@ sealed class ParsedCommand {
     data object OpenCalculator : ParsedCommand()
     data object MorningBriefing : ParsedCommand()
     data class Calculate(val expression: String) : ParsedCommand()
+    // V3 Universal Voice Command Engine intents
+    data class TakeOverTask(val goal: String) : ParsedCommand()
+    data class AnalyzeScreen(val question: String) : ParsedCommand()
+    data class GenerateImage(val prompt: String) : ParsedCommand()
+    data class PhotoTo3D(val prompt: String) : ParsedCommand()
+    data class CreateWebsite(val prompt: String) : ParsedCommand()
+    data class GenerateVideo(val prompt: String) : ParsedCommand()
+    data class ResearchCouncil(val query: String) : ParsedCommand()
+    data class WhatIfAnalysis(val scenario: String) : ParsedCommand()
+    data class OpenV3Module(val moduleKey: String) : ParsedCommand()
     data object StopSpeaking : ParsedCommand()
     data object None : ParsedCommand()
 }
@@ -86,7 +98,7 @@ object NaturalCommandParser {
     )
 
     private val YOUTUBE_FILLER_WORDS = Regex(
-        """(?i)\b(?:jarvis|youtube|you\s+tube|open|kholo|karke|khol\s+ke|kar\s+do|karo|yaar|yar|please|ek|a|an|song|gana|gaana|play|chalao|chala\s+do|bajao|lagao|sunao|kar|do|ka|ki|ko|par|pe|on|in|and|aur|hi|mujhe|se|wala|wali)\b"""
+        """(?i)\b(?:jarvis|youtube|you\s+tube|open|kholo|kholna|khol\s+de|khol\s+do|karke|khol\s+ke|kar\s+do|kar\s+de|karo|yaar|yar|please|ek|a|an|song|gana|gaana|play|chalao|chala\s+do|chala\s+de|bajao|lagao|sunao|kar|do|de|ka|ki|ko|par|pe|on|in|and|aur|hi|mujhe|se|wala|wali|app|کھولو|کھول|اوپن|खोलो|ओपन)\b"""
     )
 
     /** The sentence is dictating a message, whatever commands the message text mentions. */
@@ -195,6 +207,30 @@ object NaturalCommandParser {
         }
         if (matchesAny(text, listOf("do not disturb", "dnd setting", "dnd mode"))) {
             return ParsedCommand.OpenSetting(SystemSettingType.DND)
+        }
+        // V3 Universal Voice intents (high priority so natural phrases route directly to the right engine)
+        parseV3UniversalIntents(cleaned, text)?.let { return it }
+
+        if (matchesAny(text, listOf("camera setting", "camera settings", "cam setting", "کیمرہ سیٹنگ", "कैमरा सेटिंग"))) {
+            return ParsedCommand.OpenSetting(SystemSettingType.CAMERA)
+        }
+        if (matchesAny(text, listOf("privacy setting", "privacy settings", "پرائیویسی سیٹنگ", "प्राइवेसी सेटिंग"))) {
+            return ParsedCommand.OpenSetting(SystemSettingType.PRIVACY)
+        }
+        if (matchesAny(text, listOf("battery setting", "battery settings", "power setting", "بیٹری سیٹنگ", "बैटरी सेटिंग"))) {
+            return ParsedCommand.OpenSetting(SystemSettingType.BATTERY)
+        }
+        if (matchesAny(text, listOf("storage setting", "storage settings", "اسٹوریج سیٹنگ", "स्टोरेज सेटिंग"))) {
+            return ParsedCommand.OpenSetting(SystemSettingType.STORAGE)
+        }
+        if (matchesAny(text, listOf("notification setting", "notification settings", "نوٹیفکیشن سیٹنگ", "नोटिफिकेशन सेटिंग"))) {
+            return ParsedCommand.OpenSetting(SystemSettingType.NOTIFICATIONS)
+        }
+        if (matchesAny(text, listOf("accessibility setting", "accessibility settings", "ایکسسیبلٹی سیٹنگ", "एक्सेसिबिलिटी सेटिंग"))) {
+            return ParsedCommand.OpenSetting(SystemSettingType.ACCESSIBILITY)
+        }
+        if (matchesAny(text, listOf("developer option", "developer setting", "usb debugging"))) {
+            return ParsedCommand.OpenSetting(SystemSettingType.DEVELOPER)
         }
         if (text in setOf("permission", "permissions", "check permissions", "my permissions") ||
             matchesAny(text, listOf("app permission", "jarvis permission", "open app info", "jarvis settings", "permission setting"))) {
@@ -627,8 +663,110 @@ object NaturalCommandParser {
         }
     }
 
+    private fun parseV3UniversalIntents(cleaned: String, text: String): ParsedCommand? {
+        // Module 12: JARVIS TAKE OVER THIS TASK
+        if (matchesAny(text, listOf(
+                "take over this task", "take over task", "take over",
+                "ye kaam khud complete karo", "yeh kaam khud complete karo",
+                "ye task khud complete karo", "yeh task khud complete karo",
+                "ye kaam complete karo", "handle this for me",
+                "complete the whole project", "khud complete karo",
+                "یہ کام خود مکمل کرو", "यह काम खुद पूरा करो"
+            ))
+        ) {
+            return ParsedCommand.TakeOverTask(cleaned)
+        }
+
+        // Module 13: Screen Intelligence (explicit request only)
+        if (matchesAny(text, listOf(
+                "meri screen par kya likha hai", "screen par kya likha hai",
+                "what is on my screen", "read my screen", "analyze my screen",
+                "ye button kis kaam ka hai", "is error ko samjho",
+                "yahan mujhe kya karna hai", "screen samjho", "screen dekho",
+                "google ai studio mein project open karne mein meri help",
+                "میری سکرین پر کیا لکھا ہے", "मेरी स्क्रीन पर क्या लिखा है"
+            ))
+        ) {
+            return ParsedCommand.AnalyzeScreen(cleaned)
+        }
+
+        // Module 14: Image Generation & Editing
+        if (matchesAny(text, listOf(
+                "image banao", "image generate karo", "tasveer banao", "photo banao",
+                "generate image", "generate an image", "create image", "create an image",
+                "background change karo", "realistic style mein banao", "edit image",
+                "امیج بناؤ", "تصویر بناؤ", "इमेज बनाओ"
+            ))
+        ) {
+            return ParsedCommand.GenerateImage(cleaned)
+        }
+
+        // Module 15: Photo to Real 3D Printable Model
+        if (matchesAny(text, listOf(
+                "3d model banao", "is photo ka 3d model", "photo to 3d",
+                "image to 3d", "stl banao", "3mf banao", "printable 3d",
+                "create a 3d model", "generate 3d model", "3d model generate",
+                "تھری ڈی ماڈل بناؤ", "3डी मॉडल बनाओ"
+            ))
+        ) {
+            return ParsedCommand.PhotoTo3D(cleaned)
+        }
+
+        // Module 16: AI Website & App Creator
+        if (matchesAny(text, listOf(
+                "website banao", "web site banao", "create a website", "build a website",
+                "make a website", "website create karo", "app banao", "build an app",
+                "ویب سائٹ بناؤ", "वेबसाइट बनाओ"
+            ))
+        ) {
+            return ParsedCommand.CreateWebsite(cleaned)
+        }
+
+        // Module 5: AI Video Production Studio
+        if (matchesAny(text, listOf(
+                "video banao", "video generate karo", "storyboard banao",
+                "create a video", "generate a video", "make a video", "video script banao"
+            ))
+        ) {
+            return ParsedCommand.GenerateVideo(cleaned)
+        }
+
+        // Module 1 & 7: Multi-Agent Intelligence Council / Research
+        if (matchesAny(text, listOf(
+                "internet par research karo", "research karo", "deep research",
+                "research on ", "council se poocho", "multi agent", "intelligence council",
+                "تحقیق کرو", "रिसर्च करो"
+            ))
+        ) {
+            return ParsedCommand.ResearchCouncil(cleaned)
+        }
+
+        // Module 10: What-If Intelligence Engine
+        if (text.startsWith("what if ") || matchesAny(text, listOf("agar aisa ho", "compare scenarios", "what-if analysis"))) {
+            return ParsedCommand.WhatIfAnalysis(cleaned)
+        }
+
+        // Module 18: Female / Male holographic avatar switch
+        if (matchesAny(text, listOf("female avatar", "female assistant", "female voice", "lady jarvis", "ladki ki awaaz"))) {
+            return ParsedCommand.OpenV3Module("FEMALE_AVATAR")
+        }
+
+        // Direct module launchers
+        if (matchesAny(text, listOf("digital twin", "robotics command", "engineering workshop", "code lab", "sound intelligence"))) {
+            val key = when {
+                text.contains("twin") -> "DIGITAL_TWIN"
+                text.contains("robot") -> "ROBOTICS"
+                text.contains("workshop") -> "WORKSHOP"
+                text.contains("code") -> "CODE_LAB"
+                else -> "AUDIO_INTEL"
+            }
+            return ParsedCommand.OpenV3Module(key)
+        }
+        return null
+    }
+
     private fun parseOpenApp(cleaned: String): ParsedCommand? {
-        val enRegex = Regex("""^(?:open|launch|start|ओपन|کھولو)\s+(.+?)(?:\s+(?:karo|kar\s+do|करो))?$""", RegexOption.IGNORE_CASE)
+        val enRegex = Regex("""^(?:open|launch|start|ओपन|کھولو)\s+(.+?)(?:\s+(?:karo|kar\s+do|kar\s+de|करो))?$""", RegexOption.IGNORE_CASE)
         enRegex.find(cleaned)?.let { match ->
             val app = normalizeAppTarget(match.groupValues[1])
             if (isLikelyAppQuery(app)) {
@@ -636,7 +774,7 @@ object NaturalCommandParser {
             }
         }
         val urHiRegex = Regex(
-            """^(.+?)\s+(?:kholo|khol\s+do|open\s+karo|open\s+kar\s+do|chalao|chala\s+do|launch\s+karo|start\s+karo|open|کھولو|کھول\s+دو|اوپن\s+کرو|چلاؤ|खोलो|खोल\s+दो|ओपन\s+करो|चलाओ|चला\s+दो|शुरू\s+करो)$""",
+            """^(.+?)\s+(?:kholo|kholna|khol\s+do|khol\s+de|open\s+karo|open\s+kar\s+do|open\s+kar\s+de|chalao|chala\s+do|chala\s+de|launch\s+karo|start\s+karo|open|کھولو|کھول\s+دو|کھول\s+دے|اوپن\s+کرو|چلاؤ|खोलो|खोल\s+दो|ओपन\s+करो|चलाओ|चला\s+दो|शुरू\s+करो)$""",
             RegexOption.IGNORE_CASE
         )
         urHiRegex.find(cleaned)?.let { match ->

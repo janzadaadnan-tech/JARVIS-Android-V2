@@ -86,6 +86,7 @@ fun ControlsScreen(
     onLaunchApp: (InstalledAppInfo) -> Unit,
     onRefreshDevice: () -> Unit,
     onOpenFuturisticSuite: () -> Unit = {},
+    onOpenV3Studio: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var torchBrightness by remember { mutableFloatStateOf(70f) }
@@ -149,6 +150,35 @@ fun ControlsScreen(
                         )
                     }
                     Text("OPEN", style = MaterialTheme.typography.labelLarge, color = JarvisCyan)
+                }
+            }
+        }
+
+        // V3 Master AI Evolution Studio Launch Card
+        item {
+            Surface(
+                shape = RoundedCornerShape(18.dp),
+                color = JarvisEmerald.copy(alpha = 0.12f),
+                border = BorderStroke(1.2.dp, JarvisEmerald.copy(alpha = 0.7f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(onClick = onOpenV3Studio)
+                    .testTag("controls_open_v3_studio_card")
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("V3 Master AI Studio (16 Modules)", style = MaterialTheme.typography.titleSmall, color = JarvisEmerald)
+                        Text(
+                            "Take Over • Council • CAD/STL/3MF • Twin • Robotics • Web/Code • Female Avatar",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Text("OPEN", style = MaterialTheme.typography.labelLarge, color = JarvisEmerald)
                 }
             }
         }

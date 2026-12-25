@@ -110,7 +110,11 @@ export default {
         geminiSearchConfigured: Boolean(env.GEMINI_API_KEY),
         rssSearchConfigured: true,
         streamingChat: true,
-        version: "2.4"
+        v3Endpoints: true,
+        imageConfigured: Boolean(env.IMAGE_API_KEY || env.OPENAI_API_KEY || env.HF_API_KEY || env.AI),
+        videoConfigured: Boolean(env.VIDEO_API_KEY),
+        model3dConfigured: Boolean(env.MESHY_API_KEY || env.TRIPO_API_KEY),
+        version: "3.0"
       }, 200);
     }
 
@@ -127,6 +131,20 @@ export default {
     // Live internet intelligence: real weather (Open-Meteo) + grounded web search & briefings (Gemini)
     if (url.pathname === "/intel") {
       return handleIntelRequest(request, env, headers, respond);
+    }
+
+    // --- V3 Master AI Evolution endpoints (strictly env-gated, never fabricate media) ---
+    if (url.pathname === "/v3/status" && request.method === "GET") {
+      return handleV3Status(env, respond);
+    }
+    if (url.pathname === "/v3/image") {
+      return handleV3ImageRequest(request, env, respond);
+    }
+    if (url.pathname === "/v3/video") {
+      return handleV3VideoRequest(request, env, respond);
+    }
+    if (url.pathname === "/v3/model3d") {
+      return handleV3Model3DRequest(request, env, respond);
     }
 
     if (url.pathname !== "/chat") {
@@ -1523,4 +1541,204 @@ async function handleIntelRequest(request, env, headers, respond) {
 
   return respond({ error: "Invalid intel mode. Use 'weather', 'search', or 'briefing'." }, 400);
 }
+
+// =========================================================================
+// V3 Master AI Evolution Endpoints (v3.0)
+// All external provider keys stay strictly in Cloudflare Worker secrets.
+// Never returns fake images, fake videos, or fake 3D meshes.
+// =========================================================================
+
+function uint8ToBase64(bytes) {
+  let binary = "";
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
+  }
+  return btoa(binary);
+}
+
+function handleV3Status(env, respond) {
+  const chatProvider = env.GROQ_API_KEY ? "groq" : (env.GEMINI_API_KEY ? "gemini" : "none");
+  const hasElevenKey = typeof env.ELEVENLABS_API_KEY === "string" && env.ELEVENLABS_API_KEY.trim().length > 0;
+  const trimmedVoiceId = typeof env.ELEVENLABS_VOICE_ID === "string" ? env.ELEVENLABS_VOICE_ID.trim() : "";
+  const imageProvider = env.AI
+    ? "cloudflare-workers-ai"
+    : env.OPENAI_API_KEY
+      ? "openai"
+      : env.HF_API_KEY
+        ? "huggingface"
+        : env.IMAGE_API_KEY
+          ? "custom-image-api"
+          : "none";
+  const videoProvider = env.VIDEO_API_KEY ? (env.VIDEO_PROVIDER || "configured") : "none";
+  const model3dProvider = env.MESHY_API_KEY ? "meshy" : (env.TRIPO_API_KEY ? "tripo" : "none");
+
+  return respond({
+    version: "3.0",
+    chatProvider,
+    visionConfigured: Boolean(env.GEMINI_API_KEY),
+    ttsConfigured: (hasElevenKey && SAFE_VOICE_ID_PATTERN.test(trimmedVoiceId)) || azureConfig(env) !== null,
+    imageConfigured: imageProvider !== "none",
+    imageProvider,
+    videoConfigured: videoProvider !== "none",
+    videoProvider,
+    model3dConfigured: model3dProvider !== "none",
+    model3dProvider
+  }, 200);
+}
+
+async function handleV3ImageRequest(request, env, respond) {
+  if (request.method !== "POST") {
+    return respond({ error: "POST method required." }, 405, { Allow: "POST, OPTIONS" });
+  }
+  if (env.APP_AUTH_TOKEN) {
+    const authHeader = request.headers.get("Authorization") || "";
+    if (!timingSafeEqual(authHeader, `Bearer ${env.APP_AUTH_TOKEN}`)) {
+      return respond({ error: "Unauthorized." }, 401);
+    }
+  }
+  const clientIp = request.headers.get("CF-Connecting-IP") || "unknown";
+  if (!checkRateLimit(clientIp)) {
+    return respond({ error: "Too many requests. Please wait a moment." }, 429, { "Retry-After": "60" });
+  }
+  let body;
+  try {
+    const raw = await request.text();
+    if (!raw || raw.length > 6_000_000) return respond({ error: "Invalid image request payload size." }, 400);
+    body = JSON.parse(raw);
+  } catch {
+    return respond({ error: "Invalid JSON payload." }, 400);
+  }
+  const prompt = typeof body?.prompt === "string" ? body.prompt.trim().slice(0, 1000) : "";
+  const style = typeof body?.style === "string" ? body.style.trim().slice(0, 60) : "";
+  if (!prompt) return respond({ error: "A non-empty prompt is required." }, 400);
+  const fullPrompt = style ? `${prompt}, ${style} style` : prompt;
+
+  // Option 1: Cloudflare Workers AI binding (`env.AI`)
+  if (env.AI && typeof env.AI.run === "function") {
+    try {
+      const output = await env.AI.run("@cf/stabilityai/stable-diffusion-xl-base-1.0", { prompt: fullPrompt });
+      if (output) {
+        const bytes = output instanceof ReadableStream
+          ? new Uint8Array(await new Response(output).arrayBuffer())
+          : new Uint8Array(output);
+        if (bytes.byteLength > 200) {
+          return respond({ imageBase64: uint8ToBase64(bytes), mimeType: "image/png", provider: "cloudflare-workers-ai" }, 200);
+        }
+      }
+    } catch (err) {
+      return respond({ error: `Workers AI image error: ${err?.message || "generation failed"}` }, 502);
+    }
+  }
+
+  // Option 2: OpenAI Images API (`OPENAI_API_KEY`)
+  if (env.OPENAI_API_KEY) {
+    try {
+      const size = body?.aspectRatio === "16:9" ? "1792x1024" : body?.aspectRatio === "9:16" ? "1024x1792" : "1024x1024";
+      const r = await fetch("https://api.openai.com/v1/images/generations", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "Authorization": `Bearer ${env.OPENAI_API_KEY}`
+        },
+        body: JSON.stringify({ model: "gpt-image-1", prompt: fullPrompt, n: 1, size, response_format: "b64_json" })
+      });
+      const json = await r.json().catch(() => ({}));
+      if (!r.ok) {
+        return respond({ error: json?.error?.message || `OpenAI image error (HTTP ${r.status})` }, r.status);
+      }
+      const b64 = json?.data?.[0]?.b64_json;
+      if (b64) {
+        return respond({ imageBase64: b64, mimeType: "image/png", provider: "openai" }, 200);
+      }
+    } catch (err) {
+      return respond({ error: `OpenAI image request failed: ${err?.message || "network error"}` }, 502);
+    }
+  }
+
+  // Option 3: Hugging Face Inference API (`HF_API_KEY`)
+  if (env.HF_API_KEY) {
+    try {
+      const r = await fetch("https://router.huggingface.co/hf-inference/models/black-forest-labs/FLUX.1-schnell", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "Authorization": `Bearer ${env.HF_API_KEY}`
+        },
+        body: JSON.stringify({ inputs: fullPrompt })
+      });
+      if (!r.ok) {
+        return respond({ error: `Hugging Face image error (HTTP ${r.status})` }, r.status);
+      }
+      const bytes = new Uint8Array(await r.arrayBuffer());
+      const mime = r.headers.get("Content-Type") || "image/png";
+      return respond({ imageBase64: uint8ToBase64(bytes), mimeType: mime, provider: "huggingface" }, 200);
+    } catch (err) {
+      return respond({ error: `Hugging Face image error: ${err?.message || "network error"}` }, 502);
+    }
+  }
+
+  return respond({
+    error: "No image generation provider is configured on Cloudflare Worker v3.0. Add a Workers AI binding (AI), OPENAI_API_KEY, or HF_API_KEY secret in Cloudflare Dashboard."
+  }, 501);
+}
+
+async function handleV3VideoRequest(request, env, respond) {
+  if (request.method !== "POST") {
+    return respond({ error: "POST method required." }, 405, { Allow: "POST, OPTIONS" });
+  }
+  if (!env.VIDEO_API_KEY) {
+    return respond({
+      error: "Real MP4 video rendering requires VIDEO_API_KEY configured on Cloudflare Worker v3.0 (e.g., Runway / Luma / Kling / Veo billing key). Script, storyboard, and SRT subtitles remain available via /chat."
+    }, 501);
+  }
+  return respond({
+    error: "VIDEO_API_KEY is present, but no provider webhook adapter is wired yet for your chosen video vendor."
+  }, 501);
+}
+
+async function handleV3Model3DRequest(request, env, respond) {
+  if (request.method !== "POST") {
+    return respond({ error: "POST method required." }, 405, { Allow: "POST, OPTIONS" });
+  }
+  if (!env.MESHY_API_KEY && !env.TRIPO_API_KEY) {
+    return respond({
+      error: "Photo-to-3D cloud mesh reconstruction requires MESHY_API_KEY or TRIPO_API_KEY configured on Cloudflare Worker v3.0. Parametric CAD STL & 3MF export works locally without any API key."
+    }, 501);
+  }
+  let body;
+  try {
+    const raw = await request.text();
+    if (!raw || raw.length > 25_000_000) return respond({ error: "Invalid 3D payload size." }, 400);
+    body = JSON.parse(raw);
+  } catch {
+    return respond({ error: "Invalid JSON payload." }, 400);
+  }
+  const images = Array.isArray(body?.images) ? body.images : [];
+  if (images.length === 0) return respond({ error: "At least one reference photo is required." }, 400);
+
+  if (env.MESHY_API_KEY) {
+    try {
+      const r = await fetch("https://api.meshy.ai/openapi/v1/image-to-3d", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "Authorization": `Bearer ${env.MESHY_API_KEY}`
+        },
+        body: JSON.stringify({
+          image_url: `data:image/jpeg;base64,${images[0]}`,
+          enable_pbr: false
+        })
+      });
+      const json = await r.json().catch(() => ({}));
+      if (!r.ok) return respond({ error: json?.message || `Meshy API error (HTTP ${r.status})` }, r.status);
+      return respond({ provider: "meshy", taskId: json.result || json.id || null, status: "submitted" }, 202);
+    } catch (err) {
+      return respond({ error: `Meshy API error: ${err?.message || "network error"}` }, 502);
+    }
+  }
+
+  return respond({ error: "3D provider adapter ready for Meshy; Tripo async task polling requires webhook setup." }, 501);
+}
+
 
