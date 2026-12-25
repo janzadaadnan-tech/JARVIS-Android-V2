@@ -117,7 +117,7 @@ export default {
         vidiqMcpAdapter: true,
         vidiqServerKeyConfigured: Boolean(env.VIDIQ_API_KEY),
         radarConfigEndpoint: true,
-        version: "3.2"
+        version: "3.3"
       }, 200);
     }
 
@@ -495,7 +495,11 @@ function streamChatResponse(env, systemPrompt, safeMessages, corsHeaders, timeou
             return;
           }
           if (!hasGemini || streamedAny) {
-            sendEvent({ error: groqOk.error || "AI streaming failed.", done: true });
+            sendEvent({
+              error: groqOk.error || "AI streaming failed.",
+              ...(groqOk.status ? { status: groqOk.status } : {}),
+              done: true
+            });
             controller.close();
             return;
           }
@@ -508,7 +512,12 @@ function streamChatResponse(env, systemPrompt, safeMessages, corsHeaders, timeou
         if (gemRes.ok) {
           sendEvent({ done: true, reply: gemRes.reply });
         } else {
-          sendEvent({ error: gemRes.error || "AI streaming failed.", done: true });
+          sendEvent({
+            error: gemRes.error || "AI streaming failed.",
+            ...(gemRes.status ? { status: gemRes.status } : {}),
+            ...(gemRes.model ? { model: gemRes.model } : {}),
+            done: true
+          });
         }
       } catch {
         sendEvent({ error: "Upstream AI streaming error.", done: true });
@@ -578,20 +587,85 @@ async function pipeGroqStream(env, systemPrompt, safeMessages, timeoutMs, onDelt
   }
 }
 
+const DEFAULT_GEMINI_FALLBACK_MODELS = [
+  "gemini-2.5-flash",
+  "gemini-2.5-flash-lite",
+  "gemini-2.0-flash"
+];
+
+function isValidGeminiModelName(name) {
+  return typeof name === "string" && /^[a-zA-Z0-9._-]{3,64}$/.test(name.trim());
+}
+
+function buildGeminiCandidateModels(env) {
+  const configuredModel = isValidGeminiModelName(env.GEMINI_MODEL) ? env.GEMINI_MODEL.trim() : null;
+  const list = [];
+  const pushUnique = (modelName) => {
+    if (isValidGeminiModelName(modelName)) {
+      const clean = modelName.trim();
+      if (!list.includes(clean)) list.push(clean);
+    }
+  };
+  pushUnique(cachedGeminiModel);
+  pushUnique(configuredModel);
+  for (const fallback of DEFAULT_GEMINI_FALLBACK_MODELS) {
+    pushUnique(fallback);
+  }
+  return list;
+}
+
+function isRetryableGeminiStatus(status) {
+  return status === 503 || status === 500 || status === 502 || status === 504 || status === 429 || status === 404;
+}
+
+function formatGeminiErrorMessage(upstreamStatus, modelName) {
+  const label = modelName || "gemini";
+  if (upstreamStatus === 429) {
+    return `AI provider is rate limited (HTTP 429) on ${label}. Please retry shortly.`;
+  }
+  if (upstreamStatus === 503) {
+    return `Gemini model ${label} is temporarily overloaded (HTTP 503). Please retry shortly.`;
+  }
+  if (upstreamStatus === 504) {
+    return `Gemini request timed out (HTTP 504) on ${label}. Please retry.`;
+  }
+  if (upstreamStatus === 404) {
+    return `Configured Gemini model ${label} was not found (HTTP 404). Update GEMINI_MODEL in Cloudflare Worker.`;
+  }
+  if (upstreamStatus === 401 || upstreamStatus === 403) {
+    return `Gemini API key was rejected or lacks permission (HTTP ${upstreamStatus}).`;
+  }
+  if (upstreamStatus === 400) {
+    return `Gemini rejected the request (HTTP 400) on ${label}.`;
+  }
+  if (upstreamStatus >= 500) {
+    return `Gemini service error (HTTP ${upstreamStatus}) on ${label}. Please retry.`;
+  }
+  return `AI service request failed (HTTP ${upstreamStatus}) on ${label}.`;
+}
+
+function computeModelAttemptTimeout(remainingMs, hasMoreCandidates) {
+  if (hasMoreCandidates) {
+    return Math.max(4_000, Math.min(remainingMs, 11_000));
+  }
+  return Math.max(4_000, remainingMs);
+}
+
 async function pipeGeminiStream(env, systemPrompt, safeMessages, timeoutMs, fastVoice, onDelta) {
   const geminiContents = normalizeGeminiContents(safeMessages);
   if (geminiContents.length === 0) {
-    return { ok: false, error: "At least one user message is required." };
+    return { ok: false, status: 400, error: "At least one user message is required." };
   }
-  const configuredModel = typeof env.GEMINI_MODEL === "string" && /^[a-zA-Z0-9._-]{3,64}$/.test(env.GEMINI_MODEL.trim())
-    ? env.GEMINI_MODEL.trim()
-    : null;
-  const primaryModel = cachedGeminiModel || configuredModel || "gemini-2.5-flash";
 
-  const attempt = async (modelName, includeThinking) => {
+  const startedAt = Date.now();
+  const candidates = buildGeminiCandidateModels(env);
+  const triedModels = new Set();
+
+  const attempt = async (modelName, includeThinking, attemptTimeoutMs) => {
     const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+    const timeoutId = setTimeout(() => controller.abort(), attemptTimeoutMs);
     let fullReply = "";
+    let emitted = false;
     try {
       const res = await fetch(
         `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(modelName)}:streamGenerateContent?alt=sse`,
@@ -606,7 +680,13 @@ async function pipeGeminiStream(env, systemPrompt, safeMessages, timeoutMs, fast
         }
       );
       if (!res.ok || !res.body) {
-        return { ok: false, status: res.status, error: res.status === 429 ? "AI provider is rate limited. Please retry shortly." : "AI service request failed." };
+        return {
+          ok: false,
+          status: res.status || 502,
+          model: modelName,
+          emitted: false,
+          error: formatGeminiErrorMessage(res.status || 502, modelName)
+        };
       }
       const reader = res.body.getReader();
       const decoder = new TextDecoder();
@@ -629,6 +709,7 @@ async function pipeGeminiStream(env, systemPrompt, safeMessages, timeoutMs, fast
               for (const p of parts) {
                 if (typeof p?.text === "string" && p.text.length > 0 && !p?.thought) {
                   fullReply += p.text;
+                  emitted = true;
                   onDelta(p.text);
                 }
               }
@@ -638,19 +719,70 @@ async function pipeGeminiStream(env, systemPrompt, safeMessages, timeoutMs, fast
           }
         }
       }
-      return fullReply.trim() ? { ok: true, reply: fullReply.trim() } : { ok: false, status: 502, error: "Empty AI response." };
+      return fullReply.trim()
+        ? { ok: true, reply: fullReply.trim(), model: modelName }
+        : { ok: false, status: 502, model: modelName, emitted, error: `Empty AI response from ${modelName}.` };
     } catch (err) {
-      return { ok: false, status: 504, error: err && err.name === "AbortError" ? "AI service timed out." : "Upstream AI service error." };
+      const isTimeout = Boolean(err && err.name === "AbortError");
+      return {
+        ok: false,
+        status: isTimeout ? 504 : 502,
+        model: modelName,
+        emitted,
+        error: isTimeout
+          ? `Gemini streaming timed out (HTTP 504) on ${modelName}.`
+          : `Upstream AI streaming error on ${modelName}.`
+      };
     } finally {
       clearTimeout(timeoutId);
     }
   };
 
-  let res = await attempt(primaryModel, true);
-  if (!res.ok && res.status === 400 && fastVoice) {
-    res = await attempt(primaryModel, false);
+  let lastResult = { ok: false, status: 502, error: "AI service request failed." };
+  for (let i = 0; i < candidates.length; i++) {
+    const modelName = candidates[i];
+    const remainingMs = timeoutMs - (Date.now() - startedAt);
+    if (i > 0 && remainingMs < 4_000) {
+      break;
+    }
+    triedModels.add(modelName);
+    const hasMore = i < candidates.length - 1;
+    const perAttemptMs = computeModelAttemptTimeout(Math.max(4_000, remainingMs), hasMore);
+    let res = await attempt(modelName, true, perAttemptMs);
+    if (!res.ok && !res.emitted && res.status === 400 && fastVoice) {
+      const retryBudget = timeoutMs - (Date.now() - startedAt);
+      if (retryBudget >= 4_000) {
+        res = await attempt(modelName, false, computeModelAttemptTimeout(retryBudget, hasMore));
+      }
+    }
+    if (res.ok) {
+      cachedGeminiModel = modelName;
+      return res;
+    }
+    lastResult = res;
+    if (res.emitted || !isRetryableGeminiStatus(res.status)) {
+      return res;
+    }
+    if (cachedGeminiModel === modelName && (res.status === 404 || res.status === 503)) {
+      cachedGeminiModel = null;
+    }
   }
-  return res;
+
+  // Last-resort model discovery if static Flash models failed with 404 or 503 and budget remains.
+  const remainingForDiscovery = timeoutMs - (Date.now() - startedAt);
+  if ((lastResult.status === 404 || lastResult.status === 503) && remainingForDiscovery >= 6_000) {
+    const discovered = await discoverFallbackGeminiModel(env.GEMINI_API_KEY, triedModels, remainingForDiscovery - 3_500);
+    if (discovered) {
+      const finalBudget = Math.max(4_000, timeoutMs - (Date.now() - startedAt));
+      const discoveredRes = await attempt(discovered, true, finalBudget);
+      if (discoveredRes.ok) {
+        cachedGeminiModel = discovered;
+      }
+      return discoveredRes;
+    }
+  }
+
+  return lastResult;
 }
 
 async function invokeGeminiGenerateContent(apiKey, modelName, systemPrompt, geminiContents, timeoutMs, fastVoice = false) {
@@ -680,50 +812,67 @@ async function invokeGeminiGenerateContent(apiKey, modelName, systemPrompt, gemi
 
       if (!geminiResponse.ok) {
         const mappedStatus = geminiResponse.status === 429 ? 429 : 502;
-        let message = "AI service request failed.";
-        if (geminiResponse.status === 429) {
-          message = "AI provider is rate limited. Please retry shortly.";
-        } else if (geminiResponse.status === 404) {
-          message = "Configured Gemini model was not found. Update GEMINI_MODEL in Cloudflare Worker.";
-        } else if (geminiResponse.status === 401 || geminiResponse.status === 403) {
-          message = "Gemini API key was rejected or lacks permission.";
-        }
+        const message = formatGeminiErrorMessage(geminiResponse.status, modelName);
         return {
           ok: false,
           status: mappedStatus,
           upstreamStatus: geminiResponse.status,
+          model: modelName,
           errorBody: {
             error: message,
-            status: geminiResponse.status
+            status: geminiResponse.status,
+            model: modelName
           }
         };
       }
 
-      const parts = result?.candidates?.[0]?.content?.parts;
+      const candidate = result?.candidates?.[0];
+      const parts = candidate?.content?.parts;
       const reply = Array.isArray(parts)
         ? parts.map((p) => (typeof p?.text === "string" && !p?.thought ? p.text : "")).join("").trim()
         : "";
       if (!reply) {
+        const finishReason = typeof candidate?.finishReason === "string" && candidate.finishReason !== "STOP"
+          ? ` (${candidate.finishReason})`
+          : "";
         return {
           ok: false,
           status: 502,
-          errorBody: { error: "Empty AI response." }
+          upstreamStatus: 502,
+          model: modelName,
+          errorBody: {
+            error: `Empty AI response from ${modelName}${finishReason}.`,
+            status: 502,
+            model: modelName
+          }
         };
       }
 
-      return { ok: true, reply };
+      return { ok: true, reply, model: modelName };
     } catch (error) {
       if (error && error.name === "AbortError") {
         return {
           ok: false,
           status: 504,
-          errorBody: { error: "AI service timed out. Please retry." }
+          upstreamStatus: 504,
+          model: modelName,
+          errorBody: {
+            error: formatGeminiErrorMessage(504, modelName),
+            status: 504,
+            model: modelName
+          }
         };
       }
       return {
         ok: false,
         status: 502,
-        errorBody: { error: "Upstream AI service error." }
+        upstreamStatus: 502,
+        model: modelName,
+        errorBody: {
+          error: `Upstream AI service error on ${modelName}.`,
+          status: 502,
+          model: modelName
+        }
       };
     } finally {
       clearTimeout(timeoutId);
@@ -747,51 +896,68 @@ async function callGeminiChat(env, systemPrompt, safeMessages, timeoutMs, fastVo
     };
   }
 
-  const configuredModel = typeof env.GEMINI_MODEL === "string" && /^[a-zA-Z0-9._-]{3,64}$/.test(env.GEMINI_MODEL.trim())
-    ? env.GEMINI_MODEL.trim()
-    : null;
-  const primaryModel = cachedGeminiModel || configuredModel || "gemini-2.5-flash";
-
   const startedAt = Date.now();
-  const triedModels = new Set([primaryModel]);
-  const firstAttempt = await invokeGeminiGenerateContent(
-    env.GEMINI_API_KEY,
-    primaryModel,
-    systemPrompt,
-    geminiContents,
-    timeoutMs,
-    fastVoice
-  );
-  if (firstAttempt.ok || firstAttempt.upstreamStatus !== 404) {
-    return firstAttempt;
+  const candidates = buildGeminiCandidateModels(env);
+  const triedModels = new Set();
+  let lastResult = {
+    ok: false,
+    status: 502,
+    upstreamStatus: 502,
+    errorBody: { error: "AI service request failed." }
+  };
+
+  for (let i = 0; i < candidates.length; i++) {
+    const modelName = candidates[i];
+    const remainingMs = timeoutMs - (Date.now() - startedAt);
+    if (i > 0 && remainingMs < 4_000) {
+      break;
+    }
+    triedModels.add(modelName);
+    const hasMore = i < candidates.length - 1;
+    const attemptTimeoutMs = computeModelAttemptTimeout(Math.max(4_000, remainingMs), hasMore);
+    const attempt = await invokeGeminiGenerateContent(
+      env.GEMINI_API_KEY,
+      modelName,
+      systemPrompt,
+      geminiContents,
+      attemptTimeoutMs,
+      fastVoice
+    );
+    if (attempt.ok) {
+      cachedGeminiModel = modelName;
+      return attempt;
+    }
+    lastResult = attempt;
+    if (!isRetryableGeminiStatus(attempt.upstreamStatus)) {
+      return attempt;
+    }
+    if (cachedGeminiModel === modelName && (attempt.upstreamStatus === 404 || attempt.upstreamStatus === 503)) {
+      cachedGeminiModel = null;
+    }
   }
 
-  // If the configured or default model returned 404 (e.g. retired model), discover an active Flash model once.
-  const remainingMs = Math.max(4_000, timeoutMs - (Date.now() - startedAt));
-  if (remainingMs <= 4_500) {
-    return firstAttempt;
+  // Last-resort discovery if static Flash models failed with 404 or 503 and budget remains.
+  const remainingMs = timeoutMs - (Date.now() - startedAt);
+  if ((lastResult.upstreamStatus === 404 || lastResult.upstreamStatus === 503) && remainingMs >= 6_000) {
+    const discovered = await discoverFallbackGeminiModel(env.GEMINI_API_KEY, triedModels, remainingMs - 3_500);
+    if (discovered) {
+      const finalTimeoutMs = Math.max(4_000, timeoutMs - (Date.now() - startedAt));
+      const retryResult = await invokeGeminiGenerateContent(
+        env.GEMINI_API_KEY,
+        discovered,
+        systemPrompt,
+        geminiContents,
+        finalTimeoutMs,
+        fastVoice
+      );
+      if (retryResult.ok) {
+        cachedGeminiModel = discovered;
+      }
+      return retryResult;
+    }
   }
 
-  if (cachedGeminiModel === primaryModel) {
-    cachedGeminiModel = null;
-  }
-  const discovered = await discoverFallbackGeminiModel(env.GEMINI_API_KEY, triedModels, remainingMs);
-  if (!discovered) {
-    return firstAttempt;
-  }
-
-  const finalTimeoutMs = Math.max(4_000, timeoutMs - (Date.now() - startedAt));
-  const retryResult = await invokeGeminiGenerateContent(
-    env.GEMINI_API_KEY,
-    discovered,
-    systemPrompt,
-    geminiContents,
-    finalTimeoutMs
-  );
-  if (retryResult.ok) {
-    cachedGeminiModel = discovered;
-  }
-  return retryResult;
+  return lastResult;
 }
 
 const MAX_TTS_BODY_BYTES = 8_000;

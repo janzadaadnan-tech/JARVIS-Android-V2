@@ -5,6 +5,7 @@ import com.jarvis.assistant.data.model.ChatMessage
 import com.jarvis.assistant.data.model.ChatRole
 import com.jarvis.assistant.diagnostics.DiagnosticsLog
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -90,7 +91,8 @@ class JarvisApiClient {
         history: List<ChatMessage>,
         memoryContext: String? = null,
         language: String? = null,
-        fastVoice: Boolean = false
+        fastVoice: Boolean = false,
+        readTimeoutMs: Int = JarvisConfig.READ_TIMEOUT_MS
     ): ApiResult = withContext(Dispatchers.IO) {
         val safeBase = JarvisConfig.normalizeHttpsUrl(workerBaseUrl)
             ?.let { JarvisConfig.resolveWorkerUrl(it) }
@@ -111,7 +113,7 @@ class JarvisApiClient {
             connection = (endpoint.openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"
                 connectTimeout = JarvisConfig.CONNECT_TIMEOUT_MS
-                readTimeout = JarvisConfig.READ_TIMEOUT_MS
+                readTimeout = readTimeoutMs
                 doOutput = true
                 useCaches = false
                 setFixedLengthStreamingMode(payloadBytes.size)
@@ -131,38 +133,45 @@ class JarvisApiClient {
                 BufferedReader(InputStreamReader(input, Charsets.UTF_8)).readText()
             }.orEmpty()
 
-            parseResponse(code, bodyText)
-        } catch (_: UnknownHostException) {
-            DiagnosticsLog.record("Chat", "DNS lookup failed / offline")
+            val parsed = parseResponse(code, bodyText)
+            if (parsed is ApiResult.Error) {
+                DiagnosticsLog.record("Chat", "HTTP $code: ${parsed.message}")
+            }
+            parsed
+        } catch (e: UnknownHostException) {
+            DiagnosticsLog.record("Chat", "[DNS] ${e.localizedMessage ?: "unknown host"}")
             ApiResult.Error(
-                "No internet connection or backend unreachable. Check your connection and retry.",
+                "No internet connection or backend host not found [DNS] on /chat.",
                 isOffline = true
             )
-        } catch (_: ConnectException) {
-            DiagnosticsLog.record("Chat", "Connection refused")
+        } catch (e: ConnectException) {
+            DiagnosticsLog.record("Chat", "[Connect] ${e.localizedMessage ?: "refused"}")
             ApiResult.Error(
-                "Could not connect to JARVIS backend. Check your internet connection and retry.",
+                "Could not connect to JARVIS backend [Connect] on /chat.",
                 isOffline = true
             )
-        } catch (_: NoRouteToHostException) {
-            DiagnosticsLog.record("Chat", "No route to host")
+        } catch (e: NoRouteToHostException) {
+            DiagnosticsLog.record("Chat", "[NoRoute] ${e.localizedMessage ?: "unreachable"}")
             ApiResult.Error(
-                "Network route to JARVIS backend unavailable. Check your internet connection and retry.",
+                "Network route to JARVIS backend unavailable [NoRoute] on /chat.",
                 isOffline = true
             )
         } catch (_: SocketTimeoutException) {
-            DiagnosticsLog.record("Chat", "Request timed out")
-            ApiResult.Error("JARVIS backend timed out. Please tap Retry.")
-        } catch (e: SSLException) {
-            DiagnosticsLog.record("Chat", "SSL error: ${e.localizedMessage ?: "TLS"}")
+            DiagnosticsLog.record("Chat", "[Timeout] POST /chat exceeded ${readTimeoutMs}ms")
             ApiResult.Error(
-                "Secure SSL connection failed (${e.localizedMessage ?: "check your phone date & time or network proxy"}).",
+                "JARVIS backend timed out [Timeout] waiting for /chat response (${readTimeoutMs / 1000}s). Please tap Retry.",
+                isOffline = false
+            )
+        } catch (e: SSLException) {
+            DiagnosticsLog.record("Chat", "[SSL] ${e.localizedMessage ?: "TLS"}")
+            ApiResult.Error(
+                "Secure SSL connection failed [SSL] (${e.localizedMessage ?: "check phone date & time or proxy"}).",
                 isOffline = false
             )
         } catch (e: Exception) {
             DiagnosticsLog.record("Chat", e.localizedMessage ?: e::class.java.simpleName)
             ApiResult.Error(
-                "Unable to reach JARVIS backend: ${e.localizedMessage ?: "Network error"}",
+                "Request to /chat failed: ${e.localizedMessage ?: e::class.java.simpleName}",
                 isOffline = false
             )
         } finally {
@@ -174,7 +183,7 @@ class JarvisApiClient {
      * Requests a streaming SSE reply from Worker POST /chat (with stream=true & fastVoice=true).
      * Calls [onDelta] immediately as each chunk arrives so the UI and Android TTS can begin
      * responding in ~2–4 seconds instead of waiting for the entire response.
-     * Seamlessly falls back to regular JSON parsing if the deployed Worker doesn't stream yet.
+     * Seamlessly falls back to non-stream POST /chat if streaming fails before emitting text.
      */
     suspend fun sendChatStream(
         workerBaseUrl: String,
@@ -197,8 +206,11 @@ class JarvisApiClient {
         ) ?: return@withContext ApiResult.Error("No valid messages to send.")
         val payloadBytes = payload.toByteArray(Charsets.UTF_8)
 
+        val startedAtMs = System.currentTimeMillis()
+        var emittedAnyDelta = false
+        var shouldRetryNonStream = false
         var connection: HttpURLConnection? = null
-        try {
+        val primaryResult: ApiResult = try {
             val endpoint = URL(safeBase + JarvisConfig.CHAT_ENDPOINT)
             connection = (endpoint.openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"
@@ -221,7 +233,7 @@ class JarvisApiClient {
             val contentType = connection.contentType?.lowercase().orEmpty()
             if (code in 200..299 && contentType.contains("text/event-stream")) {
                 val full = StringBuilder()
-                var streamError: String? = null
+                var streamErrorEvent: SseEvent? = null
                 BufferedReader(InputStreamReader(connection.inputStream, Charsets.UTF_8)).use { reader ->
                     while (true) {
                         val line = reader.readLine() ?: break
@@ -229,67 +241,123 @@ class JarvisApiClient {
                         if (!trimmed.startsWith("data:")) continue
                         val event = parseSseDataLine(trimmed) ?: continue
                         if (event.error != null) {
-                            streamError = event.error
+                            streamErrorEvent = event
                             break
                         }
                         if (!event.delta.isNullOrEmpty()) {
+                            emittedAnyDelta = true
                             full.append(event.delta)
                             onDelta(event.delta)
                         }
                         if (event.done && full.isEmpty() && !event.reply.isNullOrBlank()) {
+                            emittedAnyDelta = true
                             full.append(event.reply)
                             onDelta(event.reply)
                         }
                     }
                 }
                 val finalReply = full.toString().trim()
-                return@withContext when {
+                when {
                     finalReply.isNotEmpty() -> ApiResult.Success(finalReply)
-                    streamError != null -> ApiResult.Error(streamError!!)
-                    else -> ApiResult.Error("Received an empty streaming response from JARVIS backend.")
+                    streamErrorEvent != null -> {
+                        val errMsg = formatStreamError(streamErrorEvent!!)
+                        DiagnosticsLog.record("ChatStream", "SSE error: $errMsg")
+                        shouldRetryNonStream = true
+                        ApiResult.Error(errMsg, isOffline = false)
+                    }
+                    else -> {
+                        DiagnosticsLog.record("ChatStream", "Empty SSE response")
+                        shouldRetryNonStream = true
+                        ApiResult.Error("Received an empty streaming response from /chat.", isOffline = false)
+                    }
                 }
+            } else {
+                val stream = if (code in 200..299) connection.inputStream else connection.errorStream
+                val bodyText = stream?.use { input ->
+                    BufferedReader(InputStreamReader(input, Charsets.UTF_8)).readText()
+                }.orEmpty()
+                val parsed = parseResponse(code, bodyText)
+                if (parsed is ApiResult.Error) {
+                    DiagnosticsLog.record("ChatStream", "HTTP $code: ${parsed.message}")
+                    if (code in setOf(500, 502, 503, 504)) {
+                        shouldRetryNonStream = true
+                    }
+                }
+                parsed
             }
-
-            val stream = if (code in 200..299) connection.inputStream else connection.errorStream
-            val bodyText = stream?.use { input ->
-                BufferedReader(InputStreamReader(input, Charsets.UTF_8)).readText()
-            }.orEmpty()
-            parseResponse(code, bodyText)
-        } catch (_: UnknownHostException) {
-            DiagnosticsLog.record("ChatStream", "DNS lookup failed / offline")
+        } catch (e: UnknownHostException) {
+            DiagnosticsLog.record("ChatStream", "[DNS] ${e.localizedMessage ?: "unknown host"}")
             ApiResult.Error(
-                "No internet connection or backend unreachable. Check your connection and retry.",
+                "No internet connection or backend host not found [DNS] on /chat.",
                 isOffline = true
             )
-        } catch (_: ConnectException) {
-            DiagnosticsLog.record("ChatStream", "Connection refused")
+        } catch (e: ConnectException) {
+            DiagnosticsLog.record("ChatStream", "[Connect] ${e.localizedMessage ?: "refused"}")
             ApiResult.Error(
-                "Could not connect to JARVIS backend. Check your internet connection and retry.",
+                "Could not connect to JARVIS backend [Connect] on /chat.",
                 isOffline = true
             )
-        } catch (_: NoRouteToHostException) {
-            DiagnosticsLog.record("ChatStream", "No route to host")
+        } catch (e: NoRouteToHostException) {
+            DiagnosticsLog.record("ChatStream", "[NoRoute] ${e.localizedMessage ?: "unreachable"}")
             ApiResult.Error(
-                "Network route to JARVIS backend unavailable. Check your internet connection and retry.",
+                "Network route to JARVIS backend unavailable [NoRoute] on /chat.",
                 isOffline = true
             )
         } catch (_: SocketTimeoutException) {
-            DiagnosticsLog.record("ChatStream", "Request timed out")
-            ApiResult.Error("JARVIS backend timed out. Please tap Retry.")
-        } catch (e: SSLException) {
-            DiagnosticsLog.record("ChatStream", "SSL error: ${e.localizedMessage ?: "TLS"}")
+            DiagnosticsLog.record("ChatStream", "[Timeout] SSE /chat exceeded ${JarvisConfig.READ_TIMEOUT_MS}ms")
+            shouldRetryNonStream = !emittedAnyDelta
             ApiResult.Error(
-                "Secure SSL connection failed (${e.localizedMessage ?: "check your phone date & time or network proxy"}).",
+                "JARVIS backend timed out [Timeout] waiting for /chat stream (${JarvisConfig.READ_TIMEOUT_MS / 1000}s). Please tap Retry.",
+                isOffline = false
+            )
+        } catch (e: SSLException) {
+            DiagnosticsLog.record("ChatStream", "[SSL] ${e.localizedMessage ?: "TLS"}")
+            ApiResult.Error(
+                "Secure SSL connection failed [SSL] (${e.localizedMessage ?: "check phone date & time or proxy"}).",
                 isOffline = false
             )
         } catch (e: Exception) {
             DiagnosticsLog.record("ChatStream", e.localizedMessage ?: e::class.java.simpleName)
             ApiResult.Error(
-                "Unable to reach JARVIS backend: ${e.localizedMessage ?: "Network error"}",
+                "Request to /chat failed: ${e.localizedMessage ?: e::class.java.simpleName}",
                 isOffline = false
             )
         } finally {
             connection?.disconnect()
+        }
+
+        if (primaryResult is ApiResult.Success || emittedAnyDelta || !shouldRetryNonStream) {
+            return@withContext primaryResult
+        }
+
+        val elapsedMs = System.currentTimeMillis() - startedAtMs
+        if (elapsedMs < 15_000L) {
+            delay(400L)
+        }
+        val fallbackTimeoutMs = if (elapsedMs < 15_000L) 18_000 else 12_000
+        DiagnosticsLog.record("ChatStream", "Retrying once via non-stream POST /chat (${fallbackTimeoutMs}ms)")
+        val fallbackResult = sendChat(
+            workerBaseUrl = safeBase,
+            history = history,
+            memoryContext = memoryContext,
+            language = language,
+            fastVoice = fastVoice,
+            readTimeoutMs = fallbackTimeoutMs
+        )
+        if (fallbackResult is ApiResult.Success) {
+            return@withContext fallbackResult
+        }
+        val primaryErr = primaryResult as ApiResult.Error
+        val fallbackErr = fallbackResult as ApiResult.Error
+        // Preserve upstream HTTP/model diagnostics if the non-stream retry only hit a timeout.
+        return@withContext if (
+            !fallbackErr.isOffline &&
+            fallbackErr.message.contains("[Timeout]") &&
+            !primaryErr.message.contains("[Timeout]")
+        ) {
+            primaryErr
+        } else {
+            fallbackErr
         }
     }
 
@@ -603,7 +671,9 @@ class JarvisApiClient {
             val delta: String? = null,
             val reply: String? = null,
             val error: String? = null,
-            val done: Boolean = false
+            val done: Boolean = false,
+            val status: Int? = null,
+            val model: String? = null
         )
 
         internal fun parseSseDataLine(line: String): SseEvent? {
@@ -616,11 +686,88 @@ class JarvisApiClient {
                 return null
             }
             val err = json.takeIf { !it.isNull("error") }?.optString("error")?.trim()?.takeIf { it.isNotEmpty() }
-            if (err != null) return SseEvent(error = err, done = true)
+            if (err != null) {
+                val status = json.takeIf { it.has("status") && !it.isNull("status") }
+                    ?.optInt("status", 0)?.takeIf { it > 0 }
+                    ?: json.takeIf { it.has("upstreamStatus") && !it.isNull("upstreamStatus") }
+                        ?.optInt("upstreamStatus", 0)?.takeIf { it > 0 }
+                val model = json.takeIf { !it.isNull("model") }
+                    ?.optString("model")?.trim()?.takeIf { it.isNotEmpty() }
+                return SseEvent(error = err, done = true, status = status, model = model)
+            }
             val delta = json.takeIf { !it.isNull("delta") }?.optString("delta")?.takeIf { it.isNotEmpty() }
             val reply = json.takeIf { !it.isNull("reply") }?.optString("reply")?.trim()?.takeIf { it.isNotEmpty() }
             val done = json.optBoolean("done", false)
             return SseEvent(delta = delta, reply = reply, done = done)
+        }
+
+        internal fun formatStreamError(event: SseEvent): String {
+            val base = event.error?.trim().orEmpty().ifEmpty { "AI streaming failed." }
+            return formatUpstreamErrorMessage(
+                serverError = base,
+                httpCode = null,
+                upstreamStatus = event.status,
+                model = event.model
+            )
+        }
+
+        private fun formatUpstreamErrorMessage(
+            serverError: String?,
+            httpCode: Int?,
+            upstreamStatus: Int?,
+            model: String?
+        ): String {
+            val base = serverError?.trim()?.takeIf { it.isNotEmpty() }
+            val modelSuffix = model?.takeIf { it.isNotBlank() && (base == null || !base.contains(it)) }
+                ?.let { " [$it]" }
+                .orEmpty()
+            val codeTag = when {
+                httpCode != null && upstreamStatus != null && upstreamStatus != httpCode ->
+                    "HTTP $httpCode • upstream $upstreamStatus"
+                upstreamStatus != null -> "upstream HTTP $upstreamStatus"
+                httpCode != null -> "HTTP $httpCode"
+                else -> null
+            }
+            return when {
+                httpCode == 401 -> base ?: "Backend authentication required (HTTP 401)."
+                httpCode == 404 -> base ?: "Chat endpoint (/chat) not found on the backend (HTTP 404)."
+                upstreamStatus == 404 ->
+                    "AI model was not found (upstream 404)$modelSuffix. Update GEMINI_MODEL on your Cloudflare Worker or deploy the latest worker/index.js."
+                upstreamStatus == 401 || upstreamStatus == 403 ->
+                    "AI provider rejected credentials (upstream $upstreamStatus)$modelSuffix. Verify your Worker API key secret."
+                upstreamStatus == 429 ->
+                    if (base != null) {
+                        if (base.contains("429")) "$base$modelSuffix" else "$base ($codeTag)$modelSuffix"
+                    } else {
+                        "AI provider is rate limited ($codeTag)$modelSuffix. Please wait a moment and retry."
+                    }
+                httpCode == 429 ->
+                    base ?: "Rate limit reached. Please wait a moment and retry."
+                upstreamStatus == 503 -> {
+                    val hint = if (base != null && base.contains("overload", ignoreCase = true)) "" else " — Gemini model temporarily overloaded"
+                    val core = base ?: "AI service temporarily unavailable"
+                    if (core.contains("503") && core.contains("overload", ignoreCase = true)) {
+                        "$core$modelSuffix"
+                    } else {
+                        "$core ($codeTag$hint)$modelSuffix. Please retry shortly."
+                    }
+                }
+                httpCode == 504 || upstreamStatus == 504 ->
+                    if (base != null) {
+                        if (base.contains("504")) "$base$modelSuffix" else "$base ($codeTag)$modelSuffix"
+                    } else {
+                        "AI service timed out${codeTag?.let { " ($it)" }.orEmpty()}$modelSuffix. Please retry."
+                    }
+                upstreamStatus != null && upstreamStatus >= 500 -> {
+                    val core = base ?: "JARVIS AI service is temporarily unavailable"
+                    if (core.contains(upstreamStatus.toString())) "$core$modelSuffix" else "$core ($codeTag)$modelSuffix"
+                }
+                httpCode != null && httpCode in 500..599 -> {
+                    val core = base ?: "JARVIS AI service is temporarily unavailable"
+                    if (core.contains(httpCode.toString())) "$core$modelSuffix" else "$core (HTTP $httpCode)$modelSuffix"
+                }
+                else -> base ?: "Request failed${httpCode?.let { " (HTTP $it)" }.orEmpty()}."
+            }
         }
 
         internal fun buildRequestPayload(
@@ -936,23 +1083,25 @@ class JarvisApiClient {
             }
             val upstreamStatus = if (json != null && json.has("status") && !json.isNull("status")) {
                 json.optInt("status", 0).takeIf { it > 0 }
+            } else if (json != null && json.has("upstreamStatus") && !json.isNull("upstreamStatus")) {
+                json.optInt("upstreamStatus", 0).takeIf { it > 0 }
             } else {
                 null
             }
-            return when {
-                httpCode == 401 -> ApiResult.Error(serverError ?: "Backend authentication required.")
-                httpCode == 404 -> ApiResult.Error(serverError ?: "Chat endpoint (/chat) not found on the backend.")
-                httpCode == 429 || upstreamStatus == 429 ->
-                    ApiResult.Error(serverError ?: "Rate limit reached. Please wait a moment and retry.")
-                httpCode == 504 -> ApiResult.Error(serverError ?: "AI service timed out. Please retry.")
-                upstreamStatus == 404 ->
-                    ApiResult.Error("AI model was not found (upstream 404). Update GEMINI_MODEL on your Cloudflare Worker or deploy the latest worker/index.js.")
-                upstreamStatus == 401 || upstreamStatus == 403 ->
-                    ApiResult.Error("AI provider rejected credentials (upstream $upstreamStatus). Verify your Worker API key secret.")
-                httpCode in 500..599 ->
-                    ApiResult.Error(serverError ?: "JARVIS AI service is temporarily unavailable.")
-                else -> ApiResult.Error(serverError ?: "Request failed (HTTP $httpCode).")
+            val model = if (json != null && !json.isNull("model")) {
+                json.optString("model").trim().takeIf { it.isNotEmpty() }
+            } else {
+                null
             }
+            return ApiResult.Error(
+                message = formatUpstreamErrorMessage(
+                    serverError = serverError,
+                    httpCode = httpCode,
+                    upstreamStatus = upstreamStatus,
+                    model = model
+                ),
+                isOffline = false
+            )
         }
     }
 }

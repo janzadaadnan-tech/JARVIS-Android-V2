@@ -1343,19 +1343,23 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                             backendReachable = !result.isOffline,
                             status = if (result.isOffline) AssistantStatus.OFFLINE else AssistantStatus.ERROR,
                             neuralStage = NeuralStage.ERROR,
-                            neuralRouteLabel = "Worker /chat failed",
+                            neuralRouteLabel = if (result.isOffline) "Offline (no network)" else "Worker /chat failed",
                             neuralLastError = result.message
                         )
                     }
-                    val latestState = _uiState.value
-                    val offlineReply = OfflineAssistantEngine.tryOfflineReply(
-                        rawPrompt = userPrompt,
-                        deviceInfo = latestState.deviceInfo,
-                        reminders = latestState.reminders,
-                        memories = latestState.memories
-                    )
-                    if (offlineReply != null) {
-                        appendAssistantReply(offlineReply, isError = false, speak = false)
+                    if (result.isOffline) {
+                        val latestState = _uiState.value
+                        val offlineReply = OfflineAssistantEngine.tryOfflineReply(
+                            rawPrompt = userPrompt,
+                            deviceInfo = latestState.deviceInfo,
+                            reminders = latestState.reminders,
+                            memories = latestState.memories
+                        )
+                        if (offlineReply != null) {
+                            appendAssistantReply(offlineReply, isError = false, speak = false)
+                        } else {
+                            appendAssistantReply(result.message, isError = true, speak = false)
+                        }
                     } else {
                         appendAssistantReply(result.message, isError = true, speak = false)
                     }

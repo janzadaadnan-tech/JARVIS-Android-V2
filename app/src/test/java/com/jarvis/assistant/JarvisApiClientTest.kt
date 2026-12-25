@@ -142,4 +142,47 @@ class JarvisApiClientTest {
             JarvisConfig.resolveWorkerUrl("https://jarvis-ai-backend.jarvisbackend.workers.dev/tts")
         )
     }
+
+    @Test
+    fun `preserves upstream 503 and model diagnostics for json and sse errors`() {
+        val raw503 = JarvisApiClient.parseResponse(
+            502,
+            """{"error":"AI service request failed.","status":503}"""
+        ) as ApiResult.Error
+        assertTrue(!raw503.isOffline)
+        assertTrue(raw503.message.contains("503"))
+        assertTrue(raw503.message.contains("502"))
+        assertTrue(raw503.message.contains("overloaded", ignoreCase = true))
+        assertTrue(!raw503.message.contains("Offline reply", ignoreCase = true))
+
+        val detailed503 = JarvisApiClient.parseResponse(
+            502,
+            """{"error":"Gemini model gemini-2.5-flash is temporarily overloaded (HTTP 503). Please retry shortly.","status":503,"model":"gemini-2.5-flash"}"""
+        ) as ApiResult.Error
+        assertTrue(!detailed503.isOffline)
+        assertTrue(detailed503.message.contains("gemini-2.5-flash"))
+        assertTrue(detailed503.message.contains("503"))
+
+        val bare502 = JarvisApiClient.parseResponse(502, "") as ApiResult.Error
+        assertTrue(!bare502.isOffline)
+        assertTrue(bare502.message.contains("502"))
+
+        val sseEvent = JarvisApiClient.parseSseDataLine(
+            """data: {"error":"AI service request failed.","status":503,"model":"gemini-2.5-flash","done":true}"""
+        )
+        assertNotNull(sseEvent)
+        assertEquals(503, sseEvent!!.status)
+        assertEquals("gemini-2.5-flash", sseEvent.model)
+        val sseMsg = JarvisApiClient.formatStreamError(sseEvent)
+        assertTrue(sseMsg.contains("503"))
+        assertTrue(sseMsg.contains("overloaded", ignoreCase = true))
+        assertTrue(sseMsg.contains("gemini-2.5-flash"))
+
+        val sse429 = JarvisApiClient.parseSseDataLine(
+            """data: {"error":"AI provider is rate limited.","upstreamStatus":429,"done":true}"""
+        )
+        assertNotNull(sse429)
+        assertEquals(429, sse429!!.status)
+        assertTrue(JarvisApiClient.formatStreamError(sse429).contains("429"))
+    }
 }
