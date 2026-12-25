@@ -22,6 +22,7 @@ import java.io.File
 class OfflineWakeWordDetector(
     private val context: Context,
     private val onWakeWord: () -> Unit,
+    private val onFailed: ((String) -> Unit)? = null
 ) {
     @Volatile
     private var running = false
@@ -43,13 +44,22 @@ class OfflineWakeWordDetector(
 
     fun stop() {
         running = false
-        thread?.join(WAIT_FOR_STOP_MS)
+        val worker = thread
         thread = null
+        if (worker != null && worker !== Thread.currentThread()) {
+            try {
+                worker.join(WAIT_FOR_STOP_MS)
+            } catch (_: InterruptedException) {
+            }
+        }
     }
 
     fun release() {
         stop()
-        model?.close()
+        try {
+            model?.close()
+        } catch (_: Exception) {
+        }
         model = null
     }
 
@@ -61,6 +71,7 @@ class OfflineWakeWordDetector(
         )
         if (minBuffer <= 0) {
             running = false
+            onFailed?.invoke("Invalid AudioRecord buffer size ($minBuffer).")
             return
         }
         val recorder = try {
@@ -71,48 +82,126 @@ class OfflineWakeWordDetector(
                 AudioFormat.ENCODING_PCM_16BIT,
                 minBuffer * 2
             )
-        } catch (_: SecurityException) {
+        } catch (e: SecurityException) {
             running = false
+            onFailed?.invoke("Microphone permission denied for offline wake word.")
+            return
+        } catch (e: Exception) {
+            running = false
+            onFailed?.invoke("Could not initialize AudioRecord: ${e.localizedMessage ?: "unknown error"}")
             return
         }
-        val recognizer = Recognizer(loadedModel, SAMPLE_RATE.toFloat(), WAKE_GRAMMAR)
+
+        if (recorder.state != AudioRecord.STATE_INITIALIZED) {
+            running = false
+            try {
+                recorder.release()
+            } catch (_: Exception) {
+            }
+            onFailed?.invoke("AudioRecord failed to initialize (mic may be busy).")
+            return
+        }
+
+        val recognizer = try {
+            Recognizer(loadedModel, SAMPLE_RATE.toFloat(), WAKE_GRAMMAR)
+        } catch (e: Exception) {
+            running = false
+            try {
+                recorder.release()
+            } catch (_: Exception) {
+            }
+            onFailed?.invoke("Could not create Vosk recognizer: ${e.localizedMessage ?: "unknown error"}")
+            return
+        }
+
         val buffer = ByteArray(minBuffer)
         var woke = false
+        var failedReason: String? = null
+        var consecutiveReadErrors = 0
         try {
             recorder.startRecording()
-            while (running && !woke) {
-                val read = recorder.read(buffer, 0, buffer.size)
-                if (read <= 0) continue
-                if (recognizer.acceptWaveForm(buffer, read)) {
-                    val text = JSONObject(recognizer.result).optString("text")
-                    woke = text.contains(WAKE_WORD)
-                } else {
-                    val partial = JSONObject(recognizer.partialResult).optString("partial")
-                    if (partial.contains(WAKE_WORD)) woke = true
+            if (recorder.recordingState != AudioRecord.RECORDSTATE_RECORDING) {
+                failedReason = "AudioRecord did not enter recording state."
+            } else {
+                while (running && !woke) {
+                    val read = recorder.read(buffer, 0, buffer.size)
+                    if (read < 0) {
+                        consecutiveReadErrors++
+                        if (consecutiveReadErrors >= MAX_CONSECUTIVE_READ_ERRORS) {
+                            failedReason = "Microphone stream returned repeated errors ($read)."
+                            break
+                        }
+                        Thread.sleep(40L)
+                        continue
+                    }
+                    if (read == 0) {
+                        Thread.sleep(15L)
+                        continue
+                    }
+                    consecutiveReadErrors = 0
+                    if (recognizer.acceptWaveForm(buffer, read)) {
+                        val text = JSONObject(recognizer.result).optString("text")
+                        if (containsWakeWord(text)) woke = true
+                    } else {
+                        val partial = JSONObject(recognizer.partialResult).optString("partial")
+                        if (containsWakeWord(partial)) woke = true
+                    }
                 }
+            }
+        } catch (e: IllegalStateException) {
+            failedReason = "AudioRecord failed during listening: ${e.localizedMessage ?: "state error"}"
+        } catch (e: SecurityException) {
+            failedReason = "Microphone permission revoked."
+        } catch (e: Exception) {
+            if (running) {
+                failedReason = "Offline wake loop error: ${e.localizedMessage ?: e::class.java.simpleName}"
             }
         } finally {
             running = false
             try {
-                recorder.stop()
+                if (recorder.recordingState == AudioRecord.RECORDSTATE_RECORDING) {
+                    recorder.stop()
+                }
             } catch (_: IllegalStateException) {
-                // Recorder never started; nothing to stop.
             }
-            recorder.release()
-            recognizer.close()
+            try {
+                recorder.release()
+            } catch (_: Exception) {
+            }
+            try {
+                recognizer.close()
+            } catch (_: Exception) {
+            }
         }
-        // Callback runs after cleanup, so the caller can safely call stop() from it.
-        if (woke) onWakeWord()
+        // Callbacks run after AudioRecord cleanup so the caller can safely start SpeechRecognizer.
+        if (woke) {
+            onWakeWord()
+        } else if (failedReason != null) {
+            onFailed?.invoke(failedReason)
+        }
+    }
+
+    private fun containsWakeWord(text: String): Boolean {
+        if (text.isBlank()) return false
+        return WakeWordDetector.detect(text).detected || text.lowercase().contains(WAKE_WORD)
     }
 
     private fun loadModel(): Model? {
         val target = File(context.filesDir, MODEL_DIR)
-        if (!File(target, "am/final.mdl").exists()) {
-            copyAssetDir(MODEL_DIR, target)
-        }
         return try {
+            if (!File(target, "am/final.mdl").exists()) {
+                val assetChildren = context.assets.list(MODEL_DIR)
+                if (assetChildren.isNullOrEmpty()) return null
+                target.deleteRecursively()
+                copyAssetDir(MODEL_DIR, target)
+            }
+            if (!File(target, "am/final.mdl").exists()) return null
             Model(target.absolutePath)
         } catch (_: Exception) {
+            try {
+                target.deleteRecursively()
+            } catch (_: Exception) {
+            }
             null
         }
     }
@@ -134,7 +223,8 @@ class OfflineWakeWordDetector(
         private const val SAMPLE_RATE = 16000
         private const val MODEL_DIR = "vosk-model-en"
         private const val WAKE_WORD = "jarvis"
-        private const val WAKE_GRAMMAR = "[\"jarvis\", \"[unk]\"]"
-        private const val WAIT_FOR_STOP_MS = 1_500L
+        private const val WAKE_GRAMMAR = "[\"jarvis\", \"hey jarvis\", \"[unk]\"]"
+        private const val WAIT_FOR_STOP_MS = 500L
+        private const val MAX_CONSECUTIVE_READ_ERRORS = 20
     }
 }

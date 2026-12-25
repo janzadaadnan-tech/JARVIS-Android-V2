@@ -85,6 +85,11 @@ class ContinuousListeningService : Service() {
                     pauseRecognizerForExternalAudio()
                 }
             }
+            AudioManager.AUDIOFOCUS_GAIN -> {
+                if (!isStopping && wakeWordEnabled && !externalTtsSpeaking && !externalManualMicActive) {
+                    scheduleRestart(450L)
+                }
+            }
         }
     }
 
@@ -121,9 +126,12 @@ class ContinuousListeningService : Service() {
                 activeLanguageCode = intent.getStringExtra(EXTRA_LANGUAGE_CODE) ?: activeLanguageCode
                 wakeWordEnabled = intent.getBooleanExtra(EXTRA_WAKE_WORD_ENABLED, wakeWordEnabled)
                 soundFeedbackEnabled = intent.getBooleanExtra(EXTRA_SOUND_FEEDBACK_ENABLED, soundFeedbackEnabled)
+                externalTtsSpeaking = false
+                externalManualMicActive = false
                 stateMachine.reset()
                 stateMachine.wakeWordEnabled = wakeWordEnabled
-                stopActiveRecognizers()
+                destroySpeechRecognizer()
+                offlineWake?.stop()
                 restoreSystemStreams()
                 _lastError.value = null
                 publishState(ListeningState.IDLE)
@@ -266,10 +274,15 @@ class ContinuousListeningService : Service() {
                 muteSystemChimesForWakeWait()
             } else {
                 restoreSystemStreams()
+                acquireShortWakeLock()
                 requestAssistantAudioFocus()
             }
 
             try {
+                if (awaitingCommand) {
+                    // Fresh recognizer after cancel/Vosk prevents ERROR_RECOGNIZER_BUSY drops on Android 11–15
+                    destroySpeechRecognizer()
+                }
                 if (recognizer == null) {
                     recognizer = SpeechRecognizer.createSpeechRecognizer(applicationContext).also {
                         it.setRecognitionListener(listener)
@@ -285,8 +298,7 @@ class ContinuousListeningService : Service() {
                     putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, listenLang)
                     putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
                     putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
-                    putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, !awaitingCommand)
-                    // Give users enough time to speak full Urdu/Roman Urdu/Hindi/English commands
+                    // Do NOT force EXTRA_PREFER_OFFLINE=true: devices without downloaded en-US pack fail silently.
                     putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, if (awaitingCommand) 2_200L else 1_200L)
                     putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, if (awaitingCommand) 1_600L else 900L)
                 }
@@ -302,6 +314,7 @@ class ContinuousListeningService : Service() {
                 recognizer?.startListening(intent)
             } catch (e: Exception) {
                 DiagnosticsLog.record("HandsFree", "startListening failed: ${e.localizedMessage}")
+                destroySpeechRecognizer()
                 restoreSystemStreams()
                 val delay = stateMachine.recordError(isPermissionError = false)
                 publishState(stateMachine.state)
@@ -310,10 +323,32 @@ class ContinuousListeningService : Service() {
         }
     }
 
+    private fun destroySpeechRecognizer() {
+        try {
+            recognizer?.cancel()
+            recognizer?.destroy()
+        } catch (_: Exception) {
+        } finally {
+            recognizer = null
+        }
+    }
+
     private fun tryStartOfflineVosk(): Boolean {
-        val detector = offlineWake ?: OfflineWakeWordDetector(applicationContext) {
-            handler.post { onOfflineWakeHeard() }
-        }.also { offlineWake = it }
+        val detector = offlineWake ?: OfflineWakeWordDetector(
+            context = applicationContext,
+            onWakeWord = { handler.post { onOfflineWakeHeard() } },
+            onFailed = { reason ->
+                handler.post {
+                    if (isStopping) return@post
+                    DiagnosticsLog.record("HandsFree:Vosk", reason)
+                    usingOfflineVosk = false
+                    _engineMode.value = "Android SpeechRecognizer (Quiet Mode)"
+                    if (wakeWordEnabled && !externalTtsSpeaking && !externalManualMicActive) {
+                        scheduleRestart(600L)
+                    }
+                }
+            }
+        ).also { offlineWake = it }
         return detector.start()
     }
 
@@ -423,11 +458,21 @@ class ContinuousListeningService : Service() {
         override fun onPartialResults(partialResults: Bundle?) {
             if (stateMachine.state != ListeningState.IDLE || externalTtsSpeaking || externalManualMicActive) return
             val candidates = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION).orEmpty()
-            val hit = candidates.firstOrNull { WakeWordDetector.detect(it).detected } ?: return
-            val detection = WakeWordDetector.detect(hit)
-            if (detection.detected && detection.trailingCommand.isBlank() && !pendingPartialWake) {
+            val detection = candidates.firstNotNullOfOrNull { phrase ->
+                val det = WakeWordDetector.detect(phrase)
+                if (det.detected) det else null
+            } ?: return
+
+            if (detection.trailingCommand.isNotBlank()) {
+                // User is speaking an inline command ("Jarvis open settings") — cancel bare-wake timer
+                // so onResults() delivers the complete utterance without being cut off.
+                pendingPartialWake = false
+                handler.removeCallbacks(partialWakeCommitRunnable)
+                return
+            }
+
+            if (!pendingPartialWake) {
                 pendingPartialWake = true
-                // Wait briefly so if the user keeps saying "Jarvis flashlight on", onResults delivers the full command
                 handler.removeCallbacks(partialWakeCommitRunnable)
                 handler.postDelayed(partialWakeCommitRunnable, 750L)
             }
@@ -468,8 +513,11 @@ class ContinuousListeningService : Service() {
                 return
             }
 
+            if (error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY || error == SpeechRecognizer.ERROR_CLIENT) {
+                destroySpeechRecognizer()
+            }
             val delay = if (error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY) {
-                4_000L
+                3_500L
             } else {
                 stateMachine.recordError(isPermissionError = false)
             }
@@ -774,16 +822,12 @@ class ContinuousListeningService : Service() {
         restoreSystemStreams()
         abandonAssistantAudioFocus()
         releaseWakeLock()
-        try {
-            recognizer?.cancel()
-            recognizer?.destroy()
-            recognizer = null
-        } catch (_: Exception) {
-        }
+        destroySpeechRecognizer()
         offlineWake?.release()
         offlineWake = null
         _isRunning.value = false
         _isAwakeForCommand.value = false
+        _engineMode.value = "Inactive"
         _listeningState.value = ListeningState.IDLE
         if (activeInstance === this) activeInstance = null
         super.onDestroy()

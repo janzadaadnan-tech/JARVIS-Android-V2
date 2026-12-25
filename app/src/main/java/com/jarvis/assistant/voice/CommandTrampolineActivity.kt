@@ -27,6 +27,10 @@ class CommandTrampolineActivity : ComponentActivity() {
         // Multi-command sentences go to JARVIS itself, which runs the whole plan.
         val single = if (CommandPlanner.plan(command) == null) NaturalCommandParser.parse(command) else ParsedCommand.None
         when (val parsed = single) {
+            is ParsedCommand.OpenSetting -> {
+                report(engine.openSetting(parsed.type))
+                finish()
+            }
             is ParsedCommand.OpenApp -> {
                 report(engine.launchAppByQuery(parsed.appQuery))
                 finish()

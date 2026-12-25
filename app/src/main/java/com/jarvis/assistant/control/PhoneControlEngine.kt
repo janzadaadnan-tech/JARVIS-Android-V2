@@ -193,11 +193,24 @@ class PhoneControlEngine(private val context: Context) {
             SystemSettingType.APP_INFO,
             SystemSettingType.GENERAL -> Settings.ACTION_SETTINGS to "Android settings"
         }
-        return if (startActivitySafe(Intent(action)) || startActivitySafe(Intent(Settings.ACTION_SETTINGS))) {
+        val primaryIntent = Intent(action).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        val fallbackIntent = Intent(Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        val opened = startActivitySafe(primaryIntent) ||
+            tryStartDirect(primaryIntent) ||
+            startActivitySafe(fallbackIntent) ||
+            tryStartDirect(fallbackIntent)
+        return if (opened) {
             PhoneActionResult.Success("Opened $label.")
         } else {
             PhoneActionResult.Failed("Could not open $label on this device.")
         }
+    }
+
+    private fun tryStartDirect(intent: Intent): Boolean = try {
+        context.startActivity(intent)
+        true
+    } catch (_: Exception) {
+        false
     }
 
     fun openAppSettings(): PhoneActionResult {

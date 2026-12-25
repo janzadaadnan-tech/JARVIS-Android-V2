@@ -200,7 +200,22 @@ object NaturalCommandParser {
             matchesAny(text, listOf("app permission", "jarvis permission", "open app info", "jarvis settings", "permission setting"))) {
             return ParsedCommand.OpenSetting(SystemSettingType.APP_INFO)
         }
-        if (text in setOf("open settings", "settings", "setting kholo", "settings kholo", "android settings", "سیٹنگز", "सेटिंग्स", "सेटिंग खोलो", "सेटिंग्स खोलो")) {
+        if (text in setOf(
+                "open settings", "open setting", "settings", "setting", "setting kholo", "settings kholo",
+                "phone settings", "phone setting", "open phone settings", "open phone setting",
+                "phone settings kholo", "phone setting kholo", "phone ki settings", "phone ki setting",
+                "mobile settings", "mobile setting", "open mobile settings", "mobile ki settings",
+                "device settings", "device setting", "system settings", "system setting", "general settings",
+                "android settings", "android setting", "open android settings", "go to settings",
+                "settings open karo", "setting open karo", "phone settings open karo",
+                "سیٹنگز", "سیٹنگ", "فون سیٹنگز", "فون سیٹنگ", "فون کی سیٹنگ", "سیٹنگ کھولو", "سیٹنگز کھولو",
+                "सेटिंग्स", "सेटिंग", "सेटिंग खोलो", "सेटिंग्स खोलो",
+                "फोन सेटिंग", "फोन सेटिंग्स", "फ़ोन सेटिंग", "फ़ोन सेटिंग्स",
+                "मोबाइल सेटिंग", "मोबाइल सेटिंग्स", "फोन की सेटिंग", "फोन की सेटिंग्स"
+            ) ||
+            Regex("""^(?:(?:open|launch|show|go\s+to)\s+)?(?:(?:my|the)\s+)?(?:phone|mobile|device|system|android|general)?\s*settings?(?:\s+(?:kholo|khol\s+do|open|open\s+karo|karo|کھولو|खोलो))?$""", RegexOption.IGNORE_CASE)
+                .matches(cleaned)
+        ) {
             return ParsedCommand.OpenSetting(SystemSettingType.GENERAL)
         }
 
@@ -672,7 +687,12 @@ object NaturalCommandParser {
         val enCall = Regex("""^(?:call|dial|phone)\s+(.+)$""", RegexOption.IGNORE_CASE).find(cleaned)
         if (enCall != null) {
             val target = enCall.groupValues[1].trim()
-            if (target.isNotEmpty() && !target.equals("dialer", ignoreCase = true)) {
+            val targetLower = target.lowercase()
+            val isNonContactPhonePhrase = targetLower in setOf(
+                "dialer", "setting", "settings", "info", "status", "battery", "storage",
+                "vibrate", "silent", "ring", "mute", "unmute", "app", "ki setting", "ki settings"
+            ) || targetLower.contains("setting") || targetLower.contains("permission")
+            if (target.isNotEmpty() && !isNonContactPhonePhrase) {
                 return ParsedCommand.CallContact(target)
             }
         }

@@ -301,9 +301,11 @@ class VoiceAssistantManager(
                     putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
                 }
 
+                requestAudioFocus()
                 _isListening.value = true
                 speechRecognizer?.startListening(intent)
             } catch (e: Exception) {
+                abandonAudioFocus()
                 _isListening.value = false
                 _audioLevel.value = 0f
                 onVoiceError("Could not start microphone: ${e.localizedMessage ?: "Permission or service error"}")
@@ -317,6 +319,7 @@ class VoiceAssistantManager(
                 speechRecognizer?.stopListening()
             } catch (_: Exception) {
             }
+            abandonAudioFocus()
             _isListening.value = false
             _audioLevel.value = 0f
         }
@@ -916,13 +919,23 @@ class VoiceAssistantManager(
         override fun onError(error: Int) {
             _isListening.value = false
             _audioLevel.value = 0f
+            abandonAudioFocus()
+            if (error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY || error == SpeechRecognizer.ERROR_CLIENT) {
+                try {
+                    speechRecognizer?.cancel()
+                    speechRecognizer?.destroy()
+                } catch (_: Exception) {
+                } finally {
+                    speechRecognizer = null
+                }
+            }
             val message = when (error) {
                 SpeechRecognizer.ERROR_AUDIO -> "Audio recording error."
                 SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "Microphone permission is required."
                 SpeechRecognizer.ERROR_NETWORK,
                 SpeechRecognizer.ERROR_NETWORK_TIMEOUT -> "Network error during speech recognition."
                 SpeechRecognizer.ERROR_NO_MATCH -> "I didn't catch that. Please try speaking again."
-                SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> "Voice engine is busy. Please try again."
+                SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> "Voice engine was busy. Tap the mic to try again."
                 SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "No speech detected. Tap the mic and speak clearly."
                 SpeechRecognizer.ERROR_CLIENT -> return
                 else -> "Voice input error (code $error)."
@@ -933,6 +946,7 @@ class VoiceAssistantManager(
         override fun onResults(results: Bundle?) {
             _isListening.value = false
             _audioLevel.value = 0f
+            abandonAudioFocus()
             val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
             val best = matches?.firstOrNull()?.trim().orEmpty()
             _partialTranscript.value = ""

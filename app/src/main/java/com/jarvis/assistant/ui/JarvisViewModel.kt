@@ -43,6 +43,7 @@ import com.jarvis.assistant.emergency.EmergencyManager
 import com.jarvis.assistant.emergency.TrustedContact
 import com.jarvis.assistant.intelligence.DailyIntelligenceEngine
 import com.jarvis.assistant.intelligence.DailyIntelligenceReport
+import com.jarvis.assistant.intelligence.LiveIntelDetector
 import com.jarvis.assistant.network.ApiResult
 import com.jarvis.assistant.network.HealthStatus
 import com.jarvis.assistant.network.IntelResult
@@ -631,6 +632,19 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         val command = NaturalCommandParser.parse(text)
         if (command !is ParsedCommand.None) {
             handleParsedCommand(command)
+            return
+        }
+
+        // Current events, live news, prices, sports scores, and weather -> real Worker /intel
+        if (LiveIntelDetector.isLiveIntelQuery(text)) {
+            if (LiveIntelDetector.isWeatherQuery(text)) {
+                val city = LiveIntelDetector.extractWeatherCity(text) ?: _uiState.value.weatherCity.trim()
+                if (city.isNotEmpty()) {
+                    fetchLiveWeather(city)
+                    return
+                }
+            }
+            runLiveWebSearch(text)
             return
         }
 
@@ -1825,6 +1839,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                 }
                 is IntelResult.Error -> {
                     _uiState.update { it.copy(isLoadingIntel = false, lastIntelSummary = res.message) }
+                    appendAssistantReply(res.message, isError = true)
                     showBanner(res.message)
                 }
                 else -> _uiState.update { it.copy(isLoadingIntel = false) }

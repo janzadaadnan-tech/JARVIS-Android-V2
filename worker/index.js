@@ -1070,15 +1070,7 @@ function extractTag(xml, tagName) {
   return match ? unescapeXmlEntities(match[1]) : "";
 }
 
-async function fetchGoogleNewsRss(query, limit = 5, timeoutMs = 10_000) {
-  const cleanQuery = typeof query === "string" ? query.trim().slice(0, 160) : "";
-  const isGeneral = !cleanQuery ||
-    /^give \d+ brief bullet-point top world and technology news/i.test(cleanQuery) ||
-    /^world and technology news$/i.test(cleanQuery);
-  const rssUrl = isGeneral
-    ? "https://news.google.com/rss?hl=en-US&gl=US&ceid=US:en"
-    : `https://news.google.com/rss/search?q=${encodeURIComponent(cleanQuery)}&hl=en-US&gl=US&ceid=US:en`;
-
+async function fetchRssOnce(rssUrl, limit, timeoutMs) {
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
   try {
@@ -1102,21 +1094,24 @@ async function fetchGoogleNewsRss(query, limit = 5, timeoutMs = 10_000) {
       if (!title || !/^https:\/\//i.test(link) || seen.has(link)) continue;
       seen.add(link);
       const displayTitle = sourceName && !title.endsWith(sourceName) ? `${title} — ${sourceName}` : title;
+      const parsedMs = pubDate ? Date.parse(pubDate) : NaN;
       items.push({
         title: displayTitle.slice(0, 140),
         url: link,
-        publishedAt: pubDate ? pubDate.slice(0, 32) : null
+        publishedAt: pubDate ? pubDate.slice(0, 32) : null,
+        _ts: Number.isFinite(parsedMs) ? parsedMs : 0
       });
-      if (items.length >= limit) break;
     }
     if (items.length === 0) {
       return { ok: false, status: 404, error: "No recent verified RSS news items were found for that query." };
     }
-    const summaryLines = items.map((item) => {
+    items.sort((a, b) => b._ts - a._ts);
+    const trimmed = items.slice(0, limit).map(({ _ts, ...rest }) => rest);
+    const summaryLines = trimmed.map((item) => {
       const when = item.publishedAt ? ` (${item.publishedAt})` : "";
       return `• ${item.title}${when}`;
     });
-    return { ok: true, reply: summaryLines.join("\n"), sources: items };
+    return { ok: true, reply: summaryLines.join("\n"), sources: trimmed };
   } catch (error) {
     if (error && error.name === "AbortError") {
       return { ok: false, status: 504, error: "Live RSS news feed timed out." };
@@ -1125,6 +1120,25 @@ async function fetchGoogleNewsRss(query, limit = 5, timeoutMs = 10_000) {
   } finally {
     clearTimeout(timeoutId);
   }
+}
+
+async function fetchGoogleNewsRss(query, limit = 5, timeoutMs = 10_000) {
+  const cleanQuery = typeof query === "string" ? query.trim().slice(0, 160) : "";
+  const isGeneral = !cleanQuery ||
+    /^give \d+ brief bullet-point top world and technology news/i.test(cleanQuery) ||
+    /^world and technology news$/i.test(cleanQuery);
+  if (isGeneral) {
+    return fetchRssOnce("https://news.google.com/rss?hl=en-US&gl=US&ceid=US:en", limit, timeoutMs);
+  }
+  const wantsFresh = /\b(?:today|latest|breaking|live|current|now|recent|headlines|score|news)\b/i.test(cleanQuery);
+  if (wantsFresh) {
+    const freshQuery = cleanQuery.replace(/\b(?:what\s+is|tell\s+me|give\s+me|today'?s?|now)\b/gi, " ").replace(/\s+/g, " ").trim() || cleanQuery;
+    const freshUrl = `https://news.google.com/rss/search?q=${encodeURIComponent(`${freshQuery} when:7d`)}&hl=en-US&gl=US&ceid=US:en`;
+    const freshRes = await fetchRssOnce(freshUrl, limit, timeoutMs);
+    if (freshRes.ok) return freshRes;
+  }
+  const fallbackUrl = `https://news.google.com/rss/search?q=${encodeURIComponent(cleanQuery)}&hl=en-US&gl=US&ceid=US:en`;
+  return fetchRssOnce(fallbackUrl, limit, timeoutMs);
 }
 
 function mergeSources(...lists) {
@@ -1209,8 +1223,8 @@ async function handleIntelRequest(request, env, headers, respond) {
     }
     if (rssRes && rssRes.ok) {
       const note = geminiRes && !geminiRes.ok
-        ? `Gemini live search was unavailable (${geminiRes.error}). Showing verified Google News RSS headlines:\n\n`
-        : "Showing verified Google News RSS headlines:\n\n";
+        ? "Latest verified headlines (Google News RSS; Gemini live search is briefly rate-limited):\n\n"
+        : "Latest verified headlines (Google News RSS):\n\n";
       return respond({
         mode: "search",
         generatedAt,
