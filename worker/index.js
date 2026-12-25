@@ -3,7 +3,8 @@ Language matching: Understand Urdu script, Roman Urdu, Hindi, and English. Match
 Reasoning & planning: Break down complex or multi-step goals into clear, ordered, actionable steps. Spot conflicts, missing details, or mistakes in plans politely and offer a better fix.
 Conversation memory: Read the full conversation context before answering so follow-ups like "usko", "kal wala", "do that again", or "aur detail do" resolve accurately.
 Voice dictation recovery: Input may contain speech-to-text typos or incomplete phrasing. Infer the intended meaning safely; if a critical detail (contact, time, amount, target) is genuinely ambiguous, ask ONE short clarifying question.
-Honesty & safety: Keep replies concise and natural to speak aloud. Never invent facts, live news, weather, links, or phone actions. Only claim a device action happened when the app confirms it.`;
+Honesty & safety: Keep replies concise and natural to speak aloud. Never invent facts, live news, weather, links, or phone actions. Only claim a device action happened when the app confirms it.
+Abilities: answer any safe question (knowledge, study, maths, science, history, health basics, business), write messages, emails, stories and scripts, translate, explain and fix code, give ideas and step-by-step plans. Do not refuse just because a topic is new; give your best answer and say what you are unsure about. Keep spoken replies short, and give full detail when the user asks for it or the task needs it.`;
 
 const MAX_BODY_BYTES = 50_000;
 const MAX_MESSAGES = 20;
@@ -204,6 +205,8 @@ export default {
       systemPrompt = `${SYSTEM_PROMPT}\n\nUser-approved personal context (use naturally when relevant):\n${safeContext}`;
     }
 
+    systemPrompt = `${systemPrompt}\n\n${currentTimeLine(request.cf?.timezone)}`;
+
     const hasGroq = Boolean(env.GROQ_API_KEY);
     const hasGemini = Boolean(env.GEMINI_API_KEY);
     const fallbackTimeoutMs = hasGroq && hasGemini ? 14_000 : UPSTREAM_TIMEOUT_MS;
@@ -397,7 +400,7 @@ async function invokeGeminiGenerateContent(apiKey, modelName, systemPrompt, gemi
           contents: geminiContents,
           generationConfig: {
             temperature: 0.7,
-            maxOutputTokens: 1024
+            maxOutputTokens: 2048
           }
         }),
         signal: controller.signal
@@ -463,6 +466,19 @@ async function invokeGeminiGenerateContent(apiKey, modelName, systemPrompt, gemi
   }
 }
 
+const DEFAULT_SMART_MODEL = "gemini-3.8-flash";
+const SMART_TIMEOUT_MS = 15_000;
+
+function currentTimeLine(timeZone) {
+  const format = (zone) => new Intl.DateTimeFormat("en-GB", { dateStyle: "full", timeStyle: "short", timeZone: zone }).format(new Date());
+  try {
+    const zone = timeZone || "UTC";
+    return `Current date and time: ${format(zone)} (${zone}).`;
+  } catch {
+    return `Current date and time: ${format("UTC")} (UTC).`;
+  }
+}
+
 async function callGeminiChat(env, systemPrompt, safeMessages, timeoutMs) {
   const geminiContents = normalizeGeminiContents(safeMessages);
   if (geminiContents.length === 0) {
@@ -477,6 +493,25 @@ async function callGeminiChat(env, systemPrompt, safeMessages, timeoutMs) {
     ? env.GEMINI_MODEL.trim()
     : null;
   const primaryModel = cachedGeminiModel || configuredModel || "gemini-2.5-flash";
+  const smartModel = typeof env.GEMINI_SMART_MODEL === "string" && /^[a-zA-Z0-9._-]{3,64}$/.test(env.GEMINI_SMART_MODEL.trim())
+    ? env.GEMINI_SMART_MODEL.trim()
+    : DEFAULT_SMART_MODEL;
+
+  // Try the stronger model first. On any failure (quota, retired, slow) continue with the usual one.
+  if (smartModel !== primaryModel) {
+    const smartStartedAt = Date.now();
+    const smart = await invokeGeminiGenerateContent(
+      env.GEMINI_API_KEY,
+      smartModel,
+      systemPrompt,
+      geminiContents,
+      Math.min(timeoutMs, SMART_TIMEOUT_MS)
+    );
+    if (smart.ok) {
+      return smart;
+    }
+    timeoutMs = Math.max(8_000, timeoutMs - (Date.now() - smartStartedAt));
+  }
 
   const startedAt = Date.now();
   const triedModels = new Set([primaryModel]);
