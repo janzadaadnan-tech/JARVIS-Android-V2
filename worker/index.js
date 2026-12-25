@@ -368,6 +368,7 @@ async function callGroqChat(env, systemPrompt, safeMessages, timeoutMs) {
 }
 
 let cachedGeminiModel = null;
+let cachedGeminiModelSource = null;
 
 function normalizeGeminiContents(safeMessages) {
   const normalized = [];
@@ -597,8 +598,30 @@ function isValidGeminiModelName(name) {
   return typeof name === "string" && /^[a-zA-Z0-9._-]{3,64}$/.test(name.trim());
 }
 
+function getConfiguredGeminiModel(env) {
+  return isValidGeminiModelName(env?.GEMINI_MODEL) ? env.GEMINI_MODEL.trim() : null;
+}
+
+function syncCachedGeminiModel(env) {
+  const configuredModel = getConfiguredGeminiModel(env);
+  if (configuredModel) {
+    if (cachedGeminiModel !== configuredModel) {
+      cachedGeminiModel = null;
+    }
+    cachedGeminiModelSource = configuredModel;
+  } else if (cachedGeminiModelSource !== null) {
+    cachedGeminiModel = null;
+    cachedGeminiModelSource = null;
+  }
+  return configuredModel;
+}
+
 function buildGeminiCandidateModels(env) {
-  const configuredModel = isValidGeminiModelName(env.GEMINI_MODEL) ? env.GEMINI_MODEL.trim() : null;
+  const configuredModel = syncCachedGeminiModel(env);
+  if (configuredModel) {
+    // Explicit GEMINI_MODEL always has highest and exclusive priority — never silently switch models.
+    return [configuredModel];
+  }
   const list = [];
   const pushUnique = (modelName) => {
     if (isValidGeminiModelName(modelName)) {
@@ -607,7 +630,6 @@ function buildGeminiCandidateModels(env) {
     }
   };
   pushUnique(cachedGeminiModel);
-  pushUnique(configuredModel);
   for (const fallback of DEFAULT_GEMINI_FALLBACK_MODELS) {
     pushUnique(fallback);
   }
@@ -658,6 +680,7 @@ async function pipeGeminiStream(env, systemPrompt, safeMessages, timeoutMs, fast
   }
 
   const startedAt = Date.now();
+  const configuredModel = syncCachedGeminiModel(env);
   const candidates = buildGeminiCandidateModels(env);
   const triedModels = new Set();
 
@@ -756,21 +779,23 @@ async function pipeGeminiStream(env, systemPrompt, safeMessages, timeoutMs, fast
       }
     }
     if (res.ok) {
-      cachedGeminiModel = modelName;
+      if (!configuredModel) {
+        cachedGeminiModel = modelName;
+      }
       return res;
     }
     lastResult = res;
-    if (res.emitted || !isRetryableGeminiStatus(res.status)) {
+    if (configuredModel || res.emitted || !isRetryableGeminiStatus(res.status)) {
       return res;
     }
-    if (cachedGeminiModel === modelName && (res.status === 404 || res.status === 503)) {
+    if (cachedGeminiModel === modelName && (res.status === 404 || res.status === 503 || res.status === 504)) {
       cachedGeminiModel = null;
     }
   }
 
-  // Last-resort model discovery if static Flash models failed with 404 or 503 and budget remains.
+  // Last-resort model discovery ONLY when GEMINI_MODEL is not explicitly configured.
   const remainingForDiscovery = timeoutMs - (Date.now() - startedAt);
-  if ((lastResult.status === 404 || lastResult.status === 503) && remainingForDiscovery >= 6_000) {
+  if (!configuredModel && (lastResult.status === 404 || lastResult.status === 503) && remainingForDiscovery >= 6_000) {
     const discovered = await discoverFallbackGeminiModel(env.GEMINI_API_KEY, triedModels, remainingForDiscovery - 3_500);
     if (discovered) {
       const finalBudget = Math.max(4_000, timeoutMs - (Date.now() - startedAt));
@@ -897,6 +922,7 @@ async function callGeminiChat(env, systemPrompt, safeMessages, timeoutMs, fastVo
   }
 
   const startedAt = Date.now();
+  const configuredModel = syncCachedGeminiModel(env);
   const candidates = buildGeminiCandidateModels(env);
   const triedModels = new Set();
   let lastResult = {
@@ -924,21 +950,23 @@ async function callGeminiChat(env, systemPrompt, safeMessages, timeoutMs, fastVo
       fastVoice
     );
     if (attempt.ok) {
-      cachedGeminiModel = modelName;
+      if (!configuredModel) {
+        cachedGeminiModel = modelName;
+      }
       return attempt;
     }
     lastResult = attempt;
-    if (!isRetryableGeminiStatus(attempt.upstreamStatus)) {
+    if (configuredModel || !isRetryableGeminiStatus(attempt.upstreamStatus)) {
       return attempt;
     }
-    if (cachedGeminiModel === modelName && (attempt.upstreamStatus === 404 || attempt.upstreamStatus === 503)) {
+    if (cachedGeminiModel === modelName && (attempt.upstreamStatus === 404 || attempt.upstreamStatus === 503 || attempt.upstreamStatus === 504)) {
       cachedGeminiModel = null;
     }
   }
 
-  // Last-resort discovery if static Flash models failed with 404 or 503 and budget remains.
+  // Last-resort discovery ONLY when GEMINI_MODEL is not explicitly configured.
   const remainingMs = timeoutMs - (Date.now() - startedAt);
-  if ((lastResult.upstreamStatus === 404 || lastResult.upstreamStatus === 503) && remainingMs >= 6_000) {
+  if (!configuredModel && (lastResult.upstreamStatus === 404 || lastResult.upstreamStatus === 503) && remainingMs >= 6_000) {
     const discovered = await discoverFallbackGeminiModel(env.GEMINI_API_KEY, triedModels, remainingMs - 3_500);
     if (discovered) {
       const finalTimeoutMs = Math.max(4_000, timeoutMs - (Date.now() - startedAt));
@@ -1285,10 +1313,8 @@ async function handleVisionRequest(request, env, headers, respond) {
     ? `${SYSTEM_PROMPT}\nThe user intentionally shared a single screenshot of their Android screen. Explain what is on screen concisely. Do not repeat passwords, OTP codes, card numbers, or private tokens verbatim if any appear.`
     : `${SYSTEM_PROMPT}\nThe user intentionally snapped a photo with their camera. Identify objects, text, surroundings, and answer their question concisely.`;
 
-  const configuredModel = typeof env.GEMINI_MODEL === "string" && /^[a-zA-Z0-9._-]{3,64}$/.test(env.GEMINI_MODEL.trim())
-    ? env.GEMINI_MODEL.trim()
-    : null;
-  const modelName = cachedGeminiModel || configuredModel || "gemini-2.5-flash";
+  const configuredModel = syncCachedGeminiModel(env);
+  const modelName = configuredModel || cachedGeminiModel || "gemini-2.5-flash";
 
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), UPSTREAM_TIMEOUT_MS);
@@ -1426,10 +1452,8 @@ async function runGroundedSearch(env, query, timeoutMs) {
   if (!env.GEMINI_API_KEY) {
     return { ok: false, status: 503, error: "Live web search requires GEMINI_API_KEY on the Cloudflare Worker." };
   }
-  const configuredModel = typeof env.GEMINI_MODEL === "string" && /^[a-zA-Z0-9._-]{3,64}$/.test(env.GEMINI_MODEL.trim())
-    ? env.GEMINI_MODEL.trim()
-    : null;
-  const modelName = cachedGeminiModel || configuredModel || "gemini-2.5-flash";
+  const configuredModel = syncCachedGeminiModel(env);
+  const modelName = configuredModel || cachedGeminiModel || "gemini-2.5-flash";
 
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
