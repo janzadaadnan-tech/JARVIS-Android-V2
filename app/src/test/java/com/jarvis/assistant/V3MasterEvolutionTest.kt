@@ -26,7 +26,12 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.util.Base64
+import org.json.JSONObject
 import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.zip.ZipInputStream
@@ -207,5 +212,30 @@ class V3MasterEvolutionTest {
         val issues = WebAndCodeChecks.checkCodeStatic("Kotlin", badCode)
         assertTrue(issues.any { it.contains("parentheses", ignoreCase = true) })
         assertTrue(issues.any { it.contains("secret", ignoreCase = true) })
+    }
+
+    @Test
+    fun imageStudioDecodesWorkerFluxBase64PngResponse() {
+        val sample = Bitmap.createBitmap(16, 16, Bitmap.Config.ARGB_8888)
+        val out = ByteArrayOutputStream()
+        assertTrue(sample.compress(Bitmap.CompressFormat.PNG, 100, out))
+        val pngBytes = out.toByteArray()
+        val encoded = Base64.encodeToString(pngBytes, Base64.NO_WRAP)
+
+        val workerJson = JSONObject().apply {
+            put("imageBase64", encoded)
+            put("mimeType", "image/png")
+            put("provider", "cloudflare-workers-ai")
+        }.toString()
+
+        val parsed = JSONObject(workerJson)
+        assertEquals("image/png", parsed.optString("mimeType"))
+        assertEquals("cloudflare-workers-ai", parsed.optString("provider"))
+        val decoded = Base64.decode(parsed.optString("imageBase64"), Base64.DEFAULT)
+        assertEquals(pngBytes.size, decoded.size)
+        val bitmap = BitmapFactory.decodeByteArray(decoded, 0, decoded.size)
+        assertNotNull("Android Image Studio BitmapFactory must decode returned PNG bytes", bitmap)
+        assertEquals(16, bitmap!!.width)
+        assertEquals(16, bitmap.height)
     }
 }

@@ -1747,6 +1747,24 @@ function uint8ToBase64(bytes) {
   return btoa(binary);
 }
 
+function base64ToUint8(rawBase64) {
+  if (typeof rawBase64 !== "string") return null;
+  const cleaned = rawBase64
+    .replace(/^data:image\/[a-zA-Z0-9.+-]+;base64,/i, "")
+    .replace(/\s+/g, "");
+  if (!cleaned || !/^[A-Za-z0-9+/]+={0,2}$/.test(cleaned)) return null;
+  try {
+    const binary = atob(cleaned);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) {
+      bytes[i] = binary.charCodeAt(i);
+    }
+    return bytes;
+  } catch {
+    return null;
+  }
+}
+
 function handleV3Status(env, respond) {
   const chatProvider = env.GROQ_API_KEY ? "groq" : (env.GEMINI_API_KEY ? "gemini" : "none");
   const hasElevenKey = typeof env.ELEVENLABS_API_KEY === "string" && env.ELEVENLABS_API_KEY.trim().length > 0;
@@ -1807,15 +1825,44 @@ async function handleV3ImageRequest(request, env, respond) {
   // Option 1: Cloudflare Workers AI binding (`env.AI`)
   if (env.AI && typeof env.AI.run === "function") {
     try {
-      const output = await env.AI.run("@cf/stabilityai/stable-diffusion-xl-base-1.0", { prompt: fullPrompt });
-      if (output) {
-        const bytes = output instanceof ReadableStream
-          ? new Uint8Array(await new Response(output).arrayBuffer())
-          : new Uint8Array(output);
-        if (bytes.byteLength > 200) {
-          return respond({ imageBase64: uint8ToBase64(bytes), mimeType: "image/png", provider: "cloudflare-workers-ai" }, 200);
-        }
+      const output = await env.AI.run("@cf/black-forest-labs/flux-1-schnell", {
+        prompt: fullPrompt,
+        steps: 4
+      });
+      if (!output) {
+        return respond({ error: "Workers AI returned an empty image response." }, 502);
       }
+
+      let bytes = null;
+      if (typeof output === "object" && typeof output.image === "string") {
+        bytes = base64ToUint8(output.image);
+        if (!bytes) {
+          return respond({ error: "Workers AI returned an invalid Base64 image payload." }, 502);
+        }
+      } else if (output instanceof ReadableStream) {
+        bytes = new Uint8Array(await new Response(output).arrayBuffer());
+      } else if (output instanceof Uint8Array) {
+        bytes = output;
+      } else if (output instanceof ArrayBuffer) {
+        bytes = new Uint8Array(output);
+      } else if (ArrayBuffer.isView(output)) {
+        bytes = new Uint8Array(output.buffer, output.byteOffset, output.byteLength);
+      } else {
+        return respond({ error: "Workers AI returned an unexpected image response format." }, 502);
+      }
+
+      if (!bytes || bytes.byteLength <= 200) {
+        return respond({ error: "Workers AI returned an empty or truncated image." }, 502);
+      }
+
+      return respond(
+        {
+          imageBase64: uint8ToBase64(bytes),
+          mimeType: "image/png",
+          provider: "cloudflare-workers-ai"
+        },
+        200
+      );
     } catch (err) {
       return respond({ error: `Workers AI image error: ${err?.message || "generation failed"}` }, 502);
     }
