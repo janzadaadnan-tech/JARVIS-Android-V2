@@ -4,6 +4,9 @@ import android.app.Application
 import android.widget.Toast
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.jarvis.assistant.agent.AgentMission
+import com.jarvis.assistant.agent.MissionControlEngine
+import com.jarvis.assistant.agent.MissionStepStatus
 import com.jarvis.assistant.config.JarvisConfig
 import com.jarvis.assistant.control.PhoneControlEngine
 import com.jarvis.assistant.data.model.AppSettings
@@ -24,40 +27,86 @@ import com.jarvis.assistant.data.model.RepeatInterval
 import com.jarvis.assistant.data.model.VoiceLanguage
 import com.jarvis.assistant.data.model.VoicePlaybackSource
 import com.jarvis.assistant.data.repository.JarvisRepository
+import com.jarvis.assistant.diagnostics.DiagnosticReport
+import com.jarvis.assistant.diagnostics.DiagnosticsLog
+import com.jarvis.assistant.diagnostics.SystemDiagnosticsEngine
+import com.jarvis.assistant.domain.CommandPlanner
 import com.jarvis.assistant.domain.MediaAction
 import com.jarvis.assistant.domain.MemorySelector
 import com.jarvis.assistant.domain.NaturalCommandParser
-import com.jarvis.assistant.domain.CommandPlanner
 import com.jarvis.assistant.domain.OfflineAssistantEngine
 import com.jarvis.assistant.domain.ParsedCommand
 import com.jarvis.assistant.domain.PlannedStep
 import com.jarvis.assistant.domain.SystemSettingType
+import com.jarvis.assistant.emergency.EmergencyLocation
+import com.jarvis.assistant.emergency.EmergencyManager
+import com.jarvis.assistant.emergency.TrustedContact
+import com.jarvis.assistant.intelligence.DailyIntelligenceEngine
+import com.jarvis.assistant.intelligence.DailyIntelligenceReport
 import com.jarvis.assistant.network.ApiResult
+import com.jarvis.assistant.network.HealthStatus
+import com.jarvis.assistant.network.IntelResult
+import com.jarvis.assistant.network.IntelSource
 import com.jarvis.assistant.network.JarvisApiClient
+import com.jarvis.assistant.network.VisionResult
+import com.jarvis.assistant.network.WeatherReport
 import com.jarvis.assistant.quickaccess.JarvisAppWidgetProvider
 import com.jarvis.assistant.reminder.ReminderScheduler
+import com.jarvis.assistant.security.BiometricCapability
+import com.jarvis.assistant.security.OwnerSecurityConfig
+import com.jarvis.assistant.security.OwnerSecurityManager
+import com.jarvis.assistant.security.SecurityScanReport
+import com.jarvis.assistant.security.SmartSecurityScanner
+import com.jarvis.assistant.smarthome.HomeAssistantClient
+import com.jarvis.assistant.smarthome.SmartHomeConfig
+import com.jarvis.assistant.smarthome.SmartHomeDevice
+import com.jarvis.assistant.smarthome.SmartHomeResult
 import com.jarvis.assistant.update.AppUpdateManager
 import com.jarvis.assistant.update.AppUpdateState
 import com.jarvis.assistant.update.ReleaseInfo
+import com.jarvis.assistant.vision.VisionCaptureHelper
 import com.jarvis.assistant.voice.ContinuousListeningService
 import com.jarvis.assistant.voice.CustomVoiceCatalog
 import com.jarvis.assistant.voice.PendingVoiceCommand
 import com.jarvis.assistant.voice.VoiceAssistantManager
+import com.jarvis.assistant.voice.VoiceStyle
+import com.jarvis.assistant.youtube.YouTubeBridgeStatus
+import com.jarvis.assistant.youtube.YouTubeChannelBridge
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+
+enum class CommandCenterSection(val label: String) {
+    MISSION("Mission"),
+    VISION("Vision"),
+    SECURITY("Security"),
+    SMART("Smart"),
+    DIAG("Diag")
+}
+
+data class PendingEmergencyDraft(
+    val messageBody: String,
+    val contacts: List<TrustedContact>,
+    val location: EmergencyLocation?
+)
 
 data class JarvisUiState(
     val selectedTab: JarvisTab = JarvisTab.CHAT,
     val status: AssistantStatus = AssistantStatus.ONLINE,
     val backendReachable: Boolean = true,
     val workerTtsConfigured: Boolean? = null,
+    val workerVisionConfigured: Boolean? = null,
+    val workerWeatherConfigured: Boolean? = null,
+    val workerSearchConfigured: Boolean? = null,
+    val workerVersion: String? = null,
+    val workerLatencyMs: Long = 0L,
     val workerProvider: String = "none",
     val workerIsLegacyHealth: Boolean = false,
     val isTestingBackend: Boolean = false,
@@ -96,7 +145,34 @@ data class JarvisUiState(
     val installedVersionCode: Int = 3,
     val installedCertSha256Short: String = "Unavailable",
     val canInstallUnknownApps: Boolean = false,
-    val appUpdateState: AppUpdateState = AppUpdateState.Idle
+    val appUpdateState: AppUpdateState = AppUpdateState.Idle,
+    // Iron Man Advanced Evolution state
+    val showCommandCenterSheet: Boolean = false,
+    val commandCenterSection: CommandCenterSection = CommandCenterSection.MISSION,
+    val activeVoiceStyle: VoiceStyle = VoiceStyle.PROFESSIONAL,
+    val autoToneEnabled: Boolean = true,
+    val activeMission: AgentMission? = null,
+    val missionHistory: List<AgentMission> = emptyList(),
+    val diagnosticReport: DiagnosticReport? = null,
+    val isRunningDiagnostics: Boolean = false,
+    val securityReport: SecurityScanReport? = null,
+    val isScanningSecurity: Boolean = false,
+    val ownerSecurityConfig: OwnerSecurityConfig = OwnerSecurityConfig(),
+    val biometricCapability: BiometricCapability = BiometricCapability.UNAVAILABLE,
+    val trustedContacts: List<TrustedContact> = emptyList(),
+    val pendingEmergencyDraft: PendingEmergencyDraft? = null,
+    val smartHomeConfig: SmartHomeConfig = SmartHomeConfig(),
+    val smartHomeDevices: List<SmartHomeDevice> = emptyList(),
+    val isLoadingSmartHome: Boolean = false,
+    val smartHomeError: String? = null,
+    val weatherCity: String = "",
+    val lastWeather: WeatherReport? = null,
+    val lastIntelSummary: String? = null,
+    val lastIntelSources: List<IntelSource> = emptyList(),
+    val isLoadingIntel: Boolean = false,
+    val isAnalyzingVision: Boolean = false,
+    val lastVisionSummary: String? = null,
+    val youTubeBridgeStatus: YouTubeBridgeStatus? = null
 )
 
 class JarvisViewModel(application: Application) : AndroidViewModel(application) {
@@ -105,6 +181,11 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     private val apiClient = JarvisApiClient()
     val phoneControl = PhoneControlEngine(application)
     private val updateManager = AppUpdateManager(application)
+    private val diagnosticsEngine = SystemDiagnosticsEngine(application)
+    private val securityScanner = SmartSecurityScanner(application)
+    private val ownerSecurityManager = OwnerSecurityManager(application)
+    private val emergencyManager = EmergencyManager(application)
+    private val smartHomeClient = HomeAssistantClient()
 
     private val voiceManager = VoiceAssistantManager(
         context = application,
@@ -114,12 +195,21 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
             apiClient.synthesizeSpeech(
                 workerBaseUrl = _uiState.value.settings.workerUrl,
                 text = text,
-                languageCode = languageCode
+                languageCode = languageCode,
+                voiceStyle = _uiState.value.activeVoiceStyle.apiValue
             )
         },
         isDynamicTtsAvailable = {
             // Try Worker POST /tts when online unless /health explicitly confirmed /tts is absent or unconfigured.
             phoneControl.getNetworkStatus().second && _uiState.value.workerTtsConfigured != false
+        },
+        dynamicTtsStyledProvider = { text, languageCode, style ->
+            apiClient.synthesizeSpeech(
+                workerBaseUrl = _uiState.value.settings.workerUrl,
+                text = text,
+                languageCode = languageCode,
+                voiceStyle = style
+            )
         }
     )
 
@@ -128,6 +218,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
 
     private var lastFailedPrompt: String? = null
     private var pendingCommandAfterPermission: ParsedCommand? = null
+    private var lastHealthStatus: HealthStatus = HealthStatus(reachable = false)
 
     init {
         ReminderScheduler.ensureNotificationChannel(application)
@@ -180,6 +271,19 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         val hardwareEncrypted = runCatching { repo.isEncryptionHardwareBacked }.getOrElse { false }
         val canInstall = runCatching { updateManager.canRequestPackageInstalls() }.getOrElse { false }
 
+        val savedStyleName = runCatching { repo.loadVoiceStyleName() }.getOrElse { VoiceStyle.PROFESSIONAL.name }
+        val savedStyle = VoiceStyle.entries.firstOrNull { it.name == savedStyleName } ?: VoiceStyle.PROFESSIONAL
+        val autoTone = runCatching { repo.loadAutoToneEnabled() }.getOrElse { true }
+        runCatching { voiceManager.setVoiceStyle(savedStyle, autoTone) }
+
+        val ownerConfig = runCatching { ownerSecurityManager.loadConfig() }.getOrElse { OwnerSecurityConfig() }
+        val bioCap = runCatching { ownerSecurityManager.checkBiometricCapability() }.getOrElse { BiometricCapability.UNAVAILABLE }
+        val contacts = runCatching { emergencyManager.loadTrustedContacts() }.getOrElse { emptyList() }
+        val shUrl = runCatching { repo.loadSmartHomeUrl() }.getOrElse { "" }
+        val shToken = runCatching { repo.loadSmartHomeToken() }.getOrElse { "" }
+        val city = runCatching { repo.loadWeatherCity() }.getOrElse { "" }
+        val ytStatus = runCatching { YouTubeChannelBridge.checkStatus(getApplication()) }.getOrNull()
+
         _uiState.update {
             it.copy(
                 settings = settings,
@@ -195,7 +299,15 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                 installedVersionName = vName,
                 installedVersionCode = vCode,
                 installedCertSha256Short = certShort,
-                canInstallUnknownApps = canInstall
+                canInstallUnknownApps = canInstall,
+                activeVoiceStyle = savedStyle,
+                autoToneEnabled = autoTone,
+                ownerSecurityConfig = ownerConfig,
+                biometricCapability = bioCap,
+                trustedContacts = contacts,
+                smartHomeConfig = SmartHomeConfig(serverUrl = shUrl, hasToken = shToken.isNotBlank()),
+                weatherCity = city,
+                youTubeBridgeStatus = ytStatus
             )
         }
     }
@@ -453,7 +565,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         // Several actions in one sentence: run them as an ordered plan with one honest report.
         val plan = CommandPlanner.plan(text)
         if (plan != null) {
-            executePlan(plan)
+            executePlan(text, plan)
             return
         }
 
@@ -476,22 +588,37 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
      * dialog. Android only lets a background app open another app with "Display over other apps",
      * so without it only the first launch runs and the rest are reported as not done.
      */
-    private fun executePlan(plan: List<PlannedStep>) {
+    private fun executePlan(rawCommand: String, plan: List<PlannedStep>) {
         viewModelScope.launch {
             val canLaunchFromBackground = android.provider.Settings.canDrawOverlays(getApplication<Application>())
+            val orderedPlan = plan.sortedBy { stepOrder(it.command) }
+            var mission = MissionControlEngine.createMission(rawCommand, orderedPlan)
+            _uiState.update { it.copy(activeMission = mission) }
+
             val report = mutableListOf<String>()
             var launches = 0
             var confirmationUsed = false
 
-            plan.sortedBy { stepOrder(it.command) }.forEach { step ->
+            orderedPlan.forEachIndexed { idx, step ->
+                mission = MissionControlEngine.updateStep(mission, idx, MissionStepStatus.RUNNING)
+                _uiState.update { it.copy(activeMission = mission) }
                 val order = stepOrder(step.command)
                 when {
-                    step.command is ParsedCommand.None ->
-                        report += "❌ \"${step.text}\": ye kaam main abhi nahi kar sakta."
-                    order == ORDER_CONFIRM && confirmationUsed ->
-                        report += "❌ \"${step.text}\": ek waqt mein ek hi confirmation, isay alag se bolein."
-                    order != ORDER_QUIET && launches > 0 && !canLaunchFromBackground ->
-                        report += "❌ \"${step.text}\": pehle 'Display over other apps' ON karein, ya isay alag se bolein."
+                    step.command is ParsedCommand.None -> {
+                        val msg = "ye kaam main abhi nahi kar sakta."
+                        report += "❌ \"${step.text}\": $msg"
+                        mission = MissionControlEngine.updateStep(mission, idx, MissionStepStatus.FAILED, msg)
+                    }
+                    order == ORDER_CONFIRM && confirmationUsed -> {
+                        val msg = "ek waqt mein ek hi confirmation, isay alag se bolein."
+                        report += "❌ \"${step.text}\": $msg"
+                        mission = MissionControlEngine.updateStep(mission, idx, MissionStepStatus.SKIPPED, msg)
+                    }
+                    order != ORDER_QUIET && launches > 0 && !canLaunchFromBackground -> {
+                        val msg = "pehle 'Display over other apps' ON karein, ya isay alag se bolein."
+                        report += "❌ \"${step.text}\": $msg"
+                        mission = MissionControlEngine.updateStep(mission, idx, MissionStepStatus.FAILED, msg)
+                    }
                     else -> {
                         if (order == ORDER_CONFIRM) confirmationUsed = true
                         if (order == ORDER_LAUNCH) {
@@ -504,7 +631,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                             command.mode == com.jarvis.assistant.domain.YouTubeActionMode.PLAY_VIDEO &&
                             command.query.isNotBlank()
                         ) {
-                            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                            withContext(Dispatchers.IO) {
                                 phoneControl.resolveFirstYouTubeVideoId(command.query)
                             }
                         } else {
@@ -524,11 +651,27 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                         } finally {
                             replyCollector = null
                         }
+                        val anyError = replies.any { it.second }
+                        val summaryDetail = replies.joinToString("; ") { it.first }
                         replies.forEach { (message, isError) ->
                             report += (if (isError) "❌ " else "• ") + message
                         }
+                        val stepStatus = when {
+                            anyError -> MissionStepStatus.FAILED
+                            order == ORDER_CONFIRM -> MissionStepStatus.AWAITING_CONFIRMATION
+                            else -> MissionStepStatus.COMPLETED
+                        }
+                        mission = MissionControlEngine.updateStep(mission, idx, stepStatus, summaryDetail)
                     }
                 }
+                _uiState.update { it.copy(activeMission = mission) }
+            }
+            val finishedMission = mission
+            _uiState.update {
+                it.copy(
+                    activeMission = finishedMission,
+                    missionHistory = (listOf(finishedMission) + it.missionHistory).take(10)
+                )
             }
             appendAssistantReply(report.joinToString("\n"))
         }
@@ -1163,11 +1306,14 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         }
         viewModelScope.launch {
             val health = apiClient.checkHealthDetailed(_uiState.value.settings.workerUrl)
+            lastHealthStatus = health
             val resultMessage = if (health.reachable) {
-                val base = "Connected (${health.httpCode}): status=${health.statusLabel ?: "ok"}, " +
+                val base = "Connected (${health.httpCode}, ${health.latencyMs}ms): " +
                     "provider=${health.provider}, chat=${if (health.chatConfigured) "OK" else "OFF"}, " +
-                    "TTS=${if (health.ttsConfigured) "ON" else "OFF"}"
-                if (health.isLegacyHealthFormat) "$base (legacy /health — deploy worker/index.js for /tts)" else base
+                    "TTS=${if (health.ttsConfigured) "ON" else "OFF"}, " +
+                    "Vision=${if (health.visionConfigured) "ON" else "OFF"}, " +
+                    "Intel=${if (health.weatherConfigured || health.searchConfigured) "ON" else "OFF"}"
+                if (health.isLegacyHealthFormat) "$base (legacy /health — deploy worker/index.js for /tts, /vision, /intel)" else base
             } else {
                 health.errorMessage ?: "Could not reach backend /health endpoint."
             }
@@ -1175,6 +1321,11 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                 val next = it.copy(
                     backendReachable = health.reachable,
                     workerTtsConfigured = if (health.reachable) health.ttsConfigured else null,
+                    workerVisionConfigured = if (health.reachable) health.visionConfigured else null,
+                    workerWeatherConfigured = if (health.reachable) health.weatherConfigured else null,
+                    workerSearchConfigured = if (health.reachable) health.searchConfigured else null,
+                    workerVersion = if (health.reachable) health.workerVersion else null,
+                    workerLatencyMs = health.latencyMs,
                     workerProvider = if (health.reachable) health.provider else "none",
                     workerIsLegacyHealth = health.reachable && health.isLegacyHealthFormat,
                     isTestingBackend = false,
@@ -1366,6 +1517,392 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
             else -> JarvisConfig.GITHUB_RELEASES_PAGE_URL
         }
         notifyActionResult(updateManager.openReleasesPage(url))
+    }
+    // endregion
+
+    // region Iron Man Advanced Evolution
+    fun openCommandCenter(section: CommandCenterSection = _uiState.value.commandCenterSection) {
+        _uiState.update {
+            it.copy(
+                showCommandCenterSheet = true,
+                commandCenterSection = section,
+                biometricCapability = runCatching { ownerSecurityManager.checkBiometricCapability() }
+                    .getOrElse { BiometricCapability.UNAVAILABLE },
+                youTubeBridgeStatus = runCatching { YouTubeChannelBridge.checkStatus(getApplication()) }.getOrNull()
+            )
+        }
+    }
+
+    fun closeCommandCenter() {
+        _uiState.update { it.copy(showCommandCenterSheet = false) }
+    }
+
+    fun selectCommandCenterSection(section: CommandCenterSection) {
+        _uiState.update { it.copy(commandCenterSection = section) }
+    }
+
+    fun setVoiceStyle(style: VoiceStyle, autoDetect: Boolean = _uiState.value.autoToneEnabled) {
+        repo.saveVoiceStyleName(style.name)
+        repo.saveAutoToneEnabled(autoDetect)
+        voiceManager.setVoiceStyle(style, autoDetect)
+        _uiState.update { it.copy(activeVoiceStyle = style, autoToneEnabled = autoDetect) }
+        showBanner("Voice style: ${style.label}${if (autoDetect) " (auto-tone ON)" else ""}")
+    }
+
+    fun runSelfDiagnostics() {
+        if (_uiState.value.isRunningDiagnostics) return
+        _uiState.update { it.copy(isRunningDiagnostics = true) }
+        viewModelScope.launch {
+            val health = apiClient.checkHealthDetailed(_uiState.value.settings.workerUrl)
+            lastHealthStatus = health
+            val report = withContext(Dispatchers.Default) {
+                diagnosticsEngine.runChecks(
+                    health = health,
+                    healthLatencyMs = health.latencyMs,
+                    phoneControl = phoneControl,
+                    isHardwareEncrypted = _uiState.value.isHardwareEncrypted,
+                    workerUrl = _uiState.value.settings.workerUrl
+                )
+            }
+            _uiState.update {
+                it.copy(
+                    diagnosticReport = report,
+                    isRunningDiagnostics = false,
+                    backendReachable = health.reachable,
+                    workerLatencyMs = health.latencyMs,
+                    workerTtsConfigured = if (health.reachable) health.ttsConfigured else null,
+                    workerVisionConfigured = if (health.reachable) health.visionConfigured else null,
+                    workerWeatherConfigured = if (health.reachable) health.weatherConfigured else null,
+                    workerSearchConfigured = if (health.reachable) health.searchConfigured else null,
+                    workerIsLegacyHealth = health.reachable && health.isLegacyHealthFormat
+                )
+            }
+        }
+    }
+
+    fun runSecurityScan() {
+        if (_uiState.value.isScanningSecurity) return
+        _uiState.update { it.copy(isScanningSecurity = true) }
+        viewModelScope.launch(Dispatchers.IO) {
+            val report = securityScanner.runScan(_uiState.value.isHardwareEncrypted)
+            _uiState.update { it.copy(securityReport = report, isScanningSecurity = false) }
+            showBanner("Security audit complete: ${report.scannedAppCount} apps scanned, ${report.highRiskCount} high risk.")
+        }
+    }
+
+    fun openAppInfo(packageName: String) {
+        try {
+            val intent = android.content.Intent(
+                android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                android.net.Uri.parse("package:$packageName")
+            ).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+            getApplication<Application>().startActivity(intent)
+        } catch (e: Exception) {
+            showBanner("Could not open app settings: ${e.localizedMessage ?: "Unknown error"}")
+        }
+    }
+
+    fun openAccessibilitySettings() {
+        try {
+            val intent = android.content.Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS)
+                .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+            getApplication<Application>().startActivity(intent)
+        } catch (e: Exception) {
+            showBanner("Could not open Accessibility settings.")
+        }
+    }
+
+    fun updateOwnerBiometricGate(enabled: Boolean) {
+        ownerSecurityManager.setBiometricGateEnabled(enabled)
+        _uiState.update {
+            it.copy(
+                ownerSecurityConfig = ownerSecurityManager.loadConfig(),
+                biometricCapability = ownerSecurityManager.checkBiometricCapability()
+            )
+        }
+    }
+
+    fun updateOwnerVoiceConsent(enrolled: Boolean) {
+        ownerSecurityManager.setVoiceConsentEnrolled(enrolled)
+        _uiState.update { it.copy(ownerSecurityConfig = ownerSecurityManager.loadConfig()) }
+    }
+
+    fun enrollOwnerPassphrase(passphrase: String): Boolean {
+        val ok = ownerSecurityManager.enrollPassphrase(passphrase)
+        if (ok) {
+            _uiState.update { it.copy(ownerSecurityConfig = ownerSecurityManager.loadConfig()) }
+            showBanner("Owner fallback passphrase saved securely (salted SHA-256).")
+        } else {
+            showBanner("Passphrase must be at least 4 characters.")
+        }
+        return ok
+    }
+
+    fun verifyOwnerPassphrase(passphrase: String): Boolean =
+        ownerSecurityManager.verifyPassphrase(passphrase)
+
+    fun addTrustedContact(name: String, phone: String) {
+        val cleanName = name.trim()
+        val cleanPhone = phone.trim()
+        if (cleanName.isEmpty() || cleanPhone.length < 3) {
+            showBanner("Enter a valid contact name and phone number.")
+            return
+        }
+        val updated = (_uiState.value.trustedContacts + TrustedContact(name = cleanName, phoneNumber = cleanPhone)).take(5)
+        emergencyManager.saveTrustedContacts(updated)
+        _uiState.update { it.copy(trustedContacts = updated) }
+        showBanner("Trusted contact $cleanName added.")
+    }
+
+    fun removeTrustedContact(id: String) {
+        val updated = _uiState.value.trustedContacts.filterNot { it.id == id }
+        emergencyManager.saveTrustedContacts(updated)
+        _uiState.update { it.copy(trustedContacts = updated) }
+    }
+
+    fun prepareEmergencySos(customNote: String = "", includeLocation: Boolean = true) {
+        val contacts = _uiState.value.trustedContacts
+        if (contacts.isEmpty()) {
+            showBanner("Add at least one trusted contact first.")
+            return
+        }
+        val loc = if (includeLocation) emergencyManager.getLastKnownLocationIfPermitted() else null
+        val msg = emergencyManager.buildSosMessage(customNote, includeLocation, loc)
+        _uiState.update {
+            it.copy(pendingEmergencyDraft = PendingEmergencyDraft(msg, contacts, loc))
+        }
+    }
+
+    fun dismissEmergencyDraft() {
+        _uiState.update { it.copy(pendingEmergencyDraft = null) }
+    }
+
+    fun confirmEmergencySms() {
+        val draft = _uiState.value.pendingEmergencyDraft ?: return
+        _uiState.update { it.copy(pendingEmergencyDraft = null) }
+        notifyActionResult(emergencyManager.openPreparedEmergencySms(draft.contacts, draft.messageBody))
+    }
+
+    fun confirmEmergencyCall() {
+        val draft = _uiState.value.pendingEmergencyDraft ?: return
+        val primary = draft.contacts.firstOrNull() ?: return
+        _uiState.update { it.copy(pendingEmergencyDraft = null) }
+        notifyActionResult(emergencyManager.dialPrimaryContact(primary))
+    }
+
+    fun saveWeatherCity(city: String) {
+        val clean = city.trim().take(80)
+        repo.saveWeatherCity(clean)
+        _uiState.update { it.copy(weatherCity = clean) }
+    }
+
+    fun fetchLiveWeather(cityOverride: String? = null) {
+        val city = (cityOverride ?: _uiState.value.weatherCity).trim()
+        if (city.isEmpty()) {
+            showBanner("Enter a city name for live Open-Meteo weather.")
+            return
+        }
+        saveWeatherCity(city)
+        _uiState.update { it.copy(isLoadingIntel = true) }
+        viewModelScope.launch {
+            when (val res = apiClient.fetchWeather(_uiState.value.settings.workerUrl, city)) {
+                is IntelResult.Weather -> {
+                    _uiState.update {
+                        it.copy(
+                            isLoadingIntel = false,
+                            lastWeather = res.weather,
+                            lastIntelSummary = res.summary,
+                            lastIntelSources = res.sources
+                        )
+                    }
+                    appendAssistantReply(res.summary)
+                }
+                is IntelResult.Error -> {
+                    _uiState.update { it.copy(isLoadingIntel = false, lastIntelSummary = res.message) }
+                    showBanner(res.message)
+                }
+                else -> _uiState.update { it.copy(isLoadingIntel = false) }
+            }
+        }
+    }
+
+    fun runLiveWebSearch(query: String) {
+        val clean = query.trim()
+        if (clean.isEmpty()) return
+        _uiState.update { it.copy(isLoadingIntel = true) }
+        viewModelScope.launch {
+            when (val res = apiClient.runLiveSearch(_uiState.value.settings.workerUrl, clean)) {
+                is IntelResult.Search -> {
+                    _uiState.update {
+                        it.copy(
+                            isLoadingIntel = false,
+                            lastIntelSummary = res.answer,
+                            lastIntelSources = res.sources
+                        )
+                    }
+                    val sourceFooter = if (res.sources.isNotEmpty()) {
+                        "\n\nSources:\n" + res.sources.take(4).joinToString("\n") { "• ${it.title}: ${it.url}" }
+                    } else ""
+                    appendAssistantReply(res.answer + sourceFooter)
+                }
+                is IntelResult.Error -> {
+                    _uiState.update { it.copy(isLoadingIntel = false, lastIntelSummary = res.message) }
+                    showBanner(res.message)
+                }
+                else -> _uiState.update { it.copy(isLoadingIntel = false) }
+            }
+        }
+    }
+
+    fun runDailyIntelligenceReport() {
+        refreshDeviceInfo()
+        _uiState.update { it.copy(isLoadingIntel = true) }
+        val app = getApplication<Application>()
+        val stateSnap = _uiState.value
+        val city = stateSnap.weatherCity.trim().takeIf { it.isNotEmpty() }
+        viewModelScope.launch {
+            val hasCal = DailyIntelligenceEngine.hasCalendarPermission(app)
+            val events = if (hasCal) {
+                withContext(Dispatchers.IO) { DailyIntelligenceEngine.readUpcomingEvents(app) }
+            } else emptyList()
+            val briefingRes = apiClient.fetchDailyBriefing(stateSnap.settings.workerUrl, city)
+            val weather = (briefingRes as? IntelResult.Briefing)?.weather ?: stateSnap.lastWeather
+            val headlines = (briefingRes as? IntelResult.Briefing)?.headlines
+            val sources = (briefingRes as? IntelResult.Briefing)?.sources.orEmpty()
+            val weatherNote = if (weather == null && briefingRes is IntelResult.Error) briefingRes.message else null
+            val info = _uiState.value.deviceInfo ?: phoneControl.getDeviceInfo()
+            val report = DailyIntelligenceReport(
+                generatedAtMillis = System.currentTimeMillis(),
+                weather = weather,
+                headlines = headlines,
+                sources = sources,
+                activeReminders = _uiState.value.reminders,
+                upcomingCalendarEvents = events,
+                calendarPermissionGranted = hasCal,
+                memoryCount = _uiState.value.memories.size,
+                deviceInfo = info,
+                weatherNote = weatherNote
+            )
+            val text = DailyIntelligenceEngine.formatReport(report)
+            _uiState.update {
+                it.copy(
+                    isLoadingIntel = false,
+                    lastWeather = weather,
+                    lastIntelSummary = text,
+                    lastIntelSources = sources
+                )
+            }
+            appendAssistantReply(text)
+        }
+    }
+
+    fun analyzeVisionBitmap(bitmap: android.graphics.Bitmap, prompt: String, source: String) {
+        if (_uiState.value.isAnalyzingVision) return
+        _uiState.update { it.copy(isAnalyzingVision = true, lastVisionSummary = "Analyzing image…") }
+        val safePrompt = prompt.trim().ifEmpty {
+            if (source == "screen") "Summarize what is on this screen and highlight key actions or text."
+            else "Describe what you see clearly and concisely."
+        }
+        viewModelScope.launch {
+            val base64 = withContext(Dispatchers.Default) {
+                VisionCaptureHelper.encodeBitmapToJpegBase64(bitmap)
+            }
+            if (base64 == null) {
+                DiagnosticsLog.record("Vision", "Failed to encode captured frame")
+                _uiState.update {
+                    it.copy(isAnalyzingVision = false, lastVisionSummary = "Could not compress captured image.")
+                }
+                showBanner("Could not encode captured image.")
+                return@launch
+            }
+            when (val res = apiClient.analyzeVision(
+                workerBaseUrl = _uiState.value.settings.workerUrl,
+                imageBase64 = base64,
+                mimeType = "image/jpeg",
+                prompt = safePrompt,
+                source = source
+            )) {
+                is VisionResult.Success -> {
+                    _uiState.update { it.copy(isAnalyzingVision = false, lastVisionSummary = res.analysis) }
+                    val label = if (source == "screen") "Screen Vision" else "Camera Vision"
+                    appendAssistantReply("[$label] ${res.analysis}")
+                }
+                is VisionResult.Error -> {
+                    _uiState.update { it.copy(isAnalyzingVision = false, lastVisionSummary = res.message) }
+                    showBanner(res.message)
+                }
+            }
+        }
+    }
+
+    fun saveSmartHomeConfig(serverUrl: String, token: String) {
+        val normalized = JarvisConfig.normalizeHttpsUrl(serverUrl)
+        if (normalized == null) {
+            showBanner("Home Assistant URL must start with https://")
+            return
+        }
+        val existingToken = repo.loadSmartHomeToken()
+        val effectiveToken = token.trim().ifEmpty { existingToken }
+        if (effectiveToken.isEmpty()) {
+            showBanner("Enter a Home Assistant Long-Lived Access Token.")
+            return
+        }
+        repo.saveSmartHomeConfig(normalized, effectiveToken)
+        _uiState.update {
+            it.copy(smartHomeConfig = SmartHomeConfig(serverUrl = normalized, hasToken = true), smartHomeError = null)
+        }
+        refreshSmartHomeDevices()
+    }
+
+    fun clearSmartHomeConfig() {
+        repo.clearSmartHomeConfig()
+        _uiState.update {
+            it.copy(smartHomeConfig = SmartHomeConfig(), smartHomeDevices = emptyList(), smartHomeError = null)
+        }
+    }
+
+    fun refreshSmartHomeDevices() {
+        val url = repo.loadSmartHomeUrl()
+        val token = repo.loadSmartHomeToken()
+        if (url.isBlank() || token.isBlank()) {
+            _uiState.update { it.copy(smartHomeError = "Configure your Home Assistant HTTPS URL and token first.") }
+            return
+        }
+        _uiState.update { it.copy(isLoadingSmartHome = true, smartHomeError = null) }
+        viewModelScope.launch {
+            when (val res = smartHomeClient.fetchDevices(url, token)) {
+                is SmartHomeResult.Success -> {
+                    _uiState.update {
+                        it.copy(isLoadingSmartHome = false, smartHomeDevices = res.data, smartHomeError = null)
+                    }
+                }
+                is SmartHomeResult.Error -> {
+                    _uiState.update {
+                        it.copy(isLoadingSmartHome = false, smartHomeError = res.message)
+                    }
+                }
+            }
+        }
+    }
+
+    fun toggleSmartHomeDevice(device: SmartHomeDevice, turnOn: Boolean) {
+        val url = repo.loadSmartHomeUrl()
+        val token = repo.loadSmartHomeToken()
+        viewModelScope.launch {
+            when (val res = smartHomeClient.setDeviceState(url, token, device, turnOn)) {
+                is SmartHomeResult.Success -> {
+                    showBanner(res.data)
+                    refreshSmartHomeDevices()
+                }
+                is SmartHomeResult.Error -> showBanner(res.message)
+            }
+        }
+    }
+
+    fun openYouTubeStudio() {
+        YouTubeChannelBridge.openYouTubeStudio(getApplication())
+            .onSuccess { showBanner(it) }
+            .onFailure { showBanner("Could not open YouTube Studio.") }
     }
     // endregion
 

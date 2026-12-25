@@ -167,21 +167,41 @@ fun JarvisOrb(
                 )
             }
 
-            // Core glowing disc
+            // Core glowing disc with subtle Iron Man arc-reactor ticks
+            for (tick in 0 until 24) {
+                val angleRad = Math.toRadians((tick * 15.0) + outerAngle * 0.25)
+                val innerR = baseRadius * (if (tick % 3 == 0) 0.90f else 0.94f)
+                val outerR = baseRadius * 1.00f
+                val cosA = kotlin.math.cos(angleRad).toFloat()
+                val sinA = kotlin.math.sin(angleRad).toFloat()
+                drawLine(
+                    color = accent.copy(alpha = if (tick % 3 == 0) 0.65f else 0.28f),
+                    start = Offset(center.x + cosA * innerR, center.y + sinA * innerR),
+                    end = Offset(center.x + cosA * outerR, center.y + sinA * outerR),
+                    strokeWidth = if (tick % 3 == 0) 1.8.dp.toPx() else 1.dp.toPx(),
+                    cap = StrokeCap.Round
+                )
+            }
             drawCircle(
                 brush = Brush.radialGradient(
-                    colors = listOf(accent.copy(alpha = 0.48f), Color(0xFF0A1B33)),
+                    colors = listOf(accent.copy(alpha = 0.50f), Color(0xFF0A1B33)),
                     center = center,
-                    radius = baseRadius * 0.82f
+                    radius = baseRadius * 0.80f
                 ),
-                radius = baseRadius * 0.82f,
+                radius = baseRadius * 0.80f,
                 center = center
             )
             drawCircle(
                 color = accent,
-                radius = baseRadius * 0.82f,
+                radius = baseRadius * 0.80f,
                 center = center,
                 style = Stroke(width = 1.6.dp.toPx())
+            )
+            drawCircle(
+                color = JarvisCyan.copy(alpha = 0.45f),
+                radius = baseRadius * 0.62f,
+                center = center,
+                style = Stroke(width = 1.dp.toPx())
             )
         }
 

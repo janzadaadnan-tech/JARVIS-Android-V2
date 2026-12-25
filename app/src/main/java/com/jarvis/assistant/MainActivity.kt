@@ -1,10 +1,16 @@
 package com.jarvis.assistant
 
 import android.Manifest
+import android.app.Activity
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.hardware.biometrics.BiometricManager
+import android.hardware.biometrics.BiometricPrompt
+import android.media.projection.MediaProjectionManager
 import android.os.Build
 import android.os.Bundle
+import android.os.CancellationSignal
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -21,8 +27,6 @@ import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.material3.NavigationBarDefaults
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Dashboard
@@ -37,6 +41,7 @@ import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarDefaults
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.Scaffold
@@ -51,6 +56,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -60,13 +66,17 @@ import com.jarvis.assistant.quickaccess.JarvisQuickAccess
 import com.jarvis.assistant.ui.JarvisViewModel
 import com.jarvis.assistant.ui.components.ConfirmationDialog
 import com.jarvis.assistant.ui.screens.ChatScreen
+import com.jarvis.assistant.ui.screens.CommandCenterSheet
 import com.jarvis.assistant.ui.screens.ControlsScreen
+import com.jarvis.assistant.ui.screens.EmergencyConfirmDialog
 import com.jarvis.assistant.ui.screens.MemoryScreen
 import com.jarvis.assistant.ui.screens.SettingsScreen
 import com.jarvis.assistant.ui.screens.TasksScreen
 import com.jarvis.assistant.ui.theme.JarvisCyan
 import com.jarvis.assistant.ui.theme.JarvisSurfaceBorder
 import com.jarvis.assistant.ui.theme.JarvisTheme
+import com.jarvis.assistant.vision.ScreenCaptureBus
+import com.jarvis.assistant.vision.ScreenCaptureService
 import com.jarvis.assistant.voice.AppForegroundTracker
 import com.jarvis.assistant.voice.ContinuousListeningService
 import com.jarvis.assistant.voice.PendingVoiceCommand
@@ -171,6 +181,68 @@ private fun JarvisRootApp(
     ) { granted ->
         val requested = latestPendingPermission ?: Manifest.permission.READ_CONTACTS
         vm.onRuntimePermissionResult(requested, granted)
+    }
+
+    val pendingCameraPrompt = remember { mutableStateOf("") }
+    val pendingScreenPrompt = remember { mutableStateOf("") }
+
+    val cameraVisionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.TakePicturePreview()
+    ) { bitmap ->
+        if (bitmap != null) {
+            vm.analyzeVisionBitmap(bitmap, pendingCameraPrompt.value, "camera")
+        } else {
+            vm.showBanner("Camera capture cancelled.")
+        }
+    }
+
+    val cameraPermissionForVisionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            cameraVisionLauncher.launch(null)
+        } else {
+            vm.showBanner("Camera permission is needed to snap a photo for analysis.")
+        }
+    }
+
+    val screenProjectionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        val data = result.data
+        if (result.resultCode == Activity.RESULT_OK && data != null) {
+            val promptSnapshot = pendingScreenPrompt.value
+            ScreenCaptureBus.onFrameCaptured = { bitmap ->
+                vm.analyzeVisionBitmap(bitmap, promptSnapshot, "screen")
+            }
+            ScreenCaptureBus.onCaptureError = { err ->
+                vm.showBanner(err)
+            }
+            val serviceIntent = ScreenCaptureService.createIntent(context, result.resultCode, data)
+            ContextCompat.startForegroundService(context, serviceIntent)
+        } else {
+            vm.showBanner("Screen capture permission cancelled.")
+        }
+    }
+
+    val locationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) { results ->
+        val granted = results[Manifest.permission.ACCESS_FINE_LOCATION] == true ||
+            results[Manifest.permission.ACCESS_COARSE_LOCATION] == true
+        vm.showBanner(
+            if (granted) "Optional SOS location permission granted."
+            else "Location permission denied; SOS drafts will omit GPS link."
+        )
+    }
+
+    val calendarPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        vm.showBanner(
+            if (granted) "Optional calendar access granted for Daily Intelligence Reports."
+            else "Calendar permission denied; briefings will continue without calendar events."
+        )
     }
 
     LaunchedEffect(state.pendingPermissionRequest) {
@@ -324,7 +396,8 @@ private fun JarvisRootApp(
                     onSelectSession = vm::selectSession,
                     onDeleteSession = vm::deleteSession,
                     onCopied = vm::toastShort,
-                    onOpenTab = vm::selectTab
+                    onOpenTab = vm::selectTab,
+                    onOpenCommandCenter = vm::openCommandCenter
                 )
                 JarvisTab.CONTROLS -> ControlsScreen(
                     state = state,
@@ -387,5 +460,123 @@ private fun JarvisRootApp(
             onSelectContact = { contact -> vm.selectWhatsAppContact(contact) },
             onDismiss = vm::dismissConfirmation
         )
+    }
+
+    state.pendingEmergencyDraft?.let { draft ->
+        EmergencyConfirmDialog(
+            messageBody = draft.messageBody,
+            contactNames = draft.contacts.joinToString { it.name },
+            onConfirmSms = vm::confirmEmergencySms,
+            onConfirmCall = vm::confirmEmergencyCall,
+            onDismiss = vm::dismissEmergencyDraft
+        )
+    }
+
+    if (state.showCommandCenterSheet) {
+        CommandCenterSheet(
+            state = state,
+            onDismiss = vm::closeCommandCenter,
+            onSelectSection = vm::selectCommandCenterSection,
+            onFetchWeather = vm::fetchLiveWeather,
+            onRunLiveSearch = vm::runLiveWebSearch,
+            onRunDailyBriefing = vm::runDailyIntelligenceReport,
+            onCaptureCameraVision = { prompt ->
+                pendingCameraPrompt.value = prompt
+                if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+                    cameraVisionLauncher.launch(null)
+                } else {
+                    cameraPermissionForVisionLauncher.launch(Manifest.permission.CAMERA)
+                }
+            },
+            onCaptureScreenVision = { prompt ->
+                pendingScreenPrompt.value = prompt
+                val mpm = context.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as? MediaProjectionManager
+                if (mpm != null) {
+                    screenProjectionLauncher.launch(mpm.createScreenCaptureIntent())
+                } else {
+                    vm.showBanner("Screen capture is unavailable on this device.")
+                }
+            },
+            onSetVoiceStyle = vm::setVoiceStyle,
+            onRunSecurityScan = vm::runSecurityScan,
+            onOpenAppInfo = vm::openAppInfo,
+            onOpenAccessibilitySettings = vm::openAccessibilitySettings,
+            onUpdateBiometricGate = vm::updateOwnerBiometricGate,
+            onTestBiometricPrompt = {
+                launchPlatformBiometricPrompt(
+                    context = context,
+                    onSuccess = { vm.showBanner("Owner identity verified.") },
+                    onError = { err -> vm.showBanner(err) }
+                )
+            },
+            onUpdateVoiceConsent = vm::updateOwnerVoiceConsent,
+            onEnrollPassphrase = vm::enrollOwnerPassphrase,
+            onAddTrustedContact = vm::addTrustedContact,
+            onRemoveTrustedContact = vm::removeTrustedContact,
+            onPrepareSos = vm::prepareEmergencySos,
+            onRequestLocationPermission = {
+                locationPermissionLauncher.launch(
+                    arrayOf(
+                        Manifest.permission.ACCESS_FINE_LOCATION,
+                        Manifest.permission.ACCESS_COARSE_LOCATION
+                    )
+                )
+            },
+            onRequestCalendarPermission = {
+                calendarPermissionLauncher.launch(Manifest.permission.READ_CALENDAR)
+            },
+            onSaveSmartHome = vm::saveSmartHomeConfig,
+            onClearSmartHome = vm::clearSmartHomeConfig,
+            onRefreshSmartHome = vm::refreshSmartHomeDevices,
+            onToggleSmartHomeDevice = vm::toggleSmartHomeDevice,
+            onOpenYouTubeStudio = vm::openYouTubeStudio,
+            onRunDiagnostics = vm::runSelfDiagnostics
+        )
+    }
+}
+
+private fun launchPlatformBiometricPrompt(
+    context: Context,
+    onSuccess: () -> Unit,
+    onError: (String) -> Unit
+) {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) {
+        onError("BiometricPrompt requires Android 9 or newer.")
+        return
+    }
+    try {
+        val builder = BiometricPrompt.Builder(context)
+            .setTitle("Verify JARVIS Owner")
+            .setSubtitle("Authenticate using Face Unlock, Fingerprint, or Device Lock")
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            builder.setAllowedAuthenticators(
+                BiometricManager.Authenticators.BIOMETRIC_STRONG or
+                    BiometricManager.Authenticators.DEVICE_CREDENTIAL
+            )
+        } else {
+            builder.setNegativeButton("Cancel", context.mainExecutor) { _, _ ->
+                onError("Verification cancelled.")
+            }
+        }
+        val prompt = builder.build()
+        prompt.authenticate(
+            CancellationSignal(),
+            context.mainExecutor,
+            object : BiometricPrompt.AuthenticationCallback() {
+                override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult?) {
+                    onSuccess()
+                }
+
+                override fun onAuthenticationError(errorCode: Int, errString: CharSequence?) {
+                    onError(errString?.toString() ?: "Authentication error ($errorCode).")
+                }
+
+                override fun onAuthenticationFailed() {
+                    onError("Owner verification did not match. Try again.")
+                }
+            }
+        )
+    } catch (e: Exception) {
+        onError("Biometric check unavailable: ${e.localizedMessage ?: "Unsupported device"}")
     }
 }

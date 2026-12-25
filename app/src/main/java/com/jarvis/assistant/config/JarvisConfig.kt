@@ -7,6 +7,8 @@ object JarvisConfig {
     const val CHAT_ENDPOINT: String = "/chat"
     const val TTS_ENDPOINT: String = "/tts"
     const val HEALTH_ENDPOINT: String = "/health"
+    const val VISION_ENDPOINT: String = "/vision"
+    const val INTEL_ENDPOINT: String = "/intel"
 
     const val CONNECT_TIMEOUT_MS: Int = 15_000
     const val READ_TIMEOUT_MS: Int = 40_000
@@ -15,6 +17,7 @@ object JarvisConfig {
     const val MAX_MEMORY_CONTEXT_LENGTH: Int = 1_500
     const val MAX_TTS_TEXT_LENGTH: Int = 1_200
     const val MAX_TTS_AUDIO_BYTES: Int = 5 * 1024 * 1024
+    const val MAX_VISION_BASE64_CHARS: Int = 4_200_000
 
     const val GITHUB_OWNER: String = "janzadaadnan-tech"
     const val GITHUB_REPO: String = "JARVIS-Android-V2"
@@ -28,7 +31,9 @@ object JarvisConfig {
 
     const val CHANNEL_LISTENING_ID: String = "jarvis_listening_channel"
     const val CHANNEL_REMINDERS_ID: String = "jarvis_reminders_channel"
+    const val CHANNEL_SCREEN_CAPTURE_ID: String = "jarvis_screen_capture_channel"
     const val LISTENING_NOTIFICATION_ID: Int = 1001
+    const val SCREEN_CAPTURE_NOTIFICATION_ID: Int = 1002
 
     const val SECURE_PREFS_NAME: String = "jarvis_secure_store"
     const val SETTINGS_PREFS_NAME: String = "jarvis_settings"
@@ -55,7 +60,7 @@ object JarvisConfig {
     fun resolveWorkerUrl(raw: String): String {
         val normalized = normalizeHttpsUrl(raw) ?: return DEFAULT_WORKER_URL
         val baseOnly = normalized
-            .replace(Regex("""(?i)/(?:chat|tts|health)$"""), "")
+            .replace(Regex("""(?i)/(?:chat|tts|health|vision|intel)$"""), "")
             .trimEnd('/')
         val safeBase = normalizeHttpsUrl(baseOnly) ?: DEFAULT_WORKER_URL
         return if (safeBase.lowercase() in LEGACY_WORKER_URLS) {

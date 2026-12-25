@@ -63,7 +63,8 @@ class VoiceAssistantManager(
     private val onRecognizedText: (String) -> Unit,
     private val onVoiceError: (String) -> Unit,
     private val dynamicTtsProvider: (suspend (text: String, languageCode: String) -> TtsResult)? = null,
-    private val isDynamicTtsAvailable: () -> Boolean = { true }
+    private val isDynamicTtsAvailable: () -> Boolean = { true },
+    private val dynamicTtsStyledProvider: (suspend (text: String, languageCode: String, voiceStyle: String) -> TtsResult)? = null
 ) : TextToSpeech.OnInitListener {
 
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -110,6 +111,9 @@ class VoiceAssistantManager(
     private var customVoiceEnabled: Boolean = true
     private var speechRate: Float = 1.0f
     private var speechPitch: Float = 1.0f
+    private var activeVoiceStyle: VoiceStyle = VoiceStyle.PROFESSIONAL
+    private var autoToneEnabled: Boolean = true
+    private var lastSpokenStyle: VoiceStyle = VoiceStyle.PROFESSIONAL
     private var activeTtsUtteranceId: String? = null
     private var dynamicUnavailableReasonProvider: () -> String = {
         "ElevenLabs /tts is not configured or deployed on the Worker yet — using Android TTS fallback."
@@ -226,14 +230,25 @@ class VoiceAssistantManager(
         dynamicUnavailableReasonProvider = provider
     }
 
+    fun setVoiceStyle(style: VoiceStyle, autoDetect: Boolean = autoToneEnabled) {
+        activeVoiceStyle = style
+        autoToneEnabled = autoDetect
+        lastSpokenStyle = style
+    }
+
+    private fun resolveStyleForText(text: String): VoiceStyle =
+        if (autoToneEnabled) VoiceToneEngine.detectStyleForText(text, activeVoiceStyle) else activeVoiceStyle
+
     private fun applyPlaybackParamsIfSupported() {
-        if (abs(speechRate - 1.0f) <= 0.05f && abs(speechPitch - 1.0f) <= 0.05f) return
+        val effRate = VoiceToneEngine.effectiveRate(speechRate, lastSpokenStyle)
+        val effPitch = VoiceToneEngine.effectivePitch(speechPitch, lastSpokenStyle)
+        if (abs(effRate - 1.0f) <= 0.05f && abs(effPitch - 1.0f) <= 0.05f) return
         val player = mediaPlayer ?: return
         try {
             if (player.isPlaying) {
                 val params = PlaybackParams()
-                    .setSpeed(speechRate.coerceIn(0.6f, 1.6f))
-                    .setPitch(speechPitch.coerceIn(0.7f, 1.4f))
+                    .setSpeed(effRate)
+                    .setPitch(effPitch)
                 player.playbackParams = params
             }
         } catch (_: Exception) {
@@ -332,7 +347,9 @@ class VoiceAssistantManager(
             null
         }
 
-        val canAttemptDynamic = dynamicTtsProvider != null && isDynamicTtsAvailable()
+        val resolvedStyle = resolveStyleForText(cleanText)
+        lastSpokenStyle = resolvedStyle
+        val canAttemptDynamic = (dynamicTtsStyledProvider != null || dynamicTtsProvider != null) && isDynamicTtsAvailable()
         val plan = VoiceSourceSelector.select(
             customVoiceEnabled = customVoiceEnabled,
             hasMatchingLocalClip = matchedClip != null,
@@ -455,7 +472,9 @@ class VoiceAssistantManager(
         messageId: String?,
         notifyFallback: Boolean
     ) {
-        val provider = dynamicTtsProvider ?: run {
+        val styledProvider = dynamicTtsStyledProvider
+        val plainProvider = dynamicTtsProvider
+        if (styledProvider == null && plainProvider == null) {
             val reason = dynamicUnavailableReasonProvider()
             _ttsAvailabilityNote.value = reason
             if (notifyFallback) onVoiceError(reason)
@@ -463,6 +482,7 @@ class VoiceAssistantManager(
             return
         }
         val gen = playbackGeneration.incrementAndGet()
+        val styleForUtterance = lastSpokenStyle
         dynamicTtsJob?.cancel()
         dynamicTtsJob = null
         mainHandler.post {
@@ -470,14 +490,18 @@ class VoiceAssistantManager(
             stopSpeakingInternal(bumpGeneration = false, cancelDynamicJob = false)
             _isSynthesizing.value = true
             _activeMessageId.value = messageId
-            _ttsAvailabilityNote.value = "Generating ElevenLabs voice…"
+            _ttsAvailabilityNote.value = "Generating ElevenLabs voice (${styleForUtterance.label})…"
         }
 
         val cappedText = text.take(com.jarvis.assistant.config.JarvisConfig.MAX_TTS_TEXT_LENGTH)
         val wasTruncated = text.length > cappedText.length
 
         dynamicTtsJob = ioScope.launch {
-            val result = provider(cappedText, language.code)
+            val result = if (styledProvider != null) {
+                styledProvider(cappedText, language.code, styleForUtterance.apiValue)
+            } else {
+                plainProvider!!(cappedText, language.code)
+            }
             if (playbackGeneration.get() != gen) return@launch
 
             when (result) {
@@ -726,8 +750,8 @@ class VoiceAssistantManager(
             requestAudioFocus()
             try {
                 applyLanguageToTts(language)
-                tts?.setSpeechRate(speechRate)
-                tts?.setPitch(speechPitch)
+                tts?.setSpeechRate(VoiceToneEngine.effectiveRate(speechRate, lastSpokenStyle))
+                tts?.setPitch(VoiceToneEngine.effectivePitch(speechPitch, lastSpokenStyle))
                 _activeMessageId.value = messageId
                 _activeSource.value = VoicePlaybackSource.SYSTEM_TTS
                 val maxLen = TextToSpeech.getMaxSpeechInputLength().coerceIn(500, 3500)

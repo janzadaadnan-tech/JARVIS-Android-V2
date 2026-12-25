@@ -30,6 +30,13 @@
     <uses-permission android:name="android.permission.VIBRATE" />
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
+    <!-- Owner Security, Optional SOS Location, Optional Calendar Briefing, & Explicit Screen Vision -->
+    <uses-permission android:name="android.permission.USE_BIOMETRIC" />
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+    <uses-permission android:name="android.permission.READ_CALENDAR" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
+
     <!-- Optional hardware feature declarations so tablets/devices without flash/telephony still install -->
     <uses-feature android:name="android.hardware.camera" android:required="false" />
     <uses-feature android:name="android.hardware.camera.flash" android:required="false" />
@@ -69,6 +76,7 @@
         <package android:name="com.whatsapp.w4b" />
         <package android:name="com.google.android.youtube" />
         <package android:name="com.google.android.apps.youtube.music" />
+        <package android:name="com.google.android.apps.youtube.creator" />
         <package android:name="com.android.chrome" />
         <package android:name="com.instagram.android" />
         <package android:name="com.facebook.katana" />
@@ -154,6 +162,12 @@
             android:name=".voice.ContinuousListeningService"
             android:exported="false"
             android:foregroundServiceType="microphone" />
+
+        <!-- Ephemeral foreground service for single-frame, explicit-consent Screen Understanding (Android 14+) -->
+        <service
+            android:name=".vision.ScreenCaptureService"
+            android:exported="false"
+            android:foregroundServiceType="mediaProjection" />
 
         <!-- Invisible launcher for voice commands heard while the UI is hidden (needs "Display over other apps") -->
         <activity

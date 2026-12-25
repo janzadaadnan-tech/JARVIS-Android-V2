@@ -3,6 +3,7 @@ package com.jarvis.assistant.network
 import com.jarvis.assistant.config.JarvisConfig
 import com.jarvis.assistant.data.model.ChatMessage
 import com.jarvis.assistant.data.model.ChatRole
+import com.jarvis.assistant.diagnostics.DiagnosticsLog
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -31,12 +32,52 @@ data class HealthStatus(
     val isLegacyHealthFormat: Boolean = false,
     val httpCode: Int = 0,
     val statusLabel: String? = null,
-    val errorMessage: String? = null
+    val errorMessage: String? = null,
+    val visionConfigured: Boolean = false,
+    val weatherConfigured: Boolean = false,
+    val searchConfigured: Boolean = false,
+    val workerVersion: String? = null,
+    val latencyMs: Long = 0L
 )
 
 sealed class TtsResult {
     data class Success(val audioBytes: ByteArray) : TtsResult()
     data class Error(val message: String, val notConfigured: Boolean = false) : TtsResult()
+}
+
+data class IntelSource(
+    val title: String,
+    val url: String
+)
+
+data class WeatherReport(
+    val locationLabel: String,
+    val temperatureC: Double,
+    val feelsLikeC: Double,
+    val humidityPercent: Int,
+    val windKph: Double,
+    val highC: Double?,
+    val lowC: Double?,
+    val rainChancePercent: Int?,
+    val condition: String,
+    val sourceUrl: String? = null
+)
+
+sealed class VisionResult {
+    data class Success(val analysis: String, val model: String? = null) : VisionResult()
+    data class Error(val message: String, val endpointMissing: Boolean = false) : VisionResult()
+}
+
+sealed class IntelResult {
+    data class Weather(val weather: WeatherReport, val summary: String, val sources: List<IntelSource>) : IntelResult()
+    data class Search(val answer: String, val sources: List<IntelSource>) : IntelResult()
+    data class Briefing(
+        val weather: WeatherReport?,
+        val headlines: String,
+        val sources: List<IntelSource>,
+        val generatedAt: String? = null
+    ) : IntelResult()
+    data class Error(val message: String, val endpointMissing: Boolean = false) : IntelResult()
 }
 
 class JarvisApiClient {
@@ -82,28 +123,34 @@ class JarvisApiClient {
 
             parseResponse(code, bodyText)
         } catch (_: UnknownHostException) {
+            DiagnosticsLog.record("Chat", "DNS lookup failed / offline")
             ApiResult.Error(
                 "No internet connection or backend unreachable. Check your connection and retry.",
                 isOffline = true
             )
         } catch (_: ConnectException) {
+            DiagnosticsLog.record("Chat", "Connection refused")
             ApiResult.Error(
                 "Could not connect to JARVIS backend. Check your internet connection and retry.",
                 isOffline = true
             )
         } catch (_: NoRouteToHostException) {
+            DiagnosticsLog.record("Chat", "No route to host")
             ApiResult.Error(
                 "Network route to JARVIS backend unavailable. Check your internet connection and retry.",
                 isOffline = true
             )
         } catch (_: SocketTimeoutException) {
+            DiagnosticsLog.record("Chat", "Request timed out")
             ApiResult.Error("JARVIS backend timed out. Please tap Retry.")
         } catch (e: SSLException) {
+            DiagnosticsLog.record("Chat", "SSL error: ${e.localizedMessage ?: "TLS"}")
             ApiResult.Error(
                 "Secure SSL connection failed (${e.localizedMessage ?: "check your phone date & time or network proxy"}).",
                 isOffline = false
             )
         } catch (e: Exception) {
+            DiagnosticsLog.record("Chat", e.localizedMessage ?: e::class.java.simpleName)
             ApiResult.Error(
                 "Unable to reach JARVIS backend: ${e.localizedMessage ?: "Network error"}",
                 isOffline = false
@@ -116,13 +163,14 @@ class JarvisApiClient {
     suspend fun synthesizeSpeech(
         workerBaseUrl: String,
         text: String,
-        languageCode: String
+        languageCode: String,
+        voiceStyle: String = "professional"
     ): TtsResult = withContext(Dispatchers.IO) {
         val safeBase = JarvisConfig.normalizeHttpsUrl(workerBaseUrl)
             ?.let { JarvisConfig.resolveWorkerUrl(it) }
             ?: return@withContext TtsResult.Error("Invalid backend URL. HTTPS is required.")
 
-        val payload = buildTtsPayload(text, languageCode)
+        val payload = buildTtsPayload(text, languageCode, voiceStyle)
             ?: return@withContext TtsResult.Error("No text available for voice synthesis.")
         val payloadBytes = payload.toByteArray(Charsets.UTF_8)
 
@@ -207,6 +255,7 @@ class JarvisApiClient {
                 errorMessage = "Invalid backend URL. HTTPS is required."
             )
         var connection: HttpURLConnection? = null
+        val startedAt = System.currentTimeMillis()
         try {
             val endpoint = URL(safeBase + JarvisConfig.HEALTH_ENDPOINT)
             connection = (endpoint.openConnection() as HttpURLConnection).apply {
@@ -222,37 +271,193 @@ class JarvisApiClient {
             val body = stream?.use { input ->
                 BufferedReader(InputStreamReader(input, Charsets.UTF_8)).readText()
             }.orEmpty()
-            parseHealthResponse(code, body)
+            val latency = (System.currentTimeMillis() - startedAt).coerceAtLeast(0L)
+            parseHealthResponse(code, body).copy(latencyMs = latency)
         } catch (_: UnknownHostException) {
+            DiagnosticsLog.record("Health", "DNS lookup failed")
             HealthStatus(
                 reachable = false,
                 errorMessage = "DNS lookup failed — check your internet connection or Worker URL."
             )
         } catch (_: ConnectException) {
+            DiagnosticsLog.record("Health", "Connection failed")
             HealthStatus(
                 reachable = false,
                 errorMessage = "Could not connect to backend server. Check your internet connection."
             )
         } catch (_: NoRouteToHostException) {
+            DiagnosticsLog.record("Health", "No route to host")
             HealthStatus(
                 reachable = false,
                 errorMessage = "No network route to backend server. Check Wi-Fi, mobile data, or VPN."
             )
         } catch (_: SocketTimeoutException) {
+            DiagnosticsLog.record("Health", "Health check timed out")
             HealthStatus(
                 reachable = false,
                 errorMessage = "Connection timed out waiting for /health response."
             )
         } catch (e: SSLException) {
+            DiagnosticsLog.record("Health", "SSL error: ${e.localizedMessage ?: "TLS"}")
             HealthStatus(
                 reachable = false,
                 errorMessage = "SSL handshake failed (${e.localizedMessage ?: "verify phone date & time"})."
             )
         } catch (e: Exception) {
+            DiagnosticsLog.record("Health", e.localizedMessage ?: e::class.java.simpleName)
             HealthStatus(
                 reachable = false,
                 errorMessage = "Connection check failed: ${e.localizedMessage ?: e::class.java.simpleName}"
             )
+        } finally {
+            connection?.disconnect()
+        }
+    }
+
+    suspend fun analyzeVision(
+        workerBaseUrl: String,
+        imageBase64: String,
+        mimeType: String = "image/jpeg",
+        prompt: String = "Describe what you see clearly and concisely.",
+        source: String = "camera"
+    ): VisionResult = withContext(Dispatchers.IO) {
+        val safeBase = JarvisConfig.normalizeHttpsUrl(workerBaseUrl)
+            ?.let { JarvisConfig.resolveWorkerUrl(it) }
+            ?: return@withContext VisionResult.Error("Invalid backend URL. HTTPS is required.")
+
+        if (imageBase64.isBlank()) {
+            return@withContext VisionResult.Error("No image data captured to analyze.")
+        }
+        if (imageBase64.length > JarvisConfig.MAX_VISION_BASE64_CHARS) {
+            return@withContext VisionResult.Error("Captured image is too large for vision analysis.")
+        }
+
+        val payload = JSONObject().apply {
+            put("imageBase64", imageBase64)
+            put("mimeType", mimeType)
+            put("prompt", prompt.trim().take(1_200))
+            put("source", if (source == "screen") "screen" else "camera")
+        }.toString()
+
+        val (code, body, err) = postJson(
+            url = safeBase + JarvisConfig.VISION_ENDPOINT,
+            payload = payload,
+            connectTimeoutMs = 15_000,
+            readTimeoutMs = 45_000,
+            component = "Vision"
+        )
+        if (err != null) return@withContext VisionResult.Error(err)
+        parseVisionResponse(code, body)
+    }
+
+    suspend fun fetchWeather(
+        workerBaseUrl: String,
+        city: String
+    ): IntelResult = withContext(Dispatchers.IO) {
+        val safeCity = city.trim().take(80)
+        if (safeCity.isEmpty()) {
+            return@withContext IntelResult.Error("Enter a city name first for live weather.")
+        }
+        val payload = JSONObject().apply {
+            put("mode", "weather")
+            put("location", safeCity)
+        }.toString()
+        executeIntelPost(workerBaseUrl, payload, "weather")
+    }
+
+    suspend fun runLiveSearch(
+        workerBaseUrl: String,
+        query: String
+    ): IntelResult = withContext(Dispatchers.IO) {
+        val safeQuery = query.trim().take(400)
+        if (safeQuery.isEmpty()) {
+            return@withContext IntelResult.Error("Enter a search question first.")
+        }
+        val payload = JSONObject().apply {
+            put("mode", "search")
+            put("query", safeQuery)
+        }.toString()
+        executeIntelPost(workerBaseUrl, payload, "search")
+    }
+
+    suspend fun fetchDailyBriefing(
+        workerBaseUrl: String,
+        city: String? = null,
+        topic: String = "world and technology news"
+    ): IntelResult = withContext(Dispatchers.IO) {
+        val payload = JSONObject().apply {
+            put("mode", "briefing")
+            if (!city.isNullOrBlank()) put("location", city.trim().take(80))
+            put("query", topic.trim().take(160))
+        }.toString()
+        executeIntelPost(workerBaseUrl, payload, "briefing")
+    }
+
+    private fun executeIntelPost(workerBaseUrl: String, payload: String, mode: String): IntelResult {
+        val safeBase = JarvisConfig.normalizeHttpsUrl(workerBaseUrl)
+            ?.let { JarvisConfig.resolveWorkerUrl(it) }
+            ?: return IntelResult.Error("Invalid backend URL. HTTPS is required.")
+        val (code, body, err) = postJson(
+            url = safeBase + JarvisConfig.INTEL_ENDPOINT,
+            payload = payload,
+            connectTimeoutMs = 15_000,
+            readTimeoutMs = 40_000,
+            component = "Intel:$mode"
+        )
+        if (err != null) return IntelResult.Error(err)
+        return parseIntelResponse(mode, code, body)
+    }
+
+    private fun postJson(
+        url: String,
+        payload: String,
+        connectTimeoutMs: Int,
+        readTimeoutMs: Int,
+        component: String
+    ): Triple<Int, String, String?> {
+        val payloadBytes = payload.toByteArray(Charsets.UTF_8)
+        var connection: HttpURLConnection? = null
+        return try {
+            val endpoint = URL(url)
+            connection = (endpoint.openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = connectTimeoutMs
+                readTimeout = readTimeoutMs
+                doOutput = true
+                useCaches = false
+                setFixedLengthStreamingMode(payloadBytes.size)
+                setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                setRequestProperty("Accept", "application/json")
+                setRequestProperty("User-Agent", USER_AGENT)
+            }
+            connection.outputStream.use { output ->
+                output.write(payloadBytes)
+                output.flush()
+            }
+            val code = connection.responseCode
+            val stream = if (code in 200..299) connection.inputStream else connection.errorStream
+            val body = stream?.use { input ->
+                BufferedReader(InputStreamReader(input, Charsets.UTF_8)).readText()
+            }.orEmpty()
+            Triple(code, body, null)
+        } catch (_: UnknownHostException) {
+            DiagnosticsLog.record(component, "Offline / DNS lookup failed")
+            Triple(0, "", "No internet connection or backend unreachable.")
+        } catch (_: ConnectException) {
+            DiagnosticsLog.record(component, "Connection refused")
+            Triple(0, "", "Could not connect to JARVIS backend.")
+        } catch (_: NoRouteToHostException) {
+            DiagnosticsLog.record(component, "No route to host")
+            Triple(0, "", "Network route to JARVIS backend unavailable.")
+        } catch (_: SocketTimeoutException) {
+            DiagnosticsLog.record(component, "Request timed out")
+            Triple(0, "", "JARVIS backend timed out. Please retry.")
+        } catch (e: SSLException) {
+            DiagnosticsLog.record(component, "SSL error: ${e.localizedMessage ?: "TLS"}")
+            Triple(0, "", "Secure SSL connection failed (${e.localizedMessage ?: "TLS error"}). ")
+        } catch (e: Exception) {
+            DiagnosticsLog.record(component, e.localizedMessage ?: e::class.java.simpleName)
+            Triple(0, "", "Request failed: ${e.localizedMessage ?: "Network error"}")
         } finally {
             connection?.disconnect()
         }
@@ -290,15 +495,23 @@ class JarvisApiClient {
             }.toString()
         }
 
-        internal fun buildTtsPayload(text: String, languageCode: String): String? {
+        internal fun buildTtsPayload(
+            text: String,
+            languageCode: String,
+            voiceStyle: String = "professional"
+        ): String? {
             val clean = text.trim().take(JarvisConfig.MAX_TTS_TEXT_LENGTH)
             if (clean.isEmpty()) return null
             val shortLang = languageCode.trim().take(2).lowercase()
+            val normalizedStyle = voiceStyle.trim().lowercase()
+                .takeIf { it in setOf("calm", "friendly", "professional", "serious") }
+                ?: "professional"
             return JSONObject().apply {
                 put("text", clean)
                 if (shortLang in setOf("en", "ur", "hi")) {
                     put("languageCode", shortLang)
                 }
+                put("voiceStyle", normalizedStyle)
             }.toString()
         }
 
@@ -331,6 +544,11 @@ class JarvisApiClient {
                 } else {
                     null
                 }
+                val versionValue = if (json != null && !json.isNull("version")) {
+                    json.optString("version").trim().takeIf { it.isNotEmpty() }
+                } else {
+                    null
+                }
                 HealthStatus(
                     reachable = true,
                     chatConfigured = json?.optBoolean("configured", true) ?: true,
@@ -338,7 +556,11 @@ class JarvisApiClient {
                     provider = providerValue,
                     isLegacyHealthFormat = !hasModernSchema,
                     httpCode = httpCode,
-                    statusLabel = statusLabel
+                    statusLabel = statusLabel,
+                    visionConfigured = json?.optBoolean("visionConfigured", false) ?: false,
+                    weatherConfigured = json?.optBoolean("weatherConfigured", false) ?: false,
+                    searchConfigured = json?.optBoolean("searchConfigured", false) ?: false,
+                    workerVersion = versionValue
                 )
             } catch (_: Exception) {
                 HealthStatus(
@@ -350,6 +572,114 @@ class JarvisApiClient {
                     httpCode = httpCode
                 )
             }
+        }
+
+        internal fun parseVisionResponse(httpCode: Int, bodyText: String): VisionResult {
+            val json = try {
+                if (bodyText.isNotBlank()) JSONObject(bodyText) else null
+            } catch (_: Exception) {
+                null
+            }
+            if (httpCode == 404) {
+                return VisionResult.Error(
+                    "Deploy the latest worker/index.js to enable /vision camera & screen understanding.",
+                    endpointMissing = true
+                )
+            }
+            if (httpCode !in 200..299) {
+                val err = json?.takeIf { !it.isNull("error") }?.optString("error")?.trim()?.takeIf { it.isNotEmpty() }
+                return VisionResult.Error(err ?: "Vision analysis failed (HTTP $httpCode).")
+            }
+            val reply = json?.takeIf { !it.isNull("reply") }?.optString("reply")?.trim().orEmpty()
+            if (reply.isEmpty()) {
+                return VisionResult.Error("Vision backend returned an empty analysis.")
+            }
+            val model = json?.takeIf { !it.isNull("model") }?.optString("model")?.trim()?.takeIf { it.isNotEmpty() }
+            return VisionResult.Success(reply, model)
+        }
+
+        internal fun parseIntelResponse(mode: String, httpCode: Int, bodyText: String): IntelResult {
+            val json = try {
+                if (bodyText.isNotBlank()) JSONObject(bodyText) else null
+            } catch (_: Exception) {
+                null
+            }
+            if (httpCode == 404) {
+                return IntelResult.Error(
+                    "Deploy the latest worker/index.js to enable live /intel weather, search & briefing.",
+                    endpointMissing = true
+                )
+            }
+            if (httpCode !in 200..299) {
+                val err = json?.takeIf { !it.isNull("error") }?.optString("error")?.trim()?.takeIf { it.isNotEmpty() }
+                return IntelResult.Error(err ?: "Live intelligence request failed (HTTP $httpCode).")
+            }
+            if (json == null) {
+                return IntelResult.Error("Received empty intelligence response.")
+            }
+
+            val sources = parseSources(json.optJSONArray("sources"))
+            return when (mode) {
+                "weather" -> {
+                    val weatherObj = json.optJSONObject("weather")
+                        ?: return IntelResult.Error("Weather data missing from response.")
+                    val report = parseWeatherObject(weatherObj)
+                        ?: return IntelResult.Error("Incomplete weather data returned.")
+                    val summary = json.optString("reply").trim().ifEmpty {
+                        "${report.locationLabel}: ${report.temperatureC}°C, ${report.condition}"
+                    }
+                    IntelResult.Weather(report, summary, sources)
+                }
+                "briefing" -> {
+                    val weather = json.optJSONObject("weather")?.let { parseWeatherObject(it) }
+                    val headlines = json.optString("headlines").trim()
+                        .ifEmpty { json.optString("reply").trim() }
+                    val generatedAt = json.takeIf { !it.isNull("generatedAt") }
+                        ?.optString("generatedAt")?.trim()?.takeIf { it.isNotEmpty() }
+                    IntelResult.Briefing(weather, headlines, sources, generatedAt)
+                }
+                else -> {
+                    val answer = json.optString("reply").trim()
+                    if (answer.isEmpty()) {
+                        IntelResult.Error("Live search returned an empty answer.")
+                    } else {
+                        IntelResult.Search(answer, sources)
+                    }
+                }
+            }
+        }
+
+        private fun parseSources(array: JSONArray?): List<IntelSource> {
+            if (array == null) return emptyList()
+            val out = mutableListOf<IntelSource>()
+            val seen = mutableSetOf<String>()
+            for (i in 0 until array.length()) {
+                val obj = array.optJSONObject(i) ?: continue
+                val url = obj.optString("url").trim()
+                if (!url.startsWith("https://", ignoreCase = true)) continue
+                if (!seen.add(url.lowercase())) continue
+                val title = obj.optString("title").trim().ifEmpty { url }
+                out.add(IntelSource(title = title.take(120), url = url))
+            }
+            return out
+        }
+
+        private fun parseWeatherObject(obj: JSONObject): WeatherReport? {
+            val location = obj.optString("location").trim()
+            if (location.isEmpty() || !obj.has("temperatureC")) return null
+            return WeatherReport(
+                locationLabel = location,
+                temperatureC = obj.optDouble("temperatureC", 0.0),
+                feelsLikeC = obj.optDouble("feelsLikeC", obj.optDouble("temperatureC", 0.0)),
+                humidityPercent = obj.optInt("humidityPercent", 0),
+                windKph = obj.optDouble("windKph", 0.0),
+                highC = if (obj.has("highC") && !obj.isNull("highC")) obj.optDouble("highC") else null,
+                lowC = if (obj.has("lowC") && !obj.isNull("lowC")) obj.optDouble("lowC") else null,
+                rainChancePercent = if (obj.has("rainChancePercent") && !obj.isNull("rainChancePercent")) obj.optInt("rainChancePercent") else null,
+                condition = obj.optString("condition").trim().ifEmpty { "Unknown" },
+                sourceUrl = obj.takeIf { !it.isNull("sourceUrl") }?.optString("sourceUrl")
+                    ?.trim()?.takeIf { it.startsWith("https://", ignoreCase = true) }
+            )
         }
 
         internal fun parseTtsError(httpCode: Int, bodyText: String): TtsResult.Error {

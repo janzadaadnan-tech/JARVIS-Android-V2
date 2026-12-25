@@ -91,13 +91,27 @@ export default {
         service: "JARVIS AI Backend",
         configured: chatProvider !== "none",
         provider: chatProvider,
-        ttsConfigured: (hasElevenKey && hasValidVoiceId) || azureConfig(env) !== null
+        ttsConfigured: (hasElevenKey && hasValidVoiceId) || azureConfig(env) !== null,
+        visionConfigured: Boolean(env.GEMINI_API_KEY),
+        weatherConfigured: true,
+        searchConfigured: Boolean(env.GEMINI_API_KEY),
+        version: "2.2"
       }, 200);
     }
 
-    // Dynamic ElevenLabs Text-to-Speech endpoint (API key stays strictly inside Cloudflare Worker)
+    // Dynamic ElevenLabs / Azure Text-to-Speech endpoint (API key stays strictly inside Cloudflare Worker)
     if (url.pathname === "/tts") {
       return handleTtsRequest(request, env, headers, respond);
+    }
+
+    // Multimodal camera & screen understanding endpoint (image is processed in-memory only, never stored)
+    if (url.pathname === "/vision") {
+      return handleVisionRequest(request, env, headers, respond);
+    }
+
+    // Live internet intelligence: real weather (Open-Meteo) + grounded web search & briefings (Gemini)
+    if (url.pathname === "/intel") {
+      return handleIntelRequest(request, env, headers, respond);
     }
 
     if (url.pathname !== "/chat") {
@@ -552,8 +566,21 @@ function audioResponse(audioBuffer, headers, source) {
   });
 }
 
-async function synthesizeAzure(azure, text, headers, respond) {
+const VOICE_STYLES = {
+  calm: { elevenStability: 0.72, elevenSimilarity: 0.75, azureRate: "-6%", azurePitch: "-2%" },
+  friendly: { elevenStability: 0.45, elevenSimilarity: 0.78, azureRate: "+3%", azurePitch: "+2%" },
+  professional: { elevenStability: 0.62, elevenSimilarity: 0.80, azureRate: "0%", azurePitch: "0%" },
+  serious: { elevenStability: 0.78, elevenSimilarity: 0.82, azureRate: "-4%", azurePitch: "-4%" }
+};
+
+function resolveVoiceStyle(rawStyle) {
+  const key = typeof rawStyle === "string" ? rawStyle.trim().toLowerCase() : "";
+  return VOICE_STYLES[key] || VOICE_STYLES.professional;
+}
+
+async function synthesizeAzure(azure, text, headers, respond, voiceStyle = "professional") {
   const voice = azureVoiceFor(text);
+  const styleCfg = resolveVoiceStyle(voiceStyle);
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), TTS_TIMEOUT_MS);
   try {
@@ -565,7 +592,7 @@ async function synthesizeAzure(azure, text, headers, respond) {
         "X-Microsoft-OutputFormat": "audio-24khz-96kbitrate-mono-mp3",
         "User-Agent": "jarvis-ai-backend"
       },
-      body: `<speak version="1.0" xml:lang="${voice.lang}"><voice name="${voice.name}">${escapeXml(text)}</voice></speak>`,
+      body: `<speak version="1.0" xml:lang="${voice.lang}"><voice name="${voice.name}"><prosody rate="${styleCfg.azureRate}" pitch="${styleCfg.azurePitch}">${escapeXml(text)}</prosody></voice></speak>`,
       signal: controller.signal
     });
     if (!res.ok) {
@@ -667,6 +694,8 @@ async function handleTtsRequest(request, env, headers, respond) {
   const rawLang = typeof body?.languageCode === "string"
     ? body.languageCode.trim().slice(0, 2).toLowerCase()
     : "";
+  const rawStyle = typeof body?.voiceStyle === "string" ? body.voiceStyle.trim().toLowerCase() : "professional";
+  const styleCfg = resolveVoiceStyle(rawStyle);
   const safeModelId = typeof env.ELEVENLABS_MODEL_ID === "string" && env.ELEVENLABS_MODEL_ID.trim()
     ? env.ELEVENLABS_MODEL_ID.trim()
     : "eleven_multilingual_v2";
@@ -675,8 +704,8 @@ async function handleTtsRequest(request, env, headers, respond) {
     text: cleanText,
     model_id: safeModelId,
     voice_settings: {
-      stability: 0.5,
-      similarity_boost: 0.75
+      stability: styleCfg.elevenStability,
+      similarity_boost: styleCfg.elevenSimilarity
     }
   };
   // eleven_multilingual_v2 auto-detects English/Urdu/Roman Urdu/Hindi and may reject explicit language_code (e.g., "ur").
@@ -686,7 +715,7 @@ async function handleTtsRequest(request, env, headers, respond) {
   }
 
   if (!elevenReady) {
-    return synthesizeAzure(azure, cleanText, headers, respond);
+    return synthesizeAzure(azure, cleanText, headers, respond, rawStyle);
   }
 
   const controller = new AbortController();
@@ -707,7 +736,7 @@ async function handleTtsRequest(request, env, headers, respond) {
 
     if (!ttsResponse.ok) {
       if (azure) {
-        return await synthesizeAzure(azure, cleanText, headers, respond);
+        return await synthesizeAzure(azure, cleanText, headers, respond, rawStyle);
       }
       let message = "Voice synthesis request failed.";
       if (ttsResponse.status === 401 || ttsResponse.status === 403) {
@@ -749,3 +778,351 @@ async function handleTtsRequest(request, env, headers, respond) {
     clearTimeout(timeoutId);
   }
 }
+
+// ---------- Vision Understanding (Gemini Multimodal) ----------
+const MAX_VISION_BODY_BYTES = 4_500_000;
+const ALLOWED_IMAGE_MIME = new Set(["image/jpeg", "image/png", "image/webp"]);
+
+async function handleVisionRequest(request, env, headers, respond) {
+  if (request.method !== "POST") {
+    return respond({ error: "POST method required." }, 405, { Allow: "POST, OPTIONS" });
+  }
+  if (env.APP_AUTH_TOKEN) {
+    const authHeader = request.headers.get("Authorization") || "";
+    if (!timingSafeEqual(authHeader, `Bearer ${env.APP_AUTH_TOKEN}`)) {
+      return respond({ error: "Unauthorized." }, 401);
+    }
+  }
+  if (!env.GEMINI_API_KEY) {
+    return respond({ error: "Vision requires GEMINI_API_KEY configured on the Cloudflare Worker." }, 503);
+  }
+  const clientIp = request.headers.get("CF-Connecting-IP") || "unknown";
+  if (!checkRateLimit(clientIp)) {
+    return respond({ error: "Too many requests. Please wait a moment and try again." }, 429, { "Retry-After": "60" });
+  }
+  const contentType = request.headers.get("Content-Type") || "";
+  if (!contentType.toLowerCase().includes("application/json")) {
+    return respond({ error: "Content-Type must be application/json." }, 415);
+  }
+
+  let rawBody = "";
+  try {
+    const declaredLength = Number(request.headers.get("Content-Length") || 0);
+    if (Number.isFinite(declaredLength) && declaredLength > MAX_VISION_BODY_BYTES) {
+      return respond({ error: "Image payload too large." }, 413);
+    }
+    rawBody = await request.text();
+  } catch {
+    return respond({ error: "Unable to read vision request body." }, 400);
+  }
+  if (!rawBody || rawBody.length > MAX_VISION_BODY_BYTES) {
+    return respond({ error: rawBody ? "Image payload too large." : "Empty request body." }, rawBody ? 413 : 400);
+  }
+
+  let body;
+  try {
+    body = JSON.parse(rawBody);
+  } catch {
+    return respond({ error: "Invalid JSON payload." }, 400);
+  }
+
+  const imageBase64 = typeof body?.imageBase64 === "string" ? body.imageBase64.replace(/\s+/g, "") : "";
+  const mimeType = typeof body?.mimeType === "string" ? body.mimeType.trim().toLowerCase() : "image/jpeg";
+  const prompt = typeof body?.prompt === "string" && body.prompt.trim()
+    ? body.prompt.trim().slice(0, 1000)
+    : "Describe clearly what you see in this image and highlight anything useful or important.";
+  const source = body?.source === "screen" ? "screen" : "camera";
+
+  if (!imageBase64 || imageBase64.length > 4_200_000 || !/^[A-Za-z0-9+/=]+$/.test(imageBase64)) {
+    return respond({ error: "A valid Base64-encoded image is required." }, 400);
+  }
+  if (!ALLOWED_IMAGE_MIME.has(mimeType)) {
+    return respond({ error: "Supported image types: image/jpeg, image/png, image/webp." }, 400);
+  }
+
+  const visionInstruction = source === "screen"
+    ? `${SYSTEM_PROMPT}\nThe user intentionally shared a single screenshot of their Android screen. Explain what is on screen concisely. Do not repeat passwords, OTP codes, card numbers, or private tokens verbatim if any appear.`
+    : `${SYSTEM_PROMPT}\nThe user intentionally snapped a photo with their camera. Identify objects, text, surroundings, and answer their question concisely.`;
+
+  const configuredModel = typeof env.GEMINI_MODEL === "string" && /^[a-zA-Z0-9._-]{3,64}$/.test(env.GEMINI_MODEL.trim())
+    ? env.GEMINI_MODEL.trim()
+    : null;
+  const modelName = cachedGeminiModel || configuredModel || "gemini-2.5-flash";
+
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), UPSTREAM_TIMEOUT_MS);
+  try {
+    const res = await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(modelName)}:generateContent`,
+      {
+        method: "POST",
+        headers: {
+          "x-goog-api-key": env.GEMINI_API_KEY,
+          "Content-Type": "application/json"
+        },
+        body: JSON.stringify({
+          systemInstruction: { parts: [{ text: visionInstruction }] },
+          contents: [
+            {
+              role: "user",
+              parts: [
+                { text: prompt },
+                { inlineData: { mimeType, data: imageBase64 } }
+              ]
+            }
+          ],
+          generationConfig: { temperature: 0.4, maxOutputTokens: 768 }
+        }),
+        signal: controller.signal
+      }
+    );
+    const data = await res.json().catch(() => null);
+    if (!res.ok) {
+      return respond(
+        { error: res.status === 429 ? "Vision rate limit reached. Retry shortly." : "Vision analysis request failed.", status: res.status },
+        res.status === 429 ? 429 : 502
+      );
+    }
+    const parts = data?.candidates?.[0]?.content?.parts;
+    const reply = Array.isArray(parts)
+      ? parts.map((p) => (typeof p?.text === "string" ? p.text : "")).join("").trim()
+      : "";
+    if (!reply) {
+      return respond({ error: "Empty vision response from Gemini." }, 502);
+    }
+    return respond({ reply, source, model: modelName });
+  } catch (error) {
+    if (error && error.name === "AbortError") {
+      return respond({ error: "Vision analysis timed out. Please retry." }, 504);
+    }
+    return respond({ error: "Upstream vision service error." }, 502);
+  } finally {
+    clearTimeout(timeoutId);
+  }
+}
+
+// ---------- Live Internet Intelligence (/intel: Open-Meteo weather + Gemini Google Search) ----------
+const WMO_WEATHER_LABELS = {
+  0: "Clear sky", 1: "Mainly clear", 2: "Partly cloudy", 3: "Overcast",
+  45: "Foggy", 48: "Depositing rime fog", 51: "Light drizzle", 53: "Drizzle", 55: "Dense drizzle",
+  61: "Light rain", 63: "Moderate rain", 65: "Heavy rain", 71: "Light snow", 73: "Snow", 75: "Heavy snow",
+  80: "Rain showers", 81: "Moderate showers", 82: "Violent showers", 95: "Thunderstorm",
+  96: "Thunderstorm with hail", 99: "Severe thunderstorm with hail"
+};
+
+async function fetchLiveWeather(city, lat, lon) {
+  let targetLat = Number.isFinite(lat) ? lat : null;
+  let targetLon = Number.isFinite(lon) ? lon : null;
+  let locationLabel = typeof city === "string" && city.trim() ? city.trim().slice(0, 80) : "";
+
+  if (targetLat === null || targetLon === null) {
+    if (!locationLabel) {
+      return { ok: false, status: 400, error: "Provide a city name or GPS coordinates for weather." };
+    }
+    const geoRes = await fetch(
+      `https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(locationLabel)}&count=1&language=en&format=json`
+    );
+    if (!geoRes.ok) {
+      return { ok: false, status: 502, error: "Weather geocoding service failed." };
+    }
+    const geoData = await geoRes.json().catch(() => null);
+    const place = geoData?.results?.[0];
+    if (!place || typeof place.latitude !== "number" || typeof place.longitude !== "number") {
+      return { ok: false, status: 404, error: `Could not find location "${locationLabel}".` };
+    }
+    targetLat = place.latitude;
+    targetLon = place.longitude;
+    locationLabel = [place.name, place.country].filter(Boolean).join(", ");
+  }
+
+  const weatherUrl = `https://api.open-meteo.com/v1/forecast?latitude=${encodeURIComponent(targetLat)}&longitude=${encodeURIComponent(targetLon)}&current=temperature_2m,relative_humidity_2m,apparent_temperature,precipitation,weather_code,wind_speed_10m&daily=temperature_2m_max,temperature_2m_min,precipitation_probability_max&forecast_days=1&timezone=auto`;
+  const wRes = await fetch(weatherUrl);
+  if (!wRes.ok) {
+    return { ok: false, status: 502, error: "Live weather API request failed." };
+  }
+  const wData = await wRes.json().catch(() => null);
+  const current = wData?.current;
+  if (!current || typeof current.temperature_2m !== "number") {
+    return { ok: false, status: 502, error: "Live weather data was empty." };
+  }
+  const cond = WMO_WEATHER_LABELS[current.weather_code] || "Conditions reported";
+  const maxTemp = wData?.daily?.temperature_2m_max?.[0];
+  const minTemp = wData?.daily?.temperature_2m_min?.[0];
+  const rainChance = wData?.daily?.precipitation_probability_max?.[0];
+  const locText = locationLabel || `${targetLat.toFixed(2)}, ${targetLon.toFixed(2)}`;
+  const summaryParts = [
+    `${locText}: ${cond}, ${Math.round(current.temperature_2m)}°C (feels like ${Math.round(current.apparent_temperature)}°C)`,
+    `Humidity ${current.relative_humidity_2m}%`,
+    `Wind ${Math.round(current.wind_speed_10m)} km/h`
+  ];
+  if (typeof maxTemp === "number" && typeof minTemp === "number") {
+    summaryParts.push(`High ${Math.round(maxTemp)}°C / Low ${Math.round(minTemp)}°C`);
+  }
+  if (typeof rainChance === "number") {
+    summaryParts.push(`Rain chance ${rainChance}%`);
+  }
+
+  return {
+    ok: true,
+    weather: {
+      location: locText,
+      condition: cond,
+      temperatureC: current.temperature_2m,
+      feelsLikeC: current.apparent_temperature,
+      humidityPercent: current.relative_humidity_2m,
+      windKmh: current.wind_speed_10m,
+      highC: typeof maxTemp === "number" ? maxTemp : null,
+      lowC: typeof minTemp === "number" ? minTemp : null,
+      rainChancePercent: typeof rainChance === "number" ? rainChance : null,
+      summary: summaryParts.join(" • "),
+      source: "https://open-meteo.com/"
+    }
+  };
+}
+
+async function runGroundedSearch(env, query, timeoutMs) {
+  if (!env.GEMINI_API_KEY) {
+    return { ok: false, status: 503, error: "Live web search requires GEMINI_API_KEY on the Cloudflare Worker." };
+  }
+  const configuredModel = typeof env.GEMINI_MODEL === "string" && /^[a-zA-Z0-9._-]{3,64}$/.test(env.GEMINI_MODEL.trim())
+    ? env.GEMINI_MODEL.trim()
+    : null;
+  const modelName = cachedGeminiModel || configuredModel || "gemini-2.5-flash";
+
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(modelName)}:generateContent`,
+      {
+        method: "POST",
+        headers: {
+          "x-goog-api-key": env.GEMINI_API_KEY,
+          "Content-Type": "application/json"
+        },
+        body: JSON.stringify({
+          systemInstruction: {
+            parts: [{ text: `${SYSTEM_PROMPT}\nAnswer using live web search results. Be factual and concise. Cite real facts only — never invent news or links.` }]
+          },
+          contents: [{ role: "user", parts: [{ text: query }] }],
+          tools: [{ google_search: {} }],
+          generationConfig: { temperature: 0.3, maxOutputTokens: 768 }
+        }),
+        signal: controller.signal
+      }
+    );
+    const data = await res.json().catch(() => null);
+    if (!res.ok) {
+      return {
+        ok: false,
+        status: res.status === 429 ? 429 : 502,
+        error: res.status === 429 ? "Search rate limit reached. Please retry shortly." : "Live web search failed on Gemini."
+      };
+    }
+    const candidate = data?.candidates?.[0];
+    const parts = candidate?.content?.parts;
+    const reply = Array.isArray(parts)
+      ? parts.map((p) => (typeof p?.text === "string" ? p.text : "")).join("").trim()
+      : "";
+    if (!reply) {
+      return { ok: false, status: 502, error: "Empty search answer from Gemini." };
+    }
+    const chunks = candidate?.groundingMetadata?.groundingChunks;
+    const sources = [];
+    const seenUrls = new Set();
+    if (Array.isArray(chunks)) {
+      for (const ch of chunks) {
+        const uri = ch?.web?.uri;
+        const title = ch?.web?.title;
+        if (typeof uri === "string" && /^https:\/\//i.test(uri) && !seenUrls.has(uri)) {
+          seenUrls.add(uri);
+          sources.push({ title: typeof title === "string" && title.trim() ? title.trim() : uri, url: uri });
+          if (sources.length >= 6) break;
+        }
+      }
+    }
+    return { ok: true, reply, sources };
+  } catch (error) {
+    if (error && error.name === "AbortError") {
+      return { ok: false, status: 504, error: "Live web search timed out." };
+    }
+    return { ok: false, status: 502, error: "Upstream web search error." };
+  } finally {
+    clearTimeout(timeoutId);
+  }
+}
+
+async function handleIntelRequest(request, env, headers, respond) {
+  if (request.method !== "POST") {
+    return respond({ error: "POST method required." }, 405, { Allow: "POST, OPTIONS" });
+  }
+  if (env.APP_AUTH_TOKEN) {
+    const authHeader = request.headers.get("Authorization") || "";
+    if (!timingSafeEqual(authHeader, `Bearer ${env.APP_AUTH_TOKEN}`)) {
+      return respond({ error: "Unauthorized." }, 401);
+    }
+  }
+  const clientIp = request.headers.get("CF-Connecting-IP") || "unknown";
+  if (!checkRateLimit(clientIp)) {
+    return respond({ error: "Too many requests. Please wait a moment and try again." }, 429, { "Retry-After": "60" });
+  }
+  let body;
+  try {
+    const raw = await request.text();
+    if (!raw || raw.length > 10_000) {
+      return respond({ error: "Invalid request payload size." }, 400);
+    }
+    body = JSON.parse(raw);
+  } catch {
+    return respond({ error: "Invalid JSON payload." }, 400);
+  }
+
+  const mode = typeof body?.mode === "string" ? body.mode.trim().toLowerCase() : "search";
+  if (mode === "weather") {
+    const lat = typeof body?.latitude === "number" ? body.latitude : null;
+    const lon = typeof body?.longitude === "number" ? body.longitude : null;
+    const res = await fetchLiveWeather(body?.city || body?.query || "", lat, lon);
+    if (!res.ok) return respond({ error: res.error }, res.status);
+    return respond({ mode: "weather", reply: res.weather.summary, weather: res.weather, sources: [{ title: "Open-Meteo", url: res.weather.source }] });
+  }
+
+  if (mode === "search") {
+    const query = typeof body?.query === "string" ? body.query.trim().slice(0, 500) : "";
+    if (!query) return respond({ error: "A non-empty search query is required." }, 400);
+    const res = await runGroundedSearch(env, query, UPSTREAM_TIMEOUT_MS);
+    if (!res.ok) return respond({ error: res.error }, res.status);
+    return respond({ mode: "search", reply: res.reply, sources: res.sources });
+  }
+
+  if (mode === "briefing") {
+    const city = typeof body?.city === "string" ? body.city.trim().slice(0, 80) : "";
+    const lat = typeof body?.latitude === "number" ? body.latitude : null;
+    const lon = typeof body?.longitude === "number" ? body.longitude : null;
+    const weatherPromise = (city || (lat !== null && lon !== null))
+      ? fetchLiveWeather(city, lat, lon).catch(() => null)
+      : Promise.resolve(null);
+    const newsTopic = typeof body?.query === "string" && body.query.trim()
+      ? body.query.trim().slice(0, 200)
+      : "Give 3 brief bullet-point top world and technology news headlines for today.";
+    const newsPromise = env.GEMINI_API_KEY
+      ? runGroundedSearch(env, newsTopic, 18_000).catch(() => null)
+      : Promise.resolve(null);
+
+    const [weatherRes, newsRes] = await Promise.all([weatherPromise, newsPromise]);
+    const sources = [];
+    if (weatherRes && weatherRes.ok) sources.push({ title: "Open-Meteo Weather", url: weatherRes.weather.source });
+    if (newsRes && newsRes.ok && Array.isArray(newsRes.sources)) sources.push(...newsRes.sources);
+
+    return respond({
+      mode: "briefing",
+      weather: weatherRes && weatherRes.ok ? weatherRes.weather : null,
+      weatherError: weatherRes && !weatherRes.ok ? weatherRes.error : null,
+      news: newsRes && newsRes.ok ? newsRes.reply : null,
+      newsError: newsRes && !newsRes.ok ? newsRes.error : null,
+      sources
+    });
+  }
+
+  return respond({ error: "Invalid intel mode. Use 'weather', 'search', or 'briefing'." }, 400);
+}
+

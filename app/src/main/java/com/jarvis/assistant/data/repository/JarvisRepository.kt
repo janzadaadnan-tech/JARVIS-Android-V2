@@ -245,6 +245,49 @@ class JarvisRepository(context: Context) {
     }
     // endregion
 
+    // region Evolution Preferences & Encrypted Smart Home
+    fun loadWeatherCity(): String = settingsPrefs.getString(KEY_WEATHER_CITY, "").orEmpty()
+
+    fun saveWeatherCity(city: String) {
+        settingsPrefs.edit().putString(KEY_WEATHER_CITY, city.trim().take(80)).apply()
+    }
+
+    fun loadVoiceStyleName(): String =
+        settingsPrefs.getString(KEY_VOICE_STYLE, "PROFESSIONAL") ?: "PROFESSIONAL"
+
+    fun saveVoiceStyleName(styleName: String) {
+        settingsPrefs.edit().putString(KEY_VOICE_STYLE, styleName).apply()
+    }
+
+    fun loadAutoToneEnabled(): Boolean = settingsPrefs.getBoolean(KEY_AUTO_TONE, true)
+
+    fun saveAutoToneEnabled(enabled: Boolean) {
+        settingsPrefs.edit().putBoolean(KEY_AUTO_TONE, enabled).apply()
+    }
+
+    fun loadSmartHomeUrl(): String = secureStore.getString(KEY_SMART_HOME_URL).orEmpty()
+
+    fun loadSmartHomeToken(): String = secureStore.getString(KEY_SMART_HOME_TOKEN).orEmpty()
+
+    fun saveSmartHomeConfig(serverUrl: String, token: String) {
+        val cleanUrl = serverUrl.trim()
+        val cleanToken = token.trim()
+        if (cleanUrl.isEmpty()) {
+            secureStore.remove(KEY_SMART_HOME_URL)
+        } else {
+            secureStore.putString(KEY_SMART_HOME_URL, cleanUrl)
+        }
+        if (cleanToken.isNotEmpty()) {
+            secureStore.putString(KEY_SMART_HOME_TOKEN, cleanToken)
+        }
+    }
+
+    fun clearSmartHomeConfig() {
+        secureStore.remove(KEY_SMART_HOME_URL)
+        secureStore.remove(KEY_SMART_HOME_TOKEN)
+    }
+    // endregion
+
     companion object {
         private const val KEY_VOICE_ENABLED = "voice_enabled"
         private const val KEY_CUSTOM_VOICE_ENABLED = "custom_voice_enabled"
@@ -259,6 +302,11 @@ class JarvisRepository(context: Context) {
         private const val KEY_SESSIONS = "encrypted_sessions"
         private const val KEY_MEMORIES = "encrypted_memories"
         private const val KEY_REMINDERS = "encrypted_reminders"
+        private const val KEY_SMART_HOME_URL = "smart_home_url"
+        private const val KEY_SMART_HOME_TOKEN = "smart_home_token"
+        private const val KEY_WEATHER_CITY = "weather_city"
+        private const val KEY_VOICE_STYLE = "voice_style"
+        private const val KEY_AUTO_TONE = "auto_tone_enabled"
 
         private const val MAX_SAVED_SESSIONS = 30
         private const val MAX_MESSAGES_PER_SESSION = 60

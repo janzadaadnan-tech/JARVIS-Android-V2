@@ -89,8 +89,11 @@ import com.jarvis.assistant.data.model.ConversationSession
 import com.jarvis.assistant.data.model.JarvisTab
 import com.jarvis.assistant.data.model.VoiceLanguage
 import com.jarvis.assistant.data.model.VoicePlaybackSource
+import com.jarvis.assistant.ui.CommandCenterSection
 import com.jarvis.assistant.ui.JarvisUiState
+import com.jarvis.assistant.ui.components.HudTelemetryStrip
 import com.jarvis.assistant.ui.components.JarvisOrb
+import com.jarvis.assistant.ui.components.VoiceStyleBadge
 import com.jarvis.assistant.ui.components.VoiceWaveform
 import com.jarvis.assistant.ui.theme.JarvisAmber
 import com.jarvis.assistant.ui.theme.JarvisCyan
@@ -123,6 +126,7 @@ fun ChatScreen(
     onDeleteSession: (String) -> Unit,
     onCopied: (String) -> Unit,
     onOpenTab: (JarvisTab) -> Unit = {},
+    onOpenCommandCenter: (CommandCenterSection) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var inputText by remember { mutableStateOf("") }
@@ -201,7 +205,12 @@ fun ChatScreen(
                 }
             }
 
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                VoiceStyleBadge(
+                    styleLabel = state.activeVoiceStyle.label,
+                    autoEnabled = state.autoToneEnabled,
+                    onClick = { onOpenCommandCenter(CommandCenterSection.MISSION) }
+                )
                 if (state.isSpeaking) {
                     IconButton(
                         onClick = onStopSpeaking,
@@ -370,6 +379,12 @@ fun ChatScreen(
                 }
             }
         }
+
+        Spacer(modifier = Modifier.height(8.dp))
+        HudTelemetryStrip(
+            state = state,
+            onOpenCommandCenter = onOpenCommandCenter
+        )
 
         // Quick command chips
         val quickPrompts = remember {
