@@ -62,6 +62,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.jarvis.assistant.data.model.JarvisTab
+import com.jarvis.assistant.futuristic.FuturisticHubSheet
 import com.jarvis.assistant.quickaccess.JarvisQuickAccess
 import com.jarvis.assistant.ui.JarvisViewModel
 import com.jarvis.assistant.ui.components.ConfirmationDialog
@@ -397,7 +398,8 @@ private fun JarvisRootApp(
                     onDeleteSession = vm::deleteSession,
                     onCopied = vm::toastShort,
                     onOpenTab = vm::selectTab,
-                    onOpenCommandCenter = vm::openCommandCenter
+                    onOpenCommandCenter = vm::openCommandCenter,
+                    onOpenFuturisticSuite = { vm.openFuturisticSuite() }
                 )
                 JarvisTab.CONTROLS -> ControlsScreen(
                     state = state,
@@ -412,7 +414,8 @@ private fun JarvisRootApp(
                     onMediaAction = vm::mediaAction,
                     onShareText = vm::shareText,
                     onLaunchApp = vm::launchApp,
-                    onRefreshDevice = vm::refreshDeviceInfo
+                    onRefreshDevice = vm::refreshDeviceInfo,
+                    onOpenFuturisticSuite = { vm.openFuturisticSuite() }
                 )
                 JarvisTab.MEMORY -> MemoryScreen(
                     memories = state.memories,
@@ -572,6 +575,65 @@ private fun JarvisRootApp(
             onToggleSmartHomeDevice = vm::toggleSmartHomeDevice,
             onOpenYouTubeStudio = vm::openYouTubeStudio,
             onRunDiagnostics = vm::runSelfDiagnostics
+        )
+    }
+
+    if (state.showFuturisticHub) {
+        FuturisticHubSheet(
+            activeModule = state.activeFuturisticModule,
+            status = state.status,
+            audioLevel = state.audioLevel,
+            neuralStage = state.neuralStage,
+            neuralRouteLabel = state.neuralRouteLabel,
+            neuralLastError = state.neuralLastError,
+            activeProviderLabel = state.workerProvider,
+            lastLatencyMs = state.workerLatencyMs.takeIf { it > 0L },
+            activeVoiceSource = state.activeVoiceSource.label,
+            activeLanguageLabel = state.settings.voiceLanguage.label,
+            isContinuousListening = state.continuousServiceRunning,
+            backendReachable = state.backendReachable,
+            activeReminderCount = state.reminders.count { !it.isCompleted },
+            hardwareSnapshot = state.hardwareSnapshot,
+            tacticalAlerts = state.tacticalAlerts,
+            alertPrefs = state.alertPrefs,
+            avatarPalette = state.avatarPalette,
+            avatarDetail = state.avatarDetail,
+            gestureConfig = state.gestureConfig,
+            isLoadingIntel = state.isLoadingIntel,
+            lastIntelSummary = state.lastIntelSummary,
+            lastIntelSources = state.lastIntelSources,
+            lastIntelQuery = state.lastIntelQuery,
+            lastIntelFetchedAtMillis = state.lastIntelFetchedAtMillis,
+            isScanningObject = state.isScanningObject,
+            lastScanResult = state.lastScanResult,
+            objectScanError = state.objectScanError,
+            inventionProjects = state.inventionProjects,
+            isGeneratingInvention = state.isGeneratingInvention,
+            inventionError = state.inventionError,
+            onSelectModule = vm::selectFuturisticModule,
+            onClose = vm::closeFuturisticSuite,
+            onTapVoiceCore = handleMicClick,
+            onStopSpeaking = vm::stopSpeaking,
+            onSelectPalette = vm::setAvatarPalette,
+            onSelectDetail = vm::setAvatarDetail,
+            onUpdateGestureConfig = vm::updateGestureConfig,
+            onExecuteGestureAction = vm::executeGestureAction,
+            onFetchWeather = { city -> vm.fetchLiveWeather(city) },
+            onFetchIntel = vm::runLiveWebSearch,
+            onScanObjectBitmap = vm::scanObjectBitmap,
+            onGenerateInvention = vm::generateInventionProject,
+            onUpdateInvention = vm::updateInventionProject,
+            onDeleteInvention = vm::deleteInventionProject,
+            onRefreshTelemetry = vm::refreshFuturisticTelemetry,
+            onOpenFullDiagnostics = {
+                vm.closeFuturisticSuite()
+                vm.openCommandCenter(com.jarvis.assistant.ui.CommandCenterSection.DIAG)
+                vm.runSelfDiagnostics()
+            },
+            onUpdateAlertPrefs = vm::updateAlertPreferences,
+            onAcknowledgeAlert = vm::acknowledgeTacticalAlert,
+            onClearAcknowledgedAlerts = vm::clearAcknowledgedAlerts,
+            onTriggerTestAlert = vm::triggerTestTacticalAlert
         )
     }
 }

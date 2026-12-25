@@ -85,6 +85,7 @@ fun ControlsScreen(
     onShareText: (String) -> Unit,
     onLaunchApp: (InstalledAppInfo) -> Unit,
     onRefreshDevice: () -> Unit,
+    onOpenFuturisticSuite: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var torchBrightness by remember { mutableFloatStateOf(70f) }
@@ -119,6 +120,35 @@ fun ControlsScreen(
                 }
                 IconButton(onClick = onRefreshDevice, modifier = Modifier.testTag("refresh_device_button")) {
                     Icon(Icons.Filled.Refresh, contentDescription = "Refresh device info", tint = JarvisCyan)
+                }
+            }
+        }
+
+        // Iron Man Futuristic Suite Launch Card
+        item {
+            Surface(
+                shape = RoundedCornerShape(18.dp),
+                color = JarvisCyan.copy(alpha = 0.12f),
+                border = BorderStroke(1.2.dp, JarvisCyan.copy(alpha = 0.7f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(onClick = onOpenFuturisticSuite)
+                    .testTag("controls_open_suite_card")
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Iron Man Futuristic Suite", style = MaterialTheme.typography.titleSmall, color = JarvisCyan)
+                        Text(
+                            "3D Core • Global Radar • Gestures • Avatar • AR • Lab • Alerts",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Text("OPEN", style = MaterialTheme.typography.labelLarge, color = JarvisCyan)
                 }
             }
         }

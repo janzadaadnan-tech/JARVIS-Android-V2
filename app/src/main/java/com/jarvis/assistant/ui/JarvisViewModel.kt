@@ -29,6 +29,8 @@ import com.jarvis.assistant.data.model.VoicePlaybackSource
 import com.jarvis.assistant.data.repository.JarvisRepository
 import com.jarvis.assistant.diagnostics.DiagnosticReport
 import com.jarvis.assistant.diagnostics.DiagnosticsLog
+import com.jarvis.assistant.diagnostics.ExtendedHardwareMonitor
+import com.jarvis.assistant.diagnostics.ExtendedHardwareSnapshot
 import com.jarvis.assistant.diagnostics.SystemDiagnosticsEngine
 import com.jarvis.assistant.domain.CommandPlanner
 import com.jarvis.assistant.domain.MediaAction
@@ -41,6 +43,22 @@ import com.jarvis.assistant.domain.SystemSettingType
 import com.jarvis.assistant.emergency.EmergencyLocation
 import com.jarvis.assistant.emergency.EmergencyManager
 import com.jarvis.assistant.emergency.TrustedContact
+import com.jarvis.assistant.futuristic.AlertPreferences
+import com.jarvis.assistant.futuristic.AvatarDetail
+import com.jarvis.assistant.futuristic.AvatarPalette
+import com.jarvis.assistant.futuristic.FuturisticModule
+import com.jarvis.assistant.futuristic.GestureActionType
+import com.jarvis.assistant.futuristic.GestureConfig
+import com.jarvis.assistant.futuristic.GestureControlEngine
+import com.jarvis.assistant.futuristic.InventionProject
+import com.jarvis.assistant.futuristic.InventionRepository
+import com.jarvis.assistant.futuristic.NeuralStage
+import com.jarvis.assistant.futuristic.ObjectScanResult
+import com.jarvis.assistant.futuristic.ScannerShape
+import com.jarvis.assistant.futuristic.TacticalAlert
+import com.jarvis.assistant.futuristic.TacticalAlertCategory
+import com.jarvis.assistant.futuristic.TacticalAlertManager
+import com.jarvis.assistant.futuristic.TacticalAlertSeverity
 import com.jarvis.assistant.intelligence.DailyIntelligenceEngine
 import com.jarvis.assistant.intelligence.DailyIntelligenceReport
 import com.jarvis.assistant.intelligence.LiveIntelDetector
@@ -177,7 +195,27 @@ data class JarvisUiState(
     val isLoadingIntel: Boolean = false,
     val isAnalyzingVision: Boolean = false,
     val lastVisionSummary: String? = null,
-    val youTubeBridgeStatus: YouTubeBridgeStatus? = null
+    val youTubeBridgeStatus: YouTubeBridgeStatus? = null,
+    // Ultimate Iron Man Futuristic Suite state (all 12 modules)
+    val showFuturisticHub: Boolean = false,
+    val activeFuturisticModule: FuturisticModule = FuturisticModule.MISSION_ROOM,
+    val neuralStage: NeuralStage = NeuralStage.IDLE,
+    val neuralRouteLabel: String = "Standby",
+    val neuralLastError: String? = null,
+    val lastIntelQuery: String = "",
+    val lastIntelFetchedAtMillis: Long? = null,
+    val hardwareSnapshot: ExtendedHardwareSnapshot? = null,
+    val tacticalAlerts: List<TacticalAlert> = emptyList(),
+    val alertPrefs: AlertPreferences = AlertPreferences(),
+    val avatarPalette: AvatarPalette = AvatarPalette.ARC_CYAN,
+    val avatarDetail: AvatarDetail = AvatarDetail.HIGH_GLOW,
+    val gestureConfig: GestureConfig = GestureConfig(),
+    val isScanningObject: Boolean = false,
+    val lastScanResult: ObjectScanResult? = null,
+    val objectScanError: String? = null,
+    val inventionProjects: List<InventionProject> = emptyList(),
+    val isGeneratingInvention: Boolean = false,
+    val inventionError: String? = null
 )
 
 class JarvisViewModel(application: Application) : AndroidViewModel(application) {
@@ -289,6 +327,13 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         val shToken = runCatching { repo.loadSmartHomeToken() }.getOrElse { "" }
         val city = runCatching { repo.loadWeatherCity() }.getOrElse { "" }
         val ytStatus = runCatching { YouTubeChannelBridge.checkStatus(getApplication()) }.getOrNull()
+        val app = getApplication<Application>()
+        val hudPrefs = app.getSharedPreferences("jarvis_futuristic_prefs", android.content.Context.MODE_PRIVATE)
+        val palette = AvatarPalette.entries.firstOrNull { it.name == hudPrefs.getString("palette", null) } ?: AvatarPalette.ARC_CYAN
+        val detail = AvatarDetail.entries.firstOrNull { it.name == hudPrefs.getString("detail", null) } ?: AvatarDetail.HIGH_GLOW
+        val gConfig = runCatching { GestureControlEngine.loadConfig(app) }.getOrElse { GestureConfig() }
+        val aPrefs = runCatching { TacticalAlertManager.loadPrefs(app) }.getOrElse { AlertPreferences() }
+        val savedInventions = runCatching { InventionRepository.loadAll(app) }.getOrElse { emptyList() }
 
         _uiState.update {
             it.copy(
@@ -313,6 +358,11 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                 trustedContacts = contacts,
                 smartHomeConfig = SmartHomeConfig(serverUrl = shUrl, hasToken = shToken.isNotBlank()),
                 weatherCity = city,
+                avatarPalette = palette,
+                avatarDetail = detail,
+                gestureConfig = gConfig,
+                alertPrefs = aPrefs,
+                inventionProjects = savedInventions,
                 youTubeBridgeStatus = ytStatus
             )
         }
@@ -634,9 +684,14 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
             appendMessage(ChatMessage(role = ChatRole.USER, content = text))
         }
 
+        _uiState.update {
+            it.copy(neuralStage = NeuralStage.PARSING, neuralRouteLabel = "Local parser & intent router", neuralLastError = null)
+        }
+
         // Several actions in one sentence: run them as an ordered plan with one honest report.
         val plan = CommandPlanner.plan(text)
         if (plan != null) {
+            _uiState.update { it.copy(neuralStage = NeuralStage.RESPONDING, neuralRouteLabel = "Multi-task planner") }
             executePlan(text, plan)
             return
         }
@@ -644,6 +699,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         // First try deterministic local command parser for instant, accurate phone controls
         val command = NaturalCommandParser.parse(text)
         if (command !is ParsedCommand.None) {
+            _uiState.update { it.copy(neuralStage = NeuralStage.RESPONDING, neuralRouteLabel = "Local phone control") }
             handleParsedCommand(command)
             return
         }
@@ -1045,7 +1101,10 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         _uiState.update {
             it.copy(
                 isProcessing = true,
-                status = AssistantStatus.PROCESSING
+                status = AssistantStatus.PROCESSING,
+                neuralStage = NeuralStage.REASONING,
+                neuralRouteLabel = "Worker /chat (SSE streaming)",
+                neuralLastError = null
             )
         }
 
@@ -1135,7 +1194,10 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                         it.copy(
                             isProcessing = false,
                             backendReachable = true,
-                            status = AssistantStatus.ONLINE
+                            status = AssistantStatus.ONLINE,
+                            neuralStage = NeuralStage.RESPONDING,
+                            neuralRouteLabel = "Response ready",
+                            neuralLastError = null
                         )
                     }
                     val activeMsgId = streamingMsgId
@@ -1165,7 +1227,10 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                         it.copy(
                             isProcessing = false,
                             backendReachable = !result.isOffline,
-                            status = if (result.isOffline) AssistantStatus.OFFLINE else AssistantStatus.ERROR
+                            status = if (result.isOffline) AssistantStatus.OFFLINE else AssistantStatus.ERROR,
+                            neuralStage = NeuralStage.ERROR,
+                            neuralRouteLabel = "Worker /chat failed",
+                            neuralLastError = result.message
                         )
                     }
                     val latestState = _uiState.value
@@ -1949,7 +2014,13 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
             return
         }
         saveWeatherCity(city)
-        _uiState.update { it.copy(isLoadingIntel = true) }
+        _uiState.update {
+            it.copy(
+                isLoadingIntel = true,
+                neuralStage = NeuralStage.RESEARCHING,
+                neuralRouteLabel = "Worker /intel weather ($city)"
+            )
+        }
         viewModelScope.launch {
             when (val res = apiClient.fetchWeather(_uiState.value.settings.workerUrl, city)) {
                 is IntelResult.Weather -> {
@@ -1958,13 +2029,23 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                             isLoadingIntel = false,
                             lastWeather = res.weather,
                             lastIntelSummary = res.summary,
-                            lastIntelSources = res.sources
+                            lastIntelSources = res.sources,
+                            lastIntelQuery = "Weather: $city",
+                            lastIntelFetchedAtMillis = System.currentTimeMillis(),
+                            neuralStage = NeuralStage.RESPONDING
                         )
                     }
                     appendAssistantReply(res.summary)
                 }
                 is IntelResult.Error -> {
-                    _uiState.update { it.copy(isLoadingIntel = false, lastIntelSummary = res.message) }
+                    _uiState.update {
+                        it.copy(
+                            isLoadingIntel = false,
+                            lastIntelSummary = res.message,
+                            neuralStage = NeuralStage.ERROR,
+                            neuralLastError = res.message
+                        )
+                    }
                     showBanner(res.message)
                 }
                 else -> _uiState.update { it.copy(isLoadingIntel = false) }
@@ -1975,7 +2056,13 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     fun runLiveWebSearch(query: String) {
         val clean = query.trim()
         if (clean.isEmpty()) return
-        _uiState.update { it.copy(isLoadingIntel = true) }
+        _uiState.update {
+            it.copy(
+                isLoadingIntel = true,
+                neuralStage = NeuralStage.RESEARCHING,
+                neuralRouteLabel = "Worker /intel search"
+            )
+        }
         viewModelScope.launch {
             when (val res = apiClient.runLiveSearch(_uiState.value.settings.workerUrl, clean)) {
                 is IntelResult.Search -> {
@@ -1983,7 +2070,10 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                         it.copy(
                             isLoadingIntel = false,
                             lastIntelSummary = res.answer,
-                            lastIntelSources = res.sources
+                            lastIntelSources = res.sources,
+                            lastIntelQuery = clean,
+                            lastIntelFetchedAtMillis = System.currentTimeMillis(),
+                            neuralStage = NeuralStage.RESPONDING
                         )
                     }
                     val sourceFooter = if (res.sources.isNotEmpty()) {
@@ -1995,7 +2085,14 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                     appendAssistantReply(res.answer + sourceFooter)
                 }
                 is IntelResult.Error -> {
-                    _uiState.update { it.copy(isLoadingIntel = false, lastIntelSummary = res.message) }
+                    _uiState.update {
+                        it.copy(
+                            isLoadingIntel = false,
+                            lastIntelSummary = res.message,
+                            neuralStage = NeuralStage.ERROR,
+                            neuralLastError = res.message
+                        )
+                    }
                     appendAssistantReply(res.message, isError = true)
                     showBanner(res.message)
                 }
@@ -2166,6 +2263,264 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         YouTubeChannelBridge.openYouTubeStudio(getApplication())
             .onSuccess { showBanner(it) }
             .onFailure { showBanner("Could not open YouTube Studio.") }
+    }
+    // endregion
+
+    // region Iron Man Futuristic Suite (12 Modules)
+    fun openFuturisticSuite(module: FuturisticModule = _uiState.value.activeFuturisticModule) {
+        refreshFuturisticTelemetry()
+        _uiState.update { it.copy(showFuturisticHub = true, activeFuturisticModule = module) }
+    }
+
+    fun closeFuturisticSuite() {
+        _uiState.update { it.copy(showFuturisticHub = false) }
+    }
+
+    fun selectFuturisticModule(module: FuturisticModule) {
+        _uiState.update { it.copy(activeFuturisticModule = module) }
+    }
+
+    fun setAvatarPalette(palette: AvatarPalette) {
+        getApplication<Application>().getSharedPreferences("jarvis_futuristic_prefs", android.content.Context.MODE_PRIVATE)
+            .edit().putString("palette", palette.name).apply()
+        _uiState.update { it.copy(avatarPalette = palette) }
+    }
+
+    fun setAvatarDetail(detail: AvatarDetail) {
+        getApplication<Application>().getSharedPreferences("jarvis_futuristic_prefs", android.content.Context.MODE_PRIVATE)
+            .edit().putString("detail", detail.name).apply()
+        _uiState.update { it.copy(avatarDetail = detail) }
+    }
+
+    fun updateGestureConfig(config: GestureConfig) {
+        GestureControlEngine.saveConfig(getApplication(), config)
+        _uiState.update { it.copy(gestureConfig = config) }
+    }
+
+    fun executeGestureAction(action: GestureActionType) {
+        val entries = FuturisticModule.entries
+        val idx = entries.indexOf(_uiState.value.activeFuturisticModule)
+        when (action) {
+            GestureActionType.NEXT_MODULE -> selectFuturisticModule(entries[(idx + 1) % entries.size])
+            GestureActionType.PREV_MODULE -> selectFuturisticModule(entries[(idx - 1 + entries.size) % entries.size])
+            GestureActionType.VOLUME_UP -> {
+                val next = (_uiState.value.mediaVolumePercent + 10).coerceAtMost(100)
+                setMediaVolume(next)
+            }
+            GestureActionType.VOLUME_DOWN -> {
+                val next = (_uiState.value.mediaVolumePercent - 10).coerceAtLeast(0)
+                setMediaVolume(next)
+            }
+            GestureActionType.MEDIA_PLAY_PAUSE -> mediaAction(MediaAction.PLAY_PAUSE)
+            GestureActionType.NONE -> Unit
+        }
+    }
+
+    fun refreshFuturisticTelemetry() {
+        val app = getApplication<Application>()
+        viewModelScope.launch(Dispatchers.IO) {
+            val snap = ExtendedHardwareMonitor.capture(app)
+            val s = _uiState.value
+            val activeReminders = s.reminders.count { !it.isCompleted }
+            val secWarnings = (s.securityReport?.highRiskCount ?: 0) + (s.securityReport?.mediumRiskCount ?: 0)
+            val evaluated = TacticalAlertManager.evaluateSystemAlerts(
+                snapshot = snap,
+                backendReachable = s.backendReachable,
+                activeReminderCount = activeReminders,
+                securityWarningCount = secWarnings,
+                prefs = s.alertPrefs
+            )
+            // Preserve previously acknowledged status by alert ID
+            val ackedIds = s.tacticalAlerts.filter { it.acknowledged }.map { it.id }.toSet()
+            val merged = evaluated.map { if (it.id in ackedIds) it.copy(acknowledged = true) else it }
+            _uiState.update { it.copy(hardwareSnapshot = snap, tacticalAlerts = merged) }
+        }
+    }
+
+    fun updateAlertPreferences(prefs: AlertPreferences) {
+        TacticalAlertManager.savePrefs(getApplication(), prefs)
+        _uiState.update { it.copy(alertPrefs = prefs) }
+        refreshFuturisticTelemetry()
+    }
+
+    fun acknowledgeTacticalAlert(id: String) {
+        _uiState.update { state ->
+            state.copy(tacticalAlerts = state.tacticalAlerts.map { if (it.id == id) it.copy(acknowledged = true) else it })
+        }
+    }
+
+    fun clearAcknowledgedAlerts() {
+        _uiState.update { state ->
+            state.copy(tacticalAlerts = state.tacticalAlerts.filterNot { it.acknowledged })
+        }
+    }
+
+    fun triggerTestTacticalAlert() {
+        val app = getApplication<Application>()
+        val testAlert = TacticalAlert(
+            id = "test_${System.currentTimeMillis()}",
+            category = TacticalAlertCategory.SYSTEM,
+            severity = TacticalAlertSeverity.WARNING,
+            title = "Tactical Alert Test",
+            message = "Diagnostic test alert verified. Sound & notification preferences applied."
+        )
+        TacticalAlertManager.playAlertTone(testAlert.severity, _uiState.value.alertPrefs.soundEffectsEnabled)
+        val notified = TacticalAlertManager.postSystemNotificationIfAllowed(app, testAlert)
+        _uiState.update { it.copy(tacticalAlerts = listOf(testAlert) + it.tacticalAlerts) }
+        showBanner(if (notified) "Test alert notification sent." else "Test alert added inside HUD (notification permission not granted).")
+    }
+
+    fun scanObjectBitmap(bitmap: android.graphics.Bitmap) {
+        if (_uiState.value.isScanningObject) return
+        _uiState.update {
+            it.copy(
+                isScanningObject = true,
+                objectScanError = null,
+                neuralStage = NeuralStage.VISION,
+                neuralRouteLabel = "Worker /vision 3D object scan"
+            )
+        }
+        viewModelScope.launch {
+            val base64 = withContext(Dispatchers.Default) {
+                VisionCaptureHelper.encodeBitmapToJpegBase64(bitmap)
+            }
+            if (base64 == null) {
+                _uiState.update {
+                    it.copy(
+                        isScanningObject = false,
+                        objectScanError = "Could not compress camera frame.",
+                        neuralStage = NeuralStage.ERROR
+                    )
+                }
+                return@launch
+            }
+            val prompt = "Identify the primary physical object in view. Reply strictly in JSON with keys: " +
+                "name (short object name), category (e.g. Electronics, Tool, Container), " +
+                "confidence (e.g. High / Medium / Low), explanation (1-2 concise sentences)."
+            when (val res = apiClient.analyzeVision(
+                workerBaseUrl = _uiState.value.settings.workerUrl,
+                imageBase64 = base64,
+                mimeType = "image/jpeg",
+                prompt = prompt,
+                source = "camera"
+            )) {
+                is VisionResult.Success -> {
+                    val parsed = parseObjectScanResult(res.analysis)
+                    _uiState.update {
+                        it.copy(
+                            isScanningObject = false,
+                            lastScanResult = parsed,
+                            objectScanError = null,
+                            neuralStage = NeuralStage.RESPONDING
+                        )
+                    }
+                }
+                is VisionResult.Error -> {
+                    _uiState.update {
+                        it.copy(
+                            isScanningObject = false,
+                            objectScanError = res.message,
+                            neuralStage = NeuralStage.ERROR,
+                            neuralLastError = res.message
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    private fun parseObjectScanResult(raw: String): ObjectScanResult {
+        val start = raw.indexOf('{')
+        val end = raw.lastIndexOf('}')
+        if (start >= 0 && end > start) {
+            val obj = runCatching { org.json.JSONObject(raw.substring(start, end + 1)) }.getOrNull()
+            if (obj != null) {
+                val name = obj.optString("name").ifBlank { "Detected Object" }
+                val cat = obj.optString("category").ifBlank { "Physical Object" }
+                val conf = obj.optString("confidence").ifBlank { "Estimated" }
+                val exp = obj.optString("explanation").ifBlank { raw.take(180) }
+                return ObjectScanResult(
+                    objectName = name,
+                    category = cat,
+                    confidenceLabel = conf,
+                    summary = exp,
+                    shape = ScannerShape.fromObjectName("$name $cat")
+                )
+            }
+        }
+        val firstPhrase = raw.lines().firstOrNull { it.isNotBlank() }?.take(48) ?: "Scanned Object"
+        return ObjectScanResult(
+            objectName = firstPhrase,
+            category = "Visual Match",
+            confidenceLabel = "Estimated",
+            summary = raw.trim().take(240),
+            shape = ScannerShape.fromObjectName(raw)
+        )
+    }
+
+    fun generateInventionProject(prompt: String) {
+        val clean = prompt.trim()
+        if (clean.isEmpty() || _uiState.value.isGeneratingInvention) return
+        _uiState.update {
+            it.copy(
+                isGeneratingInvention = true,
+                inventionError = null,
+                neuralStage = NeuralStage.REASONING,
+                neuralRouteLabel = "Worker /chat invention blueprint"
+            )
+        }
+        val sysMsg = ChatMessage(
+            role = ChatRole.USER,
+            content = "Design an engineering concept blueprint for: \"$clean\". " +
+                "Return strictly valid JSON with keys: title, summary, technical_description, build_plan, safety_notes, " +
+                "components (array of strings), blueprint_nodes (array of 4 objects with id, label, x 0.15-0.85, y 0.2-0.8, kind), " +
+                "blueprint_edges (array of objects with from, to, label)."
+        )
+        viewModelScope.launch {
+            when (val res = apiClient.sendChat(
+                workerBaseUrl = _uiState.value.settings.workerUrl,
+                history = listOf(sysMsg),
+                memoryContext = null,
+                language = "en"
+            )) {
+                is ApiResult.Success -> {
+                    val project = InventionRepository.parseFromAiResponse(clean, res.reply)
+                    val next = listOf(project) + _uiState.value.inventionProjects
+                    InventionRepository.saveAll(getApplication(), next)
+                    _uiState.update {
+                        it.copy(
+                            isGeneratingInvention = false,
+                            inventionProjects = next,
+                            inventionError = null,
+                            neuralStage = NeuralStage.RESPONDING
+                        )
+                    }
+                }
+                is ApiResult.Error -> {
+                    _uiState.update {
+                        it.copy(
+                            isGeneratingInvention = false,
+                            inventionError = res.message,
+                            neuralStage = NeuralStage.ERROR,
+                            neuralLastError = res.message
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun updateInventionProject(updated: InventionProject) {
+        val next = _uiState.value.inventionProjects.map { if (it.id == updated.id) updated else it }
+            .sortedByDescending { it.updatedAtMillis }
+        InventionRepository.saveAll(getApplication(), next)
+        _uiState.update { it.copy(inventionProjects = next) }
+    }
+
+    fun deleteInventionProject(id: String) {
+        val next = _uiState.value.inventionProjects.filterNot { it.id == id }
+        InventionRepository.saveAll(getApplication(), next)
+        _uiState.update { it.copy(inventionProjects = next) }
     }
     // endregion
 

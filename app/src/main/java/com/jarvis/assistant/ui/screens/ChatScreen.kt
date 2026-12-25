@@ -129,6 +129,7 @@ fun ChatScreen(
     onCopied: (String) -> Unit,
     onOpenTab: (JarvisTab) -> Unit = {},
     onOpenCommandCenter: (CommandCenterSection) -> Unit = {},
+    onOpenFuturisticSuite: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var inputText by remember { mutableStateOf("") }
@@ -208,6 +209,21 @@ fun ChatScreen(
             }
 
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = JarvisCyan.copy(alpha = 0.16f),
+                    border = BorderStroke(1.dp, JarvisCyan.copy(alpha = 0.72f)),
+                    modifier = Modifier
+                        .clickable(onClick = onOpenFuturisticSuite)
+                        .testTag("open_futuristic_suite_button")
+                ) {
+                    Text(
+                        text = "SUITE",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = JarvisCyan,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 12.dp)
+                    )
+                }
                 VoiceStyleBadge(
                     styleLabel = state.activeVoiceStyle.label,
                     autoEnabled = state.autoToneEnabled,
