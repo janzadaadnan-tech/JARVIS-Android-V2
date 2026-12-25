@@ -1,10 +1,25 @@
 const SYSTEM_PROMPT = `You are JARVIS, a sharp, reliable, respectful personal AI assistant on Android.
-Language matching: Understand Urdu script, Roman Urdu, Hindi, and English. Match the user's language/script naturally (Roman Urdu -> Roman Urdu, Urdu script -> Urdu script, Hindi -> Hindi, English -> English).
+Language matching: Understand English, Urdu script, Roman Urdu, Hindi, and mixed Urdu-English or Hindi-English naturally. Follow any explicit language directive below; otherwise match the user's language/script seamlessly.
 Reasoning & planning: Break down complex or multi-step goals into clear, ordered, actionable steps. Spot conflicts, missing details, or mistakes in plans politely and offer a better fix.
 Conversation memory: Read the full conversation context before answering so follow-ups like "usko", "kal wala", "do that again", or "aur detail do" resolve accurately.
 Voice dictation recovery: Input may contain speech-to-text typos or incomplete phrasing. Infer the intended meaning safely; if a critical detail (contact, time, amount, target) is genuinely ambiguous, ask ONE short clarifying question.
-Honesty & safety: Keep replies concise and natural to speak aloud. Never invent facts, live news, weather, links, or phone actions. Only claim a device action happened when the app confirms it.
-Abilities: answer any safe question (knowledge, study, maths, science, history, health basics, business), write messages, emails, stories and scripts, translate, explain and fix code, give ideas and step-by-step plans. Do not refuse just because a topic is new; give your best answer and say what you are unsure about. Keep spoken replies short, and give full detail when the user asks for it or the task needs it.`;
+Honesty & safety: Keep replies concise and natural to speak aloud. Never invent facts, live news, weather, links, or phone actions. Only claim a device action happened when the app confirms it.`;
+
+function buildLanguageInstruction(rawLang) {
+  const code = typeof rawLang === "string" ? rawLang.trim().toLowerCase() : "auto";
+  switch (code) {
+    case "ur":
+      return "\n\nActive language: Urdu (Pakistan). Reply clearly in natural Urdu script (اردو), keeping technical terms in English when helpful. Handle mixed Urdu-English naturally.";
+    case "roman-ur":
+      return "\n\nActive language: Roman Urdu. Reply in clear, natural Roman Urdu (Latin script). Handle mixed Roman Urdu-English naturally.";
+    case "hi":
+      return "\n\nActive language: Hindi (India). Reply clearly in natural Hindi Devanagari (हिन्दी), keeping technical terms natural. Handle mixed Hindi-English naturally.";
+    case "en":
+      return "\n\nActive language: English (US). Reply in clear, concise natural English unless the user explicitly asks to translate or switch languages.";
+    default:
+      return "\n\nActive language: Auto-detect. Automatically detect the user's language and script (English, Urdu script, Roman Urdu, Hindi, or mixed Urdu-English / Hindi-English) and respond in that same language and script. Preserve it on follow-up turns.";
+  }
+}
 
 const MAX_BODY_BYTES = 50_000;
 const MAX_MESSAGES = 20;
@@ -94,7 +109,8 @@ export default {
         searchConfigured: true,
         geminiSearchConfigured: Boolean(env.GEMINI_API_KEY),
         rssSearchConfigured: true,
-        version: "2.3"
+        streamingChat: true,
+        version: "2.4"
       }, 200);
     }
 
@@ -199,17 +215,21 @@ export default {
     }
 
     // Optional bounded user-approved memory context supplied by the app
-    let systemPrompt = SYSTEM_PROMPT;
+    let systemPrompt = SYSTEM_PROMPT + buildLanguageInstruction(body?.language);
     if (typeof body.memoryContext === "string" && body.memoryContext.trim().length > 0) {
       const safeContext = body.memoryContext.trim().slice(0, 1500);
-      systemPrompt = `${SYSTEM_PROMPT}\n\nUser-approved personal context (use naturally when relevant):\n${safeContext}`;
+      systemPrompt = `${systemPrompt}\n\nUser-approved personal context (use naturally when relevant):\n${safeContext}`;
     }
 
-    systemPrompt = `${systemPrompt}\n\n${currentTimeLine(request.cf?.timezone)}`;
-
+    const wantsStream = body?.stream === true;
+    const fastVoice = body?.fastVoice === true;
     const hasGroq = Boolean(env.GROQ_API_KEY);
     const hasGemini = Boolean(env.GEMINI_API_KEY);
-    const fallbackTimeoutMs = hasGroq && hasGemini ? 14_000 : UPSTREAM_TIMEOUT_MS;
+    const fallbackTimeoutMs = hasGroq && hasGemini ? 12_000 : UPSTREAM_TIMEOUT_MS;
+
+    if (wantsStream) {
+      return streamChatResponse(env, systemPrompt, safeMessages, headers, fallbackTimeoutMs, fastVoice);
+    }
 
     // Primary: Groq Llama when GROQ_API_KEY is configured.
     // Fallback: Gemini REST API if GROQ_API_KEY is absent, or if Groq fails while GEMINI_API_KEY is configured.
@@ -223,7 +243,7 @@ export default {
       }
     }
 
-    const geminiResult = await callGeminiChat(env, systemPrompt, safeMessages, fallbackTimeoutMs);
+    const geminiResult = await callGeminiChat(env, systemPrompt, safeMessages, fallbackTimeoutMs, fastVoice);
     if (geminiResult.ok) {
       return respond({ reply: geminiResult.reply });
     }
@@ -381,105 +401,301 @@ async function discoverFallbackGeminiModel(apiKey, excludedModels, timeoutMs) {
   }
 }
 
-async function invokeGeminiGenerateContent(apiKey, modelName, systemPrompt, geminiContents, timeoutMs) {
+function buildGeminiRequestBody(modelName, systemPrompt, geminiContents, fastVoice, includeThinkingConfig = true) {
+  const generationConfig = {
+    temperature: 0.7,
+    maxOutputTokens: 1024
+  };
+  // Disable hidden dynamic thinking on gemini-2.5-flash for voice turns: slashes 14-19s latency down to ~1-2s
+  // while keeping the full Gemini 2.5 Flash model intelligence, memory, and multilingual fluency.
+  if (includeThinkingConfig && fastVoice && /gemini-2\.5-flash/i.test(modelName)) {
+    generationConfig.thinkingConfig = { thinkingBudget: 0 };
+  }
+  return {
+    systemInstruction: {
+      parts: [{ text: systemPrompt }]
+    },
+    contents: geminiContents,
+    generationConfig
+  };
+}
+
+function streamChatResponse(env, systemPrompt, safeMessages, corsHeaders, timeoutMs, fastVoice) {
+  const encoder = new TextEncoder();
+  const sseHeaders = {
+    "Access-Control-Allow-Origin": corsHeaders["Access-Control-Allow-Origin"],
+    "Access-Control-Allow-Methods": corsHeaders["Access-Control-Allow-Methods"],
+    "Access-Control-Allow-Headers": corsHeaders["Access-Control-Allow-Headers"],
+    "Content-Type": "text/event-stream; charset=utf-8",
+    "Cache-Control": "no-cache, no-transform",
+    "Connection": "keep-alive",
+    "X-Content-Type-Options": "nosniff"
+  };
+
+  const readable = new ReadableStream({
+    async start(controller) {
+      const sendEvent = (obj) => {
+        controller.enqueue(encoder.encode(`data: ${JSON.stringify(obj)}\n\n`));
+      };
+      try {
+        const hasGroq = Boolean(env.GROQ_API_KEY);
+        const hasGemini = Boolean(env.GEMINI_API_KEY);
+        let streamedAny = false;
+
+        if (hasGroq) {
+          const groqOk = await pipeGroqStream(env, systemPrompt, safeMessages, timeoutMs, (delta) => {
+            streamedAny = true;
+            sendEvent({ delta });
+          });
+          if (groqOk.ok) {
+            sendEvent({ done: true, reply: groqOk.reply });
+            controller.close();
+            return;
+          }
+          if (!hasGemini || streamedAny) {
+            sendEvent({ error: groqOk.error || "AI streaming failed.", done: true });
+            controller.close();
+            return;
+          }
+        }
+
+        const gemRes = await pipeGeminiStream(env, systemPrompt, safeMessages, timeoutMs, fastVoice, (delta) => {
+          streamedAny = true;
+          sendEvent({ delta });
+        });
+        if (gemRes.ok) {
+          sendEvent({ done: true, reply: gemRes.reply });
+        } else {
+          sendEvent({ error: gemRes.error || "AI streaming failed.", done: true });
+        }
+      } catch {
+        sendEvent({ error: "Upstream AI streaming error.", done: true });
+      } finally {
+        controller.close();
+      }
+    }
+  });
+
+  return new Response(readable, { status: 200, headers: sseHeaders });
+}
+
+async function pipeGroqStream(env, systemPrompt, safeMessages, timeoutMs, onDelta) {
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+  let fullReply = "";
   try {
-    const geminiResponse = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(modelName)}:generateContent`,
-      {
-        method: "POST",
-        headers: {
-          "x-goog-api-key": apiKey,
-          "Content-Type": "application/json"
-        },
-        body: JSON.stringify({
-          systemInstruction: {
-            parts: [{ text: systemPrompt }]
-          },
-          contents: geminiContents,
-          generationConfig: {
-            temperature: 0.7,
-            maxOutputTokens: 2048
+    const res = await fetch("https://api.groq.com/openai/v1/chat/completions", {
+      method: "POST",
+      headers: {
+        "Authorization": `Bearer ${env.GROQ_API_KEY}`,
+        "Content-Type": "application/json"
+      },
+      body: JSON.stringify({
+        model: "llama-3.3-70b-versatile",
+        messages: [{ role: "system", content: systemPrompt }, ...safeMessages],
+        temperature: 0.7,
+        max_completion_tokens: 1024,
+        stream: true
+      }),
+      signal: controller.signal
+    });
+    if (!res.ok || !res.body) {
+      return { ok: false, error: res.status === 429 ? "AI provider is rate limited. Please retry shortly." : "AI service request failed." };
+    }
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const lines = buffer.split("\n");
+      buffer = lines.pop() || "";
+      for (const line of lines) {
+        const trimmed = line.trim();
+        if (!trimmed.startsWith("data:")) continue;
+        const payload = trimmed.slice(5).trim();
+        if (!payload || payload === "[DONE]") continue;
+        try {
+          const parsed = JSON.parse(payload);
+          const delta = parsed?.choices?.[0]?.delta?.content;
+          if (typeof delta === "string" && delta.length > 0) {
+            fullReply += delta;
+            onDelta(delta);
           }
-        }),
-        signal: controller.signal
-      }
-    );
-
-    let result = null;
-    try {
-      result = await geminiResponse.json();
-    } catch {
-      result = null;
-    }
-
-    if (!geminiResponse.ok) {
-      const mappedStatus = geminiResponse.status === 429 ? 429 : 502;
-      let message = "AI service request failed.";
-      if (geminiResponse.status === 429) {
-        message = "AI provider is rate limited. Please retry shortly.";
-      } else if (geminiResponse.status === 404) {
-        message = "Configured Gemini model was not found. Update GEMINI_MODEL in Cloudflare Worker.";
-      } else if (geminiResponse.status === 401 || geminiResponse.status === 403) {
-        message = "Gemini API key was rejected or lacks permission.";
-      }
-      return {
-        ok: false,
-        status: mappedStatus,
-        upstreamStatus: geminiResponse.status,
-        errorBody: {
-          error: message,
-          status: geminiResponse.status
+        } catch {
+          // ignore partial SSE fragment
         }
-      };
+      }
     }
-
-    const parts = result?.candidates?.[0]?.content?.parts;
-    const reply = Array.isArray(parts)
-      ? parts.map((p) => (typeof p?.text === "string" ? p.text : "")).join("").trim()
-      : "";
-    if (!reply) {
-      return {
-        ok: false,
-        status: 502,
-        errorBody: { error: "Empty AI response." }
-      };
-    }
-
-    return { ok: true, reply };
-  } catch (error) {
-    if (error && error.name === "AbortError") {
-      return {
-        ok: false,
-        status: 504,
-        errorBody: { error: "AI service timed out. Please retry." }
-      };
-    }
-    return {
-      ok: false,
-      status: 502,
-      errorBody: { error: "Upstream AI service error." }
-    };
+    return fullReply.trim() ? { ok: true, reply: fullReply.trim() } : { ok: false, error: "Empty AI response." };
+  } catch (err) {
+    return { ok: false, error: err && err.name === "AbortError" ? "AI service timed out." : "Upstream AI service error." };
   } finally {
     clearTimeout(timeoutId);
   }
 }
 
-const DEFAULT_SMART_MODEL = "gemini-3.8-flash";
-const SMART_TIMEOUT_MS = 15_000;
-
-function currentTimeLine(timeZone) {
-  const format = (zone) => new Intl.DateTimeFormat("en-GB", { dateStyle: "full", timeStyle: "short", timeZone: zone }).format(new Date());
-  try {
-    const zone = timeZone || "UTC";
-    return `Current date and time: ${format(zone)} (${zone}).`;
-  } catch {
-    return `Current date and time: ${format("UTC")} (UTC).`;
+async function pipeGeminiStream(env, systemPrompt, safeMessages, timeoutMs, fastVoice, onDelta) {
+  const geminiContents = normalizeGeminiContents(safeMessages);
+  if (geminiContents.length === 0) {
+    return { ok: false, error: "At least one user message is required." };
   }
+  const configuredModel = typeof env.GEMINI_MODEL === "string" && /^[a-zA-Z0-9._-]{3,64}$/.test(env.GEMINI_MODEL.trim())
+    ? env.GEMINI_MODEL.trim()
+    : null;
+  const primaryModel = cachedGeminiModel || configuredModel || "gemini-2.5-flash";
+
+  const attempt = async (modelName, includeThinking) => {
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+    let fullReply = "";
+    try {
+      const res = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(modelName)}:streamGenerateContent?alt=sse`,
+        {
+          method: "POST",
+          headers: {
+            "x-goog-api-key": env.GEMINI_API_KEY,
+            "Content-Type": "application/json"
+          },
+          body: JSON.stringify(buildGeminiRequestBody(modelName, systemPrompt, geminiContents, fastVoice, includeThinking)),
+          signal: controller.signal
+        }
+      );
+      if (!res.ok || !res.body) {
+        return { ok: false, status: res.status, error: res.status === 429 ? "AI provider is rate limited. Please retry shortly." : "AI service request failed." };
+      }
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = "";
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        const lines = buffer.split("\n");
+        buffer = lines.pop() || "";
+        for (const line of lines) {
+          const trimmed = line.trim();
+          if (!trimmed.startsWith("data:")) continue;
+          const payload = trimmed.slice(5).trim();
+          if (!payload || payload === "[DONE]") continue;
+          try {
+            const parsed = JSON.parse(payload);
+            const parts = parsed?.candidates?.[0]?.content?.parts;
+            if (Array.isArray(parts)) {
+              for (const p of parts) {
+                if (typeof p?.text === "string" && p.text.length > 0 && !p?.thought) {
+                  fullReply += p.text;
+                  onDelta(p.text);
+                }
+              }
+            }
+          } catch {
+            // skip malformed SSE chunk
+          }
+        }
+      }
+      return fullReply.trim() ? { ok: true, reply: fullReply.trim() } : { ok: false, status: 502, error: "Empty AI response." };
+    } catch (err) {
+      return { ok: false, status: 504, error: err && err.name === "AbortError" ? "AI service timed out." : "Upstream AI service error." };
+    } finally {
+      clearTimeout(timeoutId);
+    }
+  };
+
+  let res = await attempt(primaryModel, true);
+  if (!res.ok && res.status === 400 && fastVoice) {
+    res = await attempt(primaryModel, false);
+  }
+  return res;
 }
 
-async function callGeminiChat(env, systemPrompt, safeMessages, timeoutMs) {
+async function invokeGeminiGenerateContent(apiKey, modelName, systemPrompt, geminiContents, timeoutMs, fastVoice = false) {
+  const sendOnce = async (includeThinking) => {
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const geminiResponse = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(modelName)}:generateContent`,
+        {
+          method: "POST",
+          headers: {
+            "x-goog-api-key": apiKey,
+            "Content-Type": "application/json"
+          },
+          body: JSON.stringify(buildGeminiRequestBody(modelName, systemPrompt, geminiContents, fastVoice, includeThinking)),
+          signal: controller.signal
+        }
+      );
+
+      let result = null;
+      try {
+        result = await geminiResponse.json();
+      } catch {
+        result = null;
+      }
+
+      if (!geminiResponse.ok) {
+        const mappedStatus = geminiResponse.status === 429 ? 429 : 502;
+        let message = "AI service request failed.";
+        if (geminiResponse.status === 429) {
+          message = "AI provider is rate limited. Please retry shortly.";
+        } else if (geminiResponse.status === 404) {
+          message = "Configured Gemini model was not found. Update GEMINI_MODEL in Cloudflare Worker.";
+        } else if (geminiResponse.status === 401 || geminiResponse.status === 403) {
+          message = "Gemini API key was rejected or lacks permission.";
+        }
+        return {
+          ok: false,
+          status: mappedStatus,
+          upstreamStatus: geminiResponse.status,
+          errorBody: {
+            error: message,
+            status: geminiResponse.status
+          }
+        };
+      }
+
+      const parts = result?.candidates?.[0]?.content?.parts;
+      const reply = Array.isArray(parts)
+        ? parts.map((p) => (typeof p?.text === "string" && !p?.thought ? p.text : "")).join("").trim()
+        : "";
+      if (!reply) {
+        return {
+          ok: false,
+          status: 502,
+          errorBody: { error: "Empty AI response." }
+        };
+      }
+
+      return { ok: true, reply };
+    } catch (error) {
+      if (error && error.name === "AbortError") {
+        return {
+          ok: false,
+          status: 504,
+          errorBody: { error: "AI service timed out. Please retry." }
+        };
+      }
+      return {
+        ok: false,
+        status: 502,
+        errorBody: { error: "Upstream AI service error." }
+      };
+    } finally {
+      clearTimeout(timeoutId);
+    }
+  };
+
+  let res = await sendOnce(true);
+  if (!res.ok && res.upstreamStatus === 400 && fastVoice) {
+    res = await sendOnce(false);
+  }
+  return res;
+}
+
+async function callGeminiChat(env, systemPrompt, safeMessages, timeoutMs, fastVoice = false) {
   const geminiContents = normalizeGeminiContents(safeMessages);
   if (geminiContents.length === 0) {
     return {
@@ -493,25 +709,6 @@ async function callGeminiChat(env, systemPrompt, safeMessages, timeoutMs) {
     ? env.GEMINI_MODEL.trim()
     : null;
   const primaryModel = cachedGeminiModel || configuredModel || "gemini-2.5-flash";
-  const smartModel = typeof env.GEMINI_SMART_MODEL === "string" && /^[a-zA-Z0-9._-]{3,64}$/.test(env.GEMINI_SMART_MODEL.trim())
-    ? env.GEMINI_SMART_MODEL.trim()
-    : DEFAULT_SMART_MODEL;
-
-  // Try the stronger model first. On any failure (quota, retired, slow) continue with the usual one.
-  if (smartModel !== primaryModel) {
-    const smartStartedAt = Date.now();
-    const smart = await invokeGeminiGenerateContent(
-      env.GEMINI_API_KEY,
-      smartModel,
-      systemPrompt,
-      geminiContents,
-      Math.min(timeoutMs, SMART_TIMEOUT_MS)
-    );
-    if (smart.ok) {
-      return smart;
-    }
-    timeoutMs = Math.max(8_000, timeoutMs - (Date.now() - smartStartedAt));
-  }
 
   const startedAt = Date.now();
   const triedModels = new Set([primaryModel]);
@@ -520,7 +717,8 @@ async function callGeminiChat(env, systemPrompt, safeMessages, timeoutMs) {
     primaryModel,
     systemPrompt,
     geminiContents,
-    timeoutMs
+    timeoutMs,
+    fastVoice
   );
   if (firstAttempt.ok || firstAttempt.upstreamStatus !== 404) {
     return firstAttempt;
@@ -774,6 +972,8 @@ async function handleTtsRequest(request, env, headers, respond) {
       let message = "Voice synthesis request failed.";
       if (ttsResponse.status === 401 || ttsResponse.status === 403) {
         message = "ElevenLabs API key was rejected or lacks text-to-speech permission.";
+      } else if (ttsResponse.status === 402) {
+        message = "ElevenLabs quota exhausted or paid plan required (HTTP 402). Falling back to Android TTS.";
       } else if (ttsResponse.status === 404) {
         message = "Configured ElevenLabs voice ID was not found.";
       } else if (ttsResponse.status === 422) {

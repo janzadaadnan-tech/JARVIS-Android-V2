@@ -88,14 +88,21 @@ class JarvisApiClient {
     suspend fun sendChat(
         workerBaseUrl: String,
         history: List<ChatMessage>,
-        memoryContext: String? = null
+        memoryContext: String? = null,
+        language: String? = null,
+        fastVoice: Boolean = false
     ): ApiResult = withContext(Dispatchers.IO) {
         val safeBase = JarvisConfig.normalizeHttpsUrl(workerBaseUrl)
             ?.let { JarvisConfig.resolveWorkerUrl(it) }
             ?: return@withContext ApiResult.Error("Invalid backend URL. HTTPS is required.")
 
-        val payload = buildRequestPayload(history, memoryContext)
-            ?: return@withContext ApiResult.Error("No valid messages to send.")
+        val payload = buildRequestPayload(
+            history = history,
+            memoryContext = memoryContext,
+            language = language,
+            stream = false,
+            fastVoice = fastVoice
+        ) ?: return@withContext ApiResult.Error("No valid messages to send.")
         val payloadBytes = payload.toByteArray(Charsets.UTF_8)
 
         var connection: HttpURLConnection? = null
@@ -163,6 +170,129 @@ class JarvisApiClient {
         }
     }
 
+    /**
+     * Requests a streaming SSE reply from Worker POST /chat (with stream=true & fastVoice=true).
+     * Calls [onDelta] immediately as each chunk arrives so the UI and Android TTS can begin
+     * responding in ~2–4 seconds instead of waiting for the entire response.
+     * Seamlessly falls back to regular JSON parsing if the deployed Worker doesn't stream yet.
+     */
+    suspend fun sendChatStream(
+        workerBaseUrl: String,
+        history: List<ChatMessage>,
+        memoryContext: String? = null,
+        language: String? = null,
+        fastVoice: Boolean = true,
+        onDelta: (String) -> Unit
+    ): ApiResult = withContext(Dispatchers.IO) {
+        val safeBase = JarvisConfig.normalizeHttpsUrl(workerBaseUrl)
+            ?.let { JarvisConfig.resolveWorkerUrl(it) }
+            ?: return@withContext ApiResult.Error("Invalid backend URL. HTTPS is required.")
+
+        val payload = buildRequestPayload(
+            history = history,
+            memoryContext = memoryContext,
+            language = language,
+            stream = true,
+            fastVoice = fastVoice
+        ) ?: return@withContext ApiResult.Error("No valid messages to send.")
+        val payloadBytes = payload.toByteArray(Charsets.UTF_8)
+
+        var connection: HttpURLConnection? = null
+        try {
+            val endpoint = URL(safeBase + JarvisConfig.CHAT_ENDPOINT)
+            connection = (endpoint.openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = JarvisConfig.CONNECT_TIMEOUT_MS
+                readTimeout = JarvisConfig.READ_TIMEOUT_MS
+                doOutput = true
+                useCaches = false
+                setFixedLengthStreamingMode(payloadBytes.size)
+                setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                setRequestProperty("Accept", "text/event-stream, application/json")
+                setRequestProperty("User-Agent", USER_AGENT)
+            }
+
+            connection.outputStream.use { output ->
+                output.write(payloadBytes)
+                output.flush()
+            }
+
+            val code = connection.responseCode
+            val contentType = connection.contentType?.lowercase().orEmpty()
+            if (code in 200..299 && contentType.contains("text/event-stream")) {
+                val full = StringBuilder()
+                var streamError: String? = null
+                BufferedReader(InputStreamReader(connection.inputStream, Charsets.UTF_8)).use { reader ->
+                    while (true) {
+                        val line = reader.readLine() ?: break
+                        val trimmed = line.trim()
+                        if (!trimmed.startsWith("data:")) continue
+                        val event = parseSseDataLine(trimmed) ?: continue
+                        if (event.error != null) {
+                            streamError = event.error
+                            break
+                        }
+                        if (!event.delta.isNullOrEmpty()) {
+                            full.append(event.delta)
+                            onDelta(event.delta)
+                        }
+                        if (event.done && full.isEmpty() && !event.reply.isNullOrBlank()) {
+                            full.append(event.reply)
+                            onDelta(event.reply)
+                        }
+                    }
+                }
+                val finalReply = full.toString().trim()
+                return@withContext when {
+                    finalReply.isNotEmpty() -> ApiResult.Success(finalReply)
+                    streamError != null -> ApiResult.Error(streamError!!)
+                    else -> ApiResult.Error("Received an empty streaming response from JARVIS backend.")
+                }
+            }
+
+            val stream = if (code in 200..299) connection.inputStream else connection.errorStream
+            val bodyText = stream?.use { input ->
+                BufferedReader(InputStreamReader(input, Charsets.UTF_8)).readText()
+            }.orEmpty()
+            parseResponse(code, bodyText)
+        } catch (_: UnknownHostException) {
+            DiagnosticsLog.record("ChatStream", "DNS lookup failed / offline")
+            ApiResult.Error(
+                "No internet connection or backend unreachable. Check your connection and retry.",
+                isOffline = true
+            )
+        } catch (_: ConnectException) {
+            DiagnosticsLog.record("ChatStream", "Connection refused")
+            ApiResult.Error(
+                "Could not connect to JARVIS backend. Check your internet connection and retry.",
+                isOffline = true
+            )
+        } catch (_: NoRouteToHostException) {
+            DiagnosticsLog.record("ChatStream", "No route to host")
+            ApiResult.Error(
+                "Network route to JARVIS backend unavailable. Check your internet connection and retry.",
+                isOffline = true
+            )
+        } catch (_: SocketTimeoutException) {
+            DiagnosticsLog.record("ChatStream", "Request timed out")
+            ApiResult.Error("JARVIS backend timed out. Please tap Retry.")
+        } catch (e: SSLException) {
+            DiagnosticsLog.record("ChatStream", "SSL error: ${e.localizedMessage ?: "TLS"}")
+            ApiResult.Error(
+                "Secure SSL connection failed (${e.localizedMessage ?: "check your phone date & time or network proxy"}).",
+                isOffline = false
+            )
+        } catch (e: Exception) {
+            DiagnosticsLog.record("ChatStream", e.localizedMessage ?: e::class.java.simpleName)
+            ApiResult.Error(
+                "Unable to reach JARVIS backend: ${e.localizedMessage ?: "Network error"}",
+                isOffline = false
+            )
+        } finally {
+            connection?.disconnect()
+        }
+    }
+
     suspend fun synthesizeSpeech(
         workerBaseUrl: String,
         text: String,
@@ -182,8 +312,8 @@ class JarvisApiClient {
             val endpoint = URL(safeBase + JarvisConfig.TTS_ENDPOINT)
             connection = (endpoint.openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"
-                connectTimeout = 10_000
-                readTimeout = 22_000
+                connectTimeout = JarvisConfig.TTS_CONNECT_TIMEOUT_MS
+                readTimeout = JarvisConfig.TTS_READ_TIMEOUT_MS
                 doOutput = true
                 useCaches = false
                 setFixedLengthStreamingMode(payloadBytes.size)
@@ -469,9 +599,36 @@ class JarvisApiClient {
     companion object {
         private const val USER_AGENT = "JARVIS-Android-V2"
 
+        internal data class SseEvent(
+            val delta: String? = null,
+            val reply: String? = null,
+            val error: String? = null,
+            val done: Boolean = false
+        )
+
+        internal fun parseSseDataLine(line: String): SseEvent? {
+            val raw = line.trim().removePrefix("data:").trim()
+            if (raw.isEmpty()) return null
+            if (raw == "[DONE]") return SseEvent(done = true)
+            val json = try {
+                JSONObject(raw)
+            } catch (_: Exception) {
+                return null
+            }
+            val err = json.takeIf { !it.isNull("error") }?.optString("error")?.trim()?.takeIf { it.isNotEmpty() }
+            if (err != null) return SseEvent(error = err, done = true)
+            val delta = json.takeIf { !it.isNull("delta") }?.optString("delta")?.takeIf { it.isNotEmpty() }
+            val reply = json.takeIf { !it.isNull("reply") }?.optString("reply")?.trim()?.takeIf { it.isNotEmpty() }
+            val done = json.optBoolean("done", false)
+            return SseEvent(delta = delta, reply = reply, done = done)
+        }
+
         internal fun buildRequestPayload(
             history: List<ChatMessage>,
-            memoryContext: String?
+            memoryContext: String?,
+            language: String? = null,
+            stream: Boolean = false,
+            fastVoice: Boolean = false
         ): String? {
             val validMessages = history
                 .filter { !it.isError && it.content.isNotBlank() }
@@ -494,6 +651,18 @@ class JarvisApiClient {
                 val safeContext = memoryContext?.trim()?.take(JarvisConfig.MAX_MEMORY_CONTEXT_LENGTH)
                 if (!safeContext.isNullOrEmpty()) {
                     put("memoryContext", safeContext)
+                }
+                val safeLang = language?.trim()?.lowercase()?.takeIf {
+                    it in setOf("en", "ur", "hi", "roman-ur", "auto")
+                }
+                if (safeLang != null) {
+                    put("language", safeLang)
+                }
+                if (stream) {
+                    put("stream", true)
+                }
+                if (fastVoice) {
+                    put("fastVoice", true)
                 }
             }.toString()
         }
@@ -705,18 +874,33 @@ class JarvisApiClient {
             } else {
                 null
             }
-            return when (httpCode) {
-                404 -> TtsResult.Error(
+            val upstreamStatus = if (json != null && json.has("status") && !json.isNull("status")) {
+                json.optInt("status", 0).takeIf { it > 0 }
+            } else {
+                null
+            }
+            return when {
+                httpCode == 404 -> TtsResult.Error(
                     "Your Cloudflare Worker doesn't have the /tts endpoint deployed yet — using Android TTS fallback.",
                     notConfigured = true
                 )
-                503 -> TtsResult.Error(
+                httpCode == 503 -> TtsResult.Error(
                     serverMsg ?: "ElevenLabs dynamic TTS isn't configured on the Worker yet — using Android TTS fallback.",
                     notConfigured = true
                 )
-                429 -> TtsResult.Error(serverMsg ?: "ElevenLabs rate limit reached — using Android TTS fallback.")
-                504 -> TtsResult.Error(serverMsg ?: "ElevenLabs TTS timed out — using Android TTS fallback.")
-                else -> TtsResult.Error(serverMsg ?: "ElevenLabs TTS failed (HTTP $httpCode) — using Android TTS fallback.")
+                httpCode == 402 || upstreamStatus == 402 -> TtsResult.Error(
+                    "ElevenLabs quota exhausted / paid plan required (HTTP 402) — using instant Android TTS fallback.",
+                    notConfigured = true
+                )
+                httpCode == 429 || upstreamStatus == 429 -> TtsResult.Error(
+                    serverMsg ?: "ElevenLabs rate limit reached — using Android TTS fallback."
+                )
+                httpCode == 504 -> TtsResult.Error(
+                    serverMsg ?: "ElevenLabs TTS timed out — using Android TTS fallback."
+                )
+                else -> TtsResult.Error(
+                    serverMsg ?: "ElevenLabs TTS failed (HTTP $httpCode) — using Android TTS fallback."
+                )
             }
         }
 

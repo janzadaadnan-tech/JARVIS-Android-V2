@@ -273,16 +273,22 @@ class ContinuousListeningService : Service() {
                     recognizer?.cancel()
                 }
 
-                val listenLang = if (awaitingCommand) activeLanguageCode else "en-US"
+                val rawLang = if (awaitingCommand) activeLanguageCode else "en-US"
+                val listenLang = when (rawLang.lowercase()) {
+                    "auto", "" -> "en-US"
+                    "ur-latn", "roman-ur" -> "ur-PK"
+                    else -> rawLang
+                }
                 val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
                     putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
                     putExtra(RecognizerIntent.EXTRA_LANGUAGE, listenLang)
                     putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, listenLang)
+                    putExtra(RecognizerIntent.EXTRA_ONLY_RETURN_LANGUAGE_PREFERENCE, false)
                     putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
                     putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
                     // Do NOT force EXTRA_PREFER_OFFLINE=true: devices without downloaded en-US pack fail silently.
-                    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, if (awaitingCommand) 2_200L else 1_200L)
-                    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, if (awaitingCommand) 1_600L else 900L)
+                    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, if (awaitingCommand) 1_200L else 1_100L)
+                    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, if (awaitingCommand) 800L else 800L)
                 }
 
                 if (awaitingCommand) {

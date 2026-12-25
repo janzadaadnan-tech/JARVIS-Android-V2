@@ -68,6 +68,7 @@ import com.jarvis.assistant.update.ReleaseInfo
 import com.jarvis.assistant.vision.VisionCaptureHelper
 import com.jarvis.assistant.voice.ContinuousListeningService
 import com.jarvis.assistant.voice.CustomVoiceCatalog
+import com.jarvis.assistant.voice.LanguageDetector
 import com.jarvis.assistant.voice.ListeningState
 import com.jarvis.assistant.voice.PendingVoiceCommand
 import com.jarvis.assistant.voice.VoiceAssistantManager
@@ -223,6 +224,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     private var lastFailedPrompt: String? = null
     private var pendingCommandAfterPermission: ParsedCommand? = null
     private var lastHealthStatus: HealthStatus = HealthStatus(reachable = false)
+    private var lastDetectedConversationLanguage: VoiceLanguage? = null
 
     init {
         ReminderScheduler.ensureNotificationChannel(application)
@@ -507,9 +509,10 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         val context = getApplication<Application>()
         if (enable) {
             val s = _uiState.value.settings
+            val sttTag = LanguageDetector.speechRecognizerTag(s.voiceLanguage, lastDetectedConversationLanguage)
             ContinuousListeningService.start(
                 context = context,
-                languageCode = s.voiceLanguage.code,
+                languageCode = sttTag,
                 wakeWordEnabled = s.wakeWordEnabled,
                 soundFeedbackEnabled = s.wakeSoundFeedbackEnabled
             )
@@ -558,9 +561,10 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
             showBanner("Grant Microphone permission first to restart Hands-Free Mode.")
             return
         }
+        val sttTag = LanguageDetector.speechRecognizerTag(s.voiceLanguage, lastDetectedConversationLanguage)
         ContinuousListeningService.restart(
             context = context,
-            languageCode = s.voiceLanguage.code,
+            languageCode = sttTag,
             wakeWordEnabled = s.wakeWordEnabled,
             soundFeedbackEnabled = s.wakeSoundFeedbackEnabled
         )
@@ -616,6 +620,15 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     fun submitUserMessage(rawText: String, skipUserEcho: Boolean = false) {
         val text = rawText.trim()
         if (text.isEmpty()) return
+
+        val selectedLang = _uiState.value.settings.voiceLanguage
+        val resolvedLang = LanguageDetector.resolveConversationLanguage(
+            selected = selectedLang,
+            inputText = text,
+            previousDetected = lastDetectedConversationLanguage
+        )
+        lastDetectedConversationLanguage = resolvedLang
+        voiceManager.setLastDetectedLanguage(resolvedLang)
 
         if (!skipUserEcho) {
             appendMessage(ChatMessage(role = ChatRole.USER, content = text))
@@ -1019,6 +1032,15 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
 
     private fun sendToAiBackend(userPrompt: String) {
         val currentState = _uiState.value
+        val selectedLang = currentState.settings.voiceLanguage
+        val resolvedLang = LanguageDetector.resolveConversationLanguage(
+            selected = selectedLang,
+            inputText = userPrompt,
+            previousDetected = lastDetectedConversationLanguage
+        )
+        lastDetectedConversationLanguage = resolvedLang
+        voiceManager.setLastDetectedLanguage(resolvedLang)
+        val apiLanguageHint = LanguageDetector.apiLanguageHint(selectedLang, resolvedLang)
 
         _uiState.update {
             it.copy(
@@ -1032,8 +1054,81 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
             .joinToString("\n") { "- [${it.category.label}] ${it.content}" }
             .takeIf { it.isNotBlank() }
 
+        val shouldSpeak = currentState.settings.voiceOutputEnabled
+        val canStreamTts = shouldSpeak && voiceManager.canStreamWithInstantTts()
+
         viewModelScope.launch {
-            when (val result = apiClient.sendChat(currentState.settings.workerUrl, historySnapshot, memoryContext)) {
+            var streamingMsgId: String? = null
+            val accumulated = StringBuilder()
+            val pendingSpeech = StringBuilder()
+            var anySpeechEnqueued = false
+            val sentenceBreakRegex = Regex("""[.!?؟۔।]\s+|\n+""")
+
+            fun flushCompleteSentences(forceAll: Boolean = false) {
+                if (!canStreamTts || streamingMsgId == null) return
+                while (true) {
+                    val current = pendingSpeech.toString()
+                    val match = sentenceBreakRegex.find(current)
+                    if (match != null) {
+                        val endIdx = match.range.last + 1
+                        val sentence = current.substring(0, endIdx).trim()
+                        pendingSpeech.delete(0, endIdx)
+                        if (sentence.isNotEmpty()) {
+                            voiceManager.enqueueStreamSentence(sentence, resolvedLang, streamingMsgId)
+                            anySpeechEnqueued = true
+                        }
+                    } else if (forceAll) {
+                        val tail = current.trim()
+                        pendingSpeech.setLength(0)
+                        if (tail.isNotEmpty()) {
+                            voiceManager.enqueueStreamSentence(tail, resolvedLang, streamingMsgId)
+                            anySpeechEnqueued = true
+                        }
+                        break
+                    } else {
+                        break
+                    }
+                }
+            }
+
+            val result = apiClient.sendChatStream(
+                workerBaseUrl = currentState.settings.workerUrl,
+                history = historySnapshot,
+                memoryContext = memoryContext,
+                language = apiLanguageHint,
+                fastVoice = true,
+                onDelta = { delta ->
+                    accumulated.append(delta)
+                    pendingSpeech.append(delta)
+                    val snapshot = accumulated.toString()
+                    viewModelScope.launch {
+                        if (streamingMsgId == null) {
+                            val newMsg = ChatMessage(
+                                role = ChatRole.ASSISTANT,
+                                content = snapshot,
+                                isError = false
+                            )
+                            streamingMsgId = newMsg.id
+                            appendMessageTransient(newMsg)
+                            _uiState.update {
+                                it.copy(
+                                    isProcessing = false,
+                                    backendReachable = true,
+                                    status = AssistantStatus.ONLINE
+                                )
+                            }
+                            if (canStreamTts) {
+                                voiceManager.beginStreamingSpeech(newMsg.id, resolvedLang)
+                            }
+                        } else {
+                            updateStreamingMessage(streamingMsgId!!, snapshot, persist = false)
+                        }
+                        flushCompleteSentences(forceAll = false)
+                    }
+                }
+            )
+
+            when (result) {
                 is ApiResult.Success -> {
                     lastFailedPrompt = null
                     _uiState.update {
@@ -1043,7 +1138,26 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                             status = AssistantStatus.ONLINE
                         )
                     }
-                    appendAssistantReply(result.reply)
+                    val activeMsgId = streamingMsgId
+                    if (activeMsgId != null) {
+                        updateStreamingMessage(activeMsgId, result.reply, persist = true)
+                        if (canStreamTts) {
+                            flushCompleteSentences(forceAll = true)
+                            if (!anySpeechEnqueued) {
+                                voiceManager.enqueueStreamSentence(result.reply, resolvedLang, activeMsgId)
+                            }
+                        } else if (shouldSpeak) {
+                            val replyLang = LanguageDetector.detect(result.reply) ?: resolvedLang
+                            voiceManager.speak(
+                                text = result.reply,
+                                language = replyLang,
+                                messageId = activeMsgId,
+                                notifyFallback = true
+                            )
+                        }
+                    } else {
+                        appendAssistantReply(result.reply, isError = false, speak = shouldSpeak)
+                    }
                 }
                 is ApiResult.Error -> {
                     lastFailedPrompt = userPrompt
@@ -1113,6 +1227,39 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                 }
             }.sortedByDescending { it.updatedAt }
             repo.saveSessions(updatedSessions)
+            state.copy(messages = newMessages, sessions = updatedSessions)
+        }
+    }
+
+    private fun appendMessageTransient(message: ChatMessage) {
+        _uiState.update { state ->
+            val newMessages = state.messages + message
+            val updatedSessions = state.sessions.map { session ->
+                if (session.id == state.activeSessionId) {
+                    session.copy(messages = newMessages, updatedAt = System.currentTimeMillis())
+                } else {
+                    session
+                }
+            }
+            state.copy(messages = newMessages, sessions = updatedSessions)
+        }
+    }
+
+    private fun updateStreamingMessage(messageId: String, newText: String, persist: Boolean) {
+        _uiState.update { state ->
+            val newMessages = state.messages.map { msg ->
+                if (msg.id == messageId) msg.copy(content = newText) else msg
+            }
+            val updatedSessions = state.sessions.map { session ->
+                if (session.id == state.activeSessionId) {
+                    session.copy(messages = newMessages, updatedAt = System.currentTimeMillis())
+                } else {
+                    session
+                }
+            }.sortedByDescending { it.updatedAt }
+            if (persist) {
+                repo.saveSessions(updatedSessions)
+            }
             state.copy(messages = newMessages, sessions = updatedSessions)
         }
     }
@@ -1439,12 +1586,16 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
             previous.wakeWordEnabled != next.wakeWordEnabled ||
             previous.wakeSoundFeedbackEnabled != next.wakeSoundFeedbackEnabled
         ) {
+            val sttTag = LanguageDetector.speechRecognizerTag(next.voiceLanguage, lastDetectedConversationLanguage)
             ContinuousListeningService.updatePreferences(
                 context = getApplication(),
-                languageCode = next.voiceLanguage.code,
+                languageCode = sttTag,
                 wakeWordEnabled = next.wakeWordEnabled,
                 soundFeedbackEnabled = next.wakeSoundFeedbackEnabled
             )
+        }
+        if (previous.workerUrl != next.workerUrl || (!previous.customVoiceEnabled && next.customVoiceEnabled)) {
+            voiceManager.resetDynamicTtsCooldown()
         }
         if (!previous.customVoiceEnabled && next.customVoiceEnabled) {
             pingBackendHealth()
@@ -1452,6 +1603,10 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun setVoiceLanguage(language: VoiceLanguage) {
+        if (language != VoiceLanguage.AUTO) {
+            lastDetectedConversationLanguage = language
+            voiceManager.setLastDetectedLanguage(language)
+        }
         updateSettings { it.copy(voiceLanguage = language) }
     }
 
@@ -1465,9 +1620,11 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     fun testVoice() {
         val lang = _uiState.value.settings.voiceLanguage
         val sample = when (lang) {
+            VoiceLanguage.AUTO -> "JARVIS voice system is online and ready in Auto mode."
             VoiceLanguage.EN_US -> "JARVIS voice system is online and ready."
-            VoiceLanguage.UR_PK -> "Assalam-o-Alaikum. JARVIS tayyar hai."
-            VoiceLanguage.HI_IN -> "Namaste. JARVIS aapki madad ke liye tayyar hai."
+            VoiceLanguage.UR_PK -> "السلام علیکم۔ جاروس آپ کی مدد کے لیے تیار ہے۔"
+            VoiceLanguage.ROMAN_URDU -> "Assalam-o-Alaikum. JARVIS aap ki madad ke liye tayyar hai."
+            VoiceLanguage.HI_IN -> "नमस्ते। जार्विस आपकी मदद के लिए तैयार है।"
         }
         voiceManager.speak(sample, lang, notifyFallback = true)
     }

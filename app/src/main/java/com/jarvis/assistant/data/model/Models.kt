@@ -59,11 +59,14 @@ data class ReminderItem(
 enum class VoiceLanguage(
     val code: String,
     val label: String,
-    val shortLabel: String
+    val shortLabel: String,
+    val apiCode: String
 ) {
-    EN_US("en-US", "English", "EN"),
-    UR_PK("ur-PK", "Urdu (Pakistan)", "UR"),
-    HI_IN("hi-IN", "Hindi", "HI")
+    AUTO("auto", "Auto Detect", "AUTO", "auto"),
+    EN_US("en-US", "English (US)", "EN", "en"),
+    UR_PK("ur-PK", "Urdu (Pakistan)", "UR", "ur"),
+    ROMAN_URDU("ur-Latn", "Roman Urdu", "ROM", "roman-ur"),
+    HI_IN("hi-IN", "Hindi (India)", "HI", "hi")
 }
 
 enum class AssistantStatus(val label: String) {

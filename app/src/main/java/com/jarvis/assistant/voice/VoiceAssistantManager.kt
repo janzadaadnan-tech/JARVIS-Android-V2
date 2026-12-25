@@ -1,9 +1,7 @@
 package com.jarvis.assistant.voice
 
-import android.Manifest
 import android.content.Context
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioManager
@@ -19,15 +17,9 @@ import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import androidx.annotation.RawRes
-import androidx.core.content.ContextCompat
 import com.jarvis.assistant.data.model.VoiceLanguage
 import com.jarvis.assistant.data.model.VoicePlaybackSource
 import com.jarvis.assistant.network.TtsResult
-import java.io.File
-import java.util.Locale
-import java.util.UUID
-import java.util.concurrent.atomic.AtomicInteger
-import kotlin.math.abs
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -38,6 +30,11 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
+import java.util.Locale
+import java.util.UUID
+import java.util.concurrent.atomic.AtomicInteger
+import kotlin.math.abs
 
 enum class VoiceSourcePlan {
     LOCAL_MP3,
@@ -111,6 +108,7 @@ class VoiceAssistantManager(
     val ttsAvailabilityNote: StateFlow<String?> = _ttsAvailabilityNote.asStateFlow()
 
     private var activeLanguage: VoiceLanguage = VoiceLanguage.EN_US
+    private var lastDetectedLanguage: VoiceLanguage? = null
     private var customVoiceEnabled: Boolean = true
     private var speechRate: Float = 1.0f
     private var speechPitch: Float = 1.0f
@@ -118,6 +116,10 @@ class VoiceAssistantManager(
     private var autoToneEnabled: Boolean = true
     private var lastSpokenStyle: VoiceStyle = VoiceStyle.PROFESSIONAL
     private var activeTtsUtteranceId: String? = null
+    private var dynamicTtsCooldownUntilMs: Long = 0L
+    private var pendingRecognitionFallbacks: ArrayDeque<String> = ArrayDeque()
+    private var streamPlaybackGeneration: Int = -1
+    private var streamUtteranceStarted: Boolean = false
     private var dynamicUnavailableReasonProvider: () -> String = {
         "ElevenLabs /tts is not configured or deployed on the Worker yet — using Android TTS fallback."
     }
@@ -233,6 +235,29 @@ class VoiceAssistantManager(
         dynamicUnavailableReasonProvider = provider
     }
 
+    fun setLastDetectedLanguage(language: VoiceLanguage?) {
+        lastDetectedLanguage = language
+    }
+
+    fun resetDynamicTtsCooldown() {
+        dynamicTtsCooldownUntilMs = 0L
+    }
+
+    fun isDynamicTtsCoolingDown(): Boolean =
+        System.currentTimeMillis() < dynamicTtsCooldownUntilMs
+
+    /**
+     * Returns true when replies should speak immediately via local Android TTS (allowing true
+     * sentence-by-sentence streaming as tokens arrive instead of waiting for the full reply + /tts HTTP call).
+     */
+    fun canStreamWithInstantTts(): Boolean {
+        if (!ttsReady) return false
+        val canAttemptDynamic = (dynamicTtsStyledProvider != null || dynamicTtsProvider != null) &&
+            isDynamicTtsAvailable() &&
+            !isDynamicTtsCoolingDown()
+        return !customVoiceEnabled || !canAttemptDynamic
+    }
+
     fun setVoiceStyle(style: VoiceStyle, autoDetect: Boolean = autoToneEnabled) {
         activeVoiceStyle = style
         autoToneEnabled = autoDetect
@@ -259,17 +284,41 @@ class VoiceAssistantManager(
         }
     }
 
-    private fun applyLanguageToTts(language: VoiceLanguage) {
+    private fun applyLanguageToTts(language: VoiceLanguage, textForScript: String = "") {
         val engine = tts ?: return
-        val locale = Locale.forLanguageTag(language.code)
-        val result = engine.setLanguage(locale)
-        if (result == TextToSpeech.LANG_MISSING_DATA || result == TextToSpeech.LANG_NOT_SUPPORTED) {
-            val baseResult = engine.setLanguage(Locale(locale.language))
-            if (baseResult == TextToSpeech.LANG_MISSING_DATA || baseResult == TextToSpeech.LANG_NOT_SUPPORTED) {
-                engine.setLanguage(Locale.US)
-                _ttsAvailabilityNote.value =
-                    "${language.label} voice pack isn't installed on this device; using English fallback."
+        val candidates = if (textForScript.isNotBlank()) {
+            LanguageDetector.resolveTtsLocaleChain(textForScript, language)
+        } else {
+            val tag = LanguageDetector.speechRecognizerTag(language, lastDetectedLanguage)
+            listOf(
+                Locale.forLanguageTag(tag),
+                Locale.forLanguageTag(tag.substringBefore('-')),
+                Locale.forLanguageTag("en-IN"),
+                Locale.US
+            )
+        }
+
+        for (candidate in candidates) {
+            val result = try {
+                engine.setLanguage(candidate)
+            } catch (_: Exception) {
+                TextToSpeech.LANG_NOT_SUPPORTED
             }
+            if (result != TextToSpeech.LANG_MISSING_DATA && result != TextToSpeech.LANG_NOT_SUPPORTED) {
+                if (candidate.language == "ur" || candidate.language == "hi") {
+                    _ttsAvailabilityNote.value = null
+                }
+                return
+            }
+        }
+
+        try {
+            engine.setLanguage(Locale.US)
+        } catch (_: Exception) {
+        }
+        if (language == VoiceLanguage.UR_PK || language == VoiceLanguage.HI_IN) {
+            _ttsAvailabilityNote.value =
+                "${language.label} voice pack isn't installed on this device; using closest available voice."
         }
     }
 
@@ -284,35 +333,45 @@ class VoiceAssistantManager(
                 return@post
             }
             activeLanguage = language
+            val primaryTag = LanguageDetector.speechRecognizerTag(language, lastDetectedLanguage)
+            pendingRecognitionFallbacks = ArrayDeque(LanguageDetector.speechRecognizerFallbackTags(primaryTag))
             _partialTranscript.value = ""
             _audioLevel.value = 0.08f
+            startRecognizerWithTag(primaryTag)
+        }
+    }
 
-            try {
-                if (speechRecognizer == null) {
-                    speechRecognizer = SpeechEngines.create(context.applicationContext)
-                    speechRecognizer?.setRecognitionListener(recognitionListener)
-                }
-
-                val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-                    putExtra(
-                        RecognizerIntent.EXTRA_LANGUAGE_MODEL,
-                        RecognizerIntent.LANGUAGE_MODEL_FREE_FORM
-                    )
-                    putExtra(RecognizerIntent.EXTRA_LANGUAGE, language.code)
-                    putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, language.code)
-                    putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-                    putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
-                }
-
-                requestAudioFocus()
-                _isListening.value = true
-                speechRecognizer?.startListening(intent)
-            } catch (e: Exception) {
-                abandonAudioFocus()
-                _isListening.value = false
-                _audioLevel.value = 0f
-                onVoiceError("Could not start microphone: ${e.localizedMessage ?: "Permission or service error"}")
+    private fun startRecognizerWithTag(languageTag: String) {
+        try {
+            if (speechRecognizer == null) {
+                speechRecognizer = SpeechRecognizer.createSpeechRecognizer(context.applicationContext)
+                speechRecognizer?.setRecognitionListener(recognitionListener)
             }
+
+            val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                putExtra(
+                    RecognizerIntent.EXTRA_LANGUAGE_MODEL,
+                    RecognizerIntent.LANGUAGE_MODEL_FREE_FORM
+                )
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE, languageTag)
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, languageTag)
+                putExtra(RecognizerIntent.EXTRA_ONLY_RETURN_LANGUAGE_PREFERENCE, false)
+                putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+                putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
+                // Tighter silence thresholds drastically cut post-speech lag (saves ~1.5-2.5s per turn).
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 400L)
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 750L)
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1_100L)
+            }
+
+            requestAudioFocus()
+            _isListening.value = true
+            speechRecognizer?.startListening(intent)
+        } catch (e: Exception) {
+            abandonAudioFocus()
+            _isListening.value = false
+            _audioLevel.value = 0f
+            onVoiceError("Could not start microphone: ${e.localizedMessage ?: "Permission or service error"}")
         }
     }
 
@@ -355,7 +414,9 @@ class VoiceAssistantManager(
 
         val resolvedStyle = resolveStyleForText(cleanText)
         lastSpokenStyle = resolvedStyle
-        val canAttemptDynamic = (dynamicTtsStyledProvider != null || dynamicTtsProvider != null) && isDynamicTtsAvailable()
+        val canAttemptDynamic = (dynamicTtsStyledProvider != null || dynamicTtsProvider != null) &&
+            isDynamicTtsAvailable() &&
+            !isDynamicTtsCoolingDown()
         val plan = VoiceSourceSelector.select(
             customVoiceEnabled = customVoiceEnabled,
             hasMatchingLocalClip = matchedClip != null,
@@ -393,13 +454,82 @@ class VoiceAssistantManager(
             VoiceSourcePlan.SYSTEM_TTS -> {
                 lastPlayedSource = VoicePlaybackSource.SYSTEM_TTS
                 if (customVoiceEnabled && matchedClip == null) {
-                    val reason = dynamicUnavailableReasonProvider()
+                    val reason = if (isDynamicTtsCoolingDown()) {
+                        "Using instant Android TTS (cloud voice temporarily unavailable)."
+                    } else {
+                        dynamicUnavailableReasonProvider()
+                    }
                     _ttsAvailabilityNote.value = reason
-                    if (notifyFallback) onVoiceError(reason)
+                    if (notifyFallback && !isDynamicTtsCoolingDown()) onVoiceError(reason)
                 } else if (!customVoiceEnabled) {
                     _ttsAvailabilityNote.value = null
                 }
                 speakWithTts(cleanText, language, messageId)
+            }
+        }
+    }
+
+    /**
+     * Begins a low-latency streaming Android TTS utterance session.
+     * Call [enqueueStreamSentence] as each sentence arrives from SSE streaming.
+     */
+    fun beginStreamingSpeech(messageId: String?, language: VoiceLanguage) {
+        if (!ttsReady) return
+        val gen = playbackGeneration.incrementAndGet()
+        streamPlaybackGeneration = gen
+        streamUtteranceStarted = false
+        lastMessageId = messageId
+        lastRawResId = null
+        lastDynamicAudioFile = null
+        lastPlayedSource = VoicePlaybackSource.SYSTEM_TTS
+        _hasReplayableAudio.value = true
+        mainHandler.post {
+            if (playbackGeneration.get() != gen) return@post
+            stopSpeakingInternal(bumpGeneration = false)
+            requestAudioFocus()
+            _activeMessageId.value = messageId
+            _activeSource.value = VoicePlaybackSource.SYSTEM_TTS
+            _ttsAvailabilityNote.value = if (customVoiceEnabled && isDynamicTtsCoolingDown()) {
+                "Using instant Android TTS (cloud voice temporarily unavailable)."
+            } else {
+                null
+            }
+        }
+    }
+
+    /**
+     * Queues a single completed sentence for immediate playback during SSE streaming.
+     * Uses script detection on the sentence itself so Urdu/Hindi/Roman Urdu speak accurately.
+     */
+    fun enqueueStreamSentence(sentence: String, language: VoiceLanguage, messageId: String?) {
+        val clean = sentence
+            .replace(Regex("[*_`#]+"), "")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+        if (clean.isEmpty() || !ttsReady) return
+        val expectedGen = streamPlaybackGeneration
+        mainHandler.post {
+            if (expectedGen == -1 || playbackGeneration.get() != expectedGen) return@post
+            try {
+                val style = resolveStyleForText(clean)
+                lastSpokenStyle = style
+                if (!streamUtteranceStarted) {
+                    lastText = clean
+                } else {
+                    lastText = (lastText + " " + clean).trim()
+                }
+                applyLanguageToTts(language, clean)
+                tts?.setSpeechRate(VoiceToneEngine.effectiveRate(speechRate, style))
+                tts?.setPitch(VoiceToneEngine.effectivePitch(speechPitch, style))
+                _activeMessageId.value = messageId
+                _activeSource.value = VoicePlaybackSource.SYSTEM_TTS
+                val utteranceId = UUID.randomUUID().toString()
+                activeTtsUtteranceId = utteranceId
+                val queueMode = if (!streamUtteranceStarted) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
+                streamUtteranceStarted = true
+                tts?.speak(clean, queueMode, null, utteranceId)
+            } catch (_: Exception) {
+                finishPlayback()
             }
         }
     }
@@ -501,12 +631,16 @@ class VoiceAssistantManager(
 
         val cappedText = text.take(com.jarvis.assistant.config.JarvisConfig.MAX_TTS_TEXT_LENGTH)
         val wasTruncated = text.length > cappedText.length
+        val ttsLangCode = when (language) {
+            VoiceLanguage.AUTO, VoiceLanguage.ROMAN_URDU -> LanguageDetector.ttsLanguageCode(cappedText, language)
+            else -> language.code
+        }
 
         dynamicTtsJob = ioScope.launch {
             val result = if (styledProvider != null) {
-                styledProvider(cappedText, language.code, styleForUtterance.apiValue)
+                styledProvider(cappedText, ttsLangCode, styleForUtterance.apiValue)
             } else {
-                plainProvider!!(cappedText, language.code)
+                plainProvider!!(cappedText, ttsLangCode)
             }
             if (playbackGeneration.get() != gen) return@launch
 
@@ -553,6 +687,11 @@ class VoiceAssistantManager(
                     }
                 }
                 is TtsResult.Error -> {
+                    if (result.notConfigured) {
+                        // Circuit breaker: avoid wasting ~1.5-2s on every single reply when Worker /tts
+                        // is missing, unconfigured, or out of quota (HTTP 402).
+                        dynamicTtsCooldownUntilMs = System.currentTimeMillis() + DYNAMIC_TTS_COOLDOWN_MS
+                    }
                     withContext(Dispatchers.Main) {
                         if (playbackGeneration.get() != gen) return@withContext
                         _isSynthesizing.value = false
@@ -755,7 +894,7 @@ class VoiceAssistantManager(
             stopSpeakingInternal(bumpGeneration = false)
             requestAudioFocus()
             try {
-                applyLanguageToTts(language)
+                applyLanguageToTts(language, cleanText)
                 tts?.setSpeechRate(VoiceToneEngine.effectiveRate(speechRate, lastSpokenStyle))
                 tts?.setPitch(VoiceToneEngine.effectivePitch(speechPitch, lastSpokenStyle))
                 _activeMessageId.value = messageId
@@ -920,6 +1059,25 @@ class VoiceAssistantManager(
         }
 
         override fun onError(error: Int) {
+            // If Android ASR doesn't support/have data for ur-PK or hi-IN (codes 12 / 13), retry
+            // automatically with fallback tag instead of crashing or showing "Voice input error (code 12)."
+            if ((error == ERROR_LANGUAGE_NOT_SUPPORTED || error == ERROR_LANGUAGE_UNAVAILABLE) &&
+                pendingRecognitionFallbacks.isNotEmpty()
+            ) {
+                val nextTag = pendingRecognitionFallbacks.removeFirst()
+                mainHandler.post {
+                    try {
+                        speechRecognizer?.cancel()
+                        speechRecognizer?.destroy()
+                    } catch (_: Exception) {
+                    } finally {
+                        speechRecognizer = null
+                    }
+                    startRecognizerWithTag(nextTag)
+                }
+                return
+            }
+
             _isListening.value = false
             _audioLevel.value = 0f
             abandonAudioFocus()
@@ -932,26 +1090,6 @@ class VoiceAssistantManager(
                     speechRecognizer = null
                 }
             }
-            if (error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS &&
-                ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
-                PackageManager.PERMISSION_GRANTED
-            ) {
-                try {
-                    speechRecognizer?.destroy()
-                } catch (_: Exception) {
-                } finally {
-                    speechRecognizer = null
-                }
-                onVoiceError(
-                    if (SpeechEngines.switchToNext(context.applicationContext)) {
-                        "That speech service refused. Switched to another one, tap the mic again."
-                    } else {
-                        "No speech service could use the microphone. Installed: " +
-                            SpeechEngines.installedNames(context.applicationContext)
-                    }
-                )
-                return
-            }
             val message = when (error) {
                 SpeechRecognizer.ERROR_AUDIO -> "Audio recording error."
                 SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "Microphone permission is required."
@@ -960,6 +1098,8 @@ class VoiceAssistantManager(
                 SpeechRecognizer.ERROR_NO_MATCH -> "I didn't catch that. Please try speaking again."
                 SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> "Voice engine was busy. Tap the mic to try again."
                 SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "No speech detected. Tap the mic and speak clearly."
+                ERROR_LANGUAGE_NOT_SUPPORTED -> "${activeLanguage.label} speech recognition isn't supported on this device."
+                ERROR_LANGUAGE_UNAVAILABLE -> "${activeLanguage.label} voice pack isn't downloaded on this device. Install it in Google Speech Services or switch to Auto."
                 SpeechRecognizer.ERROR_CLIENT -> return
                 else -> "Voice input error (code $error)."
             }
@@ -986,5 +1126,12 @@ class VoiceAssistantManager(
         }
 
         override fun onEvent(eventType: Int, params: Bundle?) = Unit
+    }
+
+    companion object {
+        private const val DYNAMIC_TTS_COOLDOWN_MS: Long = 10 * 60_000L
+        // SpeechRecognizer constants added in API 31 (use literals to stay clean on minSdk 23).
+        private const val ERROR_LANGUAGE_NOT_SUPPORTED = 12
+        private const val ERROR_LANGUAGE_UNAVAILABLE = 13
     }
 }

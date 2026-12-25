@@ -10,8 +10,10 @@ object JarvisConfig {
     const val VISION_ENDPOINT: String = "/vision"
     const val INTEL_ENDPOINT: String = "/intel"
 
-    const val CONNECT_TIMEOUT_MS: Int = 15_000
-    const val READ_TIMEOUT_MS: Int = 40_000
+    const val CONNECT_TIMEOUT_MS: Int = 8_000
+    const val READ_TIMEOUT_MS: Int = 28_000
+    const val TTS_CONNECT_TIMEOUT_MS: Int = 6_000
+    const val TTS_READ_TIMEOUT_MS: Int = 12_000
     const val MAX_HISTORY_MESSAGES: Int = 20
     const val MAX_MESSAGE_LENGTH: Int = 8_000
     const val MAX_MEMORY_CONTEXT_LENGTH: Int = 1_500
