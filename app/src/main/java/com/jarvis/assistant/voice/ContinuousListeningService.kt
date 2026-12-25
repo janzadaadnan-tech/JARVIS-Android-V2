@@ -10,8 +10,6 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
-import android.media.AudioAttributes
-import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.media.ToneGenerator
 import android.os.Build
@@ -59,7 +57,6 @@ class ContinuousListeningService : Service() {
     private val handler = Handler(Looper.getMainLooper())
     private val stateMachine = HandsFreeStateMachine()
     private var audioManager: AudioManager? = null
-    private var audioFocusRequest: AudioFocusRequest? = null
     private var recognizer: SpeechRecognizer? = null
     private var offlineWake: OfflineWakeWordDetector? = null
     private var wakeLock: PowerManager.WakeLock? = null
@@ -76,22 +73,6 @@ class ContinuousListeningService : Service() {
     private var savedNotificationMuted = false
     private var savedSystemMuted = false
     private var streamsMutedByUs = false
-
-    private val audioFocusListener = AudioManager.OnAudioFocusChangeListener { change ->
-        when (change) {
-            AudioManager.AUDIOFOCUS_LOSS,
-            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
-                if (stateMachine.state == ListeningState.IDLE || stateMachine.state == ListeningState.LISTENING) {
-                    pauseRecognizerForExternalAudio()
-                }
-            }
-            AudioManager.AUDIOFOCUS_GAIN -> {
-                if (!isStopping && wakeWordEnabled && !externalTtsSpeaking && !externalManualMicActive) {
-                    scheduleRestart(450L)
-                }
-            }
-        }
-    }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -275,7 +256,8 @@ class ContinuousListeningService : Service() {
             } else {
                 restoreSystemStreams()
                 acquireShortWakeLock()
-                requestAssistantAudioFocus()
+                // No audio focus here: SpeechRecognizer takes focus itself, and reacting to that
+                // loss cancelled and restarted it in a loop (repeated beeps, nothing heard).
             }
 
             try {
@@ -382,7 +364,6 @@ class ContinuousListeningService : Service() {
         handler.removeCallbacks(partialWakeCommitRunnable)
         pendingPartialWake = false
         _isAwakeForCommand.value = false
-        abandonAssistantAudioFocus()
         releaseWakeLock()
         stateMachine.returnToIdle()
         publishState(stateMachine.state)
@@ -659,36 +640,6 @@ class ContinuousListeningService : Service() {
         }
     }
 
-    private fun requestAssistantAudioFocus() {
-        val am = audioManager ?: return
-        try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                val attrs = AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_ASSISTANT)
-                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                    .build()
-                val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
-                    .setAudioAttributes(attrs)
-                    .setOnAudioFocusChangeListener(audioFocusListener)
-                    .build()
-                audioFocusRequest = req
-                am.requestAudioFocus(req)
-            }
-        } catch (_: Exception) {
-        }
-    }
-
-    private fun abandonAssistantAudioFocus() {
-        val am = audioManager ?: return
-        try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                audioFocusRequest?.let { am.abandonAudioFocusRequest(it) }
-                audioFocusRequest = null
-            }
-        } catch (_: Exception) {
-        }
-    }
-
     private fun acquireShortWakeLock() {
         try {
             if (wakeLock == null) {
@@ -820,7 +771,6 @@ class ContinuousListeningService : Service() {
         isStopping = true
         handler.removeCallbacksAndMessages(null)
         restoreSystemStreams()
-        abandonAssistantAudioFocus()
         releaseWakeLock()
         destroySpeechRecognizer()
         offlineWake?.release()
