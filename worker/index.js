@@ -105,7 +105,7 @@ export default {
         provider: chatProvider,
         ttsConfigured: (hasElevenKey && hasValidVoiceId) || azureConfig(env) !== null,
         ttsVoiceId: effectiveVoiceId,
-        ttsVoiceProfile: effectiveVoiceId === DEFAULT_ELEVENLABS_VOICE_ID ? "bunty" : "custom",
+        ttsVoiceProfile: effectiveVoiceId === DEFAULT_ELEVENLABS_VOICE_ID ? "adam" : "custom",
         ttsModelId: safeElevenLabsModelId(env),
         visionConfigured: Boolean(env.GEMINI_API_KEY),
         weatherConfigured: true,
@@ -1007,8 +1007,8 @@ const MAX_TTS_BODY_BYTES = 8_000;
 const MAX_TTS_TEXT_LENGTH = 1_200;
 const TTS_TIMEOUT_MS = 20_000;
 const SAFE_VOICE_ID_PATTERN = /^[a-zA-Z0-9_-]{8,64}$/;
-const DEFAULT_ELEVENLABS_VOICE_ID = "7b9mYhmnp0y2qSH1FnBL";
-const LEGACY_ADAM_VOICE_ID = "pNInz6obpgDQGcFmaJgB";
+const DEFAULT_ELEVENLABS_VOICE_ID = "pNInz6obpgDQGcFmaJgB";
+const REMOVED_BUNTY_VOICE_ID = "7b9mYhmnp0y2qSH1FnBL";
 const SAFE_MODEL_ID_PATTERN = /^[a-zA-Z0-9._-]{3,64}$/;
 const DEFAULT_ELEVENLABS_MODEL_ID = "eleven_multilingual_v2";
 const ALLOWED_LANG_CODES = new Set(["en", "ur", "hi"]);
@@ -1017,8 +1017,8 @@ function resolveElevenLabsVoiceId(env) {
   const raw = typeof env?.ELEVENLABS_VOICE_ID === "string"
     ? env.ELEVENLABS_VOICE_ID.trim().replace(/^["']|["']$/g, "").trim()
     : "";
-  // Always use the confirmed Bunty voice ID when unset or still pointing to the legacy Adam voice.
-  if (!raw || raw === LEGACY_ADAM_VOICE_ID) {
+  // Always restore the original ElevenLabs Adam voice when unset or still pointing to the removed Bunty voice ID.
+  if (!raw || raw === REMOVED_BUNTY_VOICE_ID) {
     return DEFAULT_ELEVENLABS_VOICE_ID;
   }
   return raw;
@@ -1290,7 +1290,7 @@ async function handleTtsRequest(request, env, headers, respond) {
       if (
         detailText &&
         upstreamDetail?.code !== "api_key_id_used_as_api_key" &&
-        (ttsResponse.status === 400 || ttsResponse.status === 404 || ttsResponse.status === 422)
+        (ttsResponse.status === 400 || ttsResponse.status === 402 || ttsResponse.status === 404 || ttsResponse.status === 422)
       ) {
         message = `${message} (${detailText})`;
       }

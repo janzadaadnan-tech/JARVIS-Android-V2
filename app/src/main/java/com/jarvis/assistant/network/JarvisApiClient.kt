@@ -1061,10 +1061,15 @@ class JarvisApiClient {
                     serverMsg ?: "ElevenLabs API key was rejected or lacks text-to-speech permission — using Android TTS fallback.",
                     notConfigured = true
                 )
-                httpCode == 402 || upstreamStatus == 402 -> TtsResult.Error(
-                    "ElevenLabs quota exhausted / paid plan required (HTTP 402) — using instant Android TTS fallback.",
-                    notConfigured = true
-                )
+                httpCode == 402 || upstreamStatus == 402 -> {
+                    val msg = when {
+                        serverMsg == null ->
+                            "ElevenLabs quota exhausted / paid plan required (HTTP 402) — using instant Android TTS fallback."
+                        serverMsg.contains("402") -> serverMsg
+                        else -> "ElevenLabs HTTP 402: $serverMsg"
+                    }
+                    TtsResult.Error(msg, notConfigured = true)
+                }
                 httpCode == 429 || upstreamStatus == 429 -> TtsResult.Error(
                     serverMsg ?: "ElevenLabs rate limit reached — using Android TTS fallback."
                 )

@@ -2,11 +2,11 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import worker from "./index.js";
 
-const BUNTY_VOICE_ID = "7b9mYhmnp0y2qSH1FnBL";
-const LEGACY_ADAM_VOICE_ID = "pNInz6obpgDQGcFmaJgB";
+const ADAM_VOICE_ID = "pNInz6obpgDQGcFmaJgB";
+const REMOVED_BUNTY_VOICE_ID = "7b9mYhmnp0y2qSH1FnBL";
 const FAKE_SECRET_KEY = "sk_test_secret_never_leak_9999";
 
-function ttsRequest(body, ip = "10.10.0.1") {
+function ttsRequest(body, ip = "10.20.0.1") {
   return new Request("https://example.workers.dev/tts", {
     method: "POST",
     headers: {
@@ -25,7 +25,7 @@ function makeFakeMp3Response() {
   });
 }
 
-test("POST /tts defaults to confirmed Bunty voice ID when ELEVENLABS_VOICE_ID is unset or empty", async () => {
+test("POST /tts defaults to original Adam voice ID when ELEVENLABS_VOICE_ID is unset or empty", async () => {
   const origFetch = globalThis.fetch;
   const calls = [];
   try {
@@ -40,7 +40,7 @@ test("POST /tts defaults to confirmed Bunty voice ID when ELEVENLABS_VOICE_ID is
       if (voiceVal !== undefined) env.ELEVENLABS_VOICE_ID = voiceVal;
 
       const res = await worker.fetch(
-        ttsRequest({ text: "Hello from JARVIS" }, `10.10.1.${idx + 1}`),
+        ttsRequest({ text: "Hello from JARVIS Adam voice" }, `10.20.1.${idx + 1}`),
         env
       );
       assert.equal(res.status, 200);
@@ -48,8 +48,8 @@ test("POST /tts defaults to confirmed Bunty voice ID when ELEVENLABS_VOICE_ID is
       assert.equal(res.headers.get("X-Voice-Source"), "elevenlabs-dynamic");
       assert.equal(calls.length, 1);
       assert.ok(
-        calls[0].url.includes(`https://api.elevenlabs.io/v1/text-to-speech/${BUNTY_VOICE_ID}`),
-        `Expected Bunty voice URL, got: ${calls[0].url}`
+        calls[0].url.includes(`https://api.elevenlabs.io/v1/text-to-speech/${ADAM_VOICE_ID}`),
+        `Expected Adam voice URL, got: ${calls[0].url}`
       );
       assert.equal(calls[0].init.headers["xi-api-key"], FAKE_SECRET_KEY);
       const buf = new Uint8Array(await res.arrayBuffer());
@@ -60,7 +60,7 @@ test("POST /tts defaults to confirmed Bunty voice ID when ELEVENLABS_VOICE_ID is
   }
 });
 
-test("POST /tts automatically replaces legacy Adam voice ID with Bunty voice ID", async () => {
+test("POST /tts automatically replaces removed Bunty voice ID with Adam voice ID", async () => {
   const origFetch = globalThis.fetch;
   const calls = [];
   try {
@@ -70,36 +70,36 @@ test("POST /tts automatically replaces legacy Adam voice ID with Bunty voice ID"
     };
 
     const res = await worker.fetch(
-      ttsRequest({ text: "Override Adam test" }, "10.10.2.1"),
+      ttsRequest({ text: "Override Bunty test" }, "10.20.2.1"),
       {
         ELEVENLABS_API_KEY: FAKE_SECRET_KEY,
-        ELEVENLABS_VOICE_ID: LEGACY_ADAM_VOICE_ID
+        ELEVENLABS_VOICE_ID: REMOVED_BUNTY_VOICE_ID
       }
     );
     assert.equal(res.status, 200);
     assert.equal(res.headers.get("X-Voice-Source"), "elevenlabs-dynamic");
     assert.equal(calls.length, 1);
-    assert.ok(calls[0].url.includes(`/v1/text-to-speech/${BUNTY_VOICE_ID}`));
-    assert.ok(!calls[0].url.includes(LEGACY_ADAM_VOICE_ID));
+    assert.ok(calls[0].url.includes(`/v1/text-to-speech/${ADAM_VOICE_ID}`));
+    assert.ok(!calls[0].url.includes(REMOVED_BUNTY_VOICE_ID));
   } finally {
     globalThis.fetch = origFetch;
   }
 });
 
-test("GET /health reports Bunty voice profile and never leaks ELEVENLABS_API_KEY", async () => {
+test("GET /health reports Adam voice profile and never leaks ELEVENLABS_API_KEY", async () => {
   const reqDefault = new Request("https://example.workers.dev/health", { method: "GET" });
   const resDefault = await worker.fetch(reqDefault, {
     GEMINI_API_KEY: "dummy-gemini",
     ELEVENLABS_API_KEY: FAKE_SECRET_KEY,
-    ELEVENLABS_VOICE_ID: LEGACY_ADAM_VOICE_ID
+    ELEVENLABS_VOICE_ID: REMOVED_BUNTY_VOICE_ID
   });
   const textDefault = await resDefault.text();
   assert.equal(resDefault.status, 200);
   assert.ok(!textDefault.includes(FAKE_SECRET_KEY), "Secret API key must never appear in /health response");
   const jsonDefault = JSON.parse(textDefault);
   assert.equal(jsonDefault.ttsConfigured, true);
-  assert.equal(jsonDefault.ttsVoiceId, BUNTY_VOICE_ID);
-  assert.equal(jsonDefault.ttsVoiceProfile, "bunty");
+  assert.equal(jsonDefault.ttsVoiceId, ADAM_VOICE_ID);
+  assert.equal(jsonDefault.ttsVoiceProfile, "adam");
 
   const customVoiceId = "CustomVoice12345678";
   const resCustom = await worker.fetch(reqDefault, {
@@ -122,7 +122,7 @@ test("POST /tts maps upstream 401/403 cleanly without leaking API key", async ()
       });
 
     const res = await worker.fetch(
-      ttsRequest({ text: "Auth failure check" }, "10.10.3.1"),
+      ttsRequest({ text: "Auth failure check" }, "10.20.3.1"),
       { ELEVENLABS_API_KEY: FAKE_SECRET_KEY }
     );
     const bodyText = await res.text();
@@ -153,16 +153,16 @@ test("POST /tts strips accidental quotes, validates model ID, and scrubs secrets
     };
 
     const res = await worker.fetch(
-      ttsRequest({ text: "Sanitize 400 check" }, "10.10.4.1"),
+      ttsRequest({ text: "Sanitize 400 check" }, "10.20.4.1"),
       {
         ELEVENLABS_API_KEY: FAKE_SECRET_KEY,
-        ELEVENLABS_VOICE_ID: ` "${BUNTY_VOICE_ID}" `,
+        ELEVENLABS_VOICE_ID: ` "${ADAM_VOICE_ID}" `,
         ELEVENLABS_MODEL_ID: "bad model id!!"
       }
     );
     const bodyText = await res.text();
     assert.equal(res.status, 502);
-    assert.ok(calls[0].url.includes(`/v1/text-to-speech/${BUNTY_VOICE_ID}`));
+    assert.ok(calls[0].url.includes(`/v1/text-to-speech/${ADAM_VOICE_ID}`));
     assert.equal(calls[0].body.model_id, "eleven_multilingual_v2");
     assert.ok(!bodyText.includes(FAKE_SECRET_KEY), "Secret API key must be scrubbed from upstream error detail");
     const json = JSON.parse(bodyText);
@@ -190,7 +190,7 @@ test("POST /tts maps api_key_id_used_as_api_key to actionable fix message", asyn
       );
 
     const res = await worker.fetch(
-      ttsRequest({ text: "Key ID error test" }, "10.10.5.1"),
+      ttsRequest({ text: "Key ID error test" }, "10.20.5.1"),
       { ELEVENLABS_API_KEY: "not_an_sk_key_id" }
     );
     const json = await res.json();
@@ -204,4 +204,30 @@ test("POST /tts maps api_key_id_used_as_api_key to actionable fix message", asyn
   }
 });
 
+test("POST /tts forwards sanitized detail on HTTP 402 payment_required errors", async () => {
+  const origFetch = globalThis.fetch;
+  try {
+    globalThis.fetch = async () =>
+      new Response(
+        JSON.stringify({
+          detail: {
+            status: "payment_required",
+            message: "Free users cannot use library voices via the API."
+          }
+        }),
+        { status: 402, headers: { "Content-Type": "application/json" } }
+      );
 
+    const res = await worker.fetch(
+      ttsRequest({ text: "Payment required detail test" }, "10.20.6.1"),
+      { ELEVENLABS_API_KEY: FAKE_SECRET_KEY }
+    );
+    const json = await res.json();
+    assert.equal(res.status, 502);
+    assert.equal(json.status, 402);
+    assert.equal(json.code, "payment_required");
+    assert.ok(json.error.includes("library voices"));
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});

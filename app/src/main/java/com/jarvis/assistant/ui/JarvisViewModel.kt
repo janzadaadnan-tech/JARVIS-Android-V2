@@ -615,7 +615,11 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                             TacticalAlertManager.postSystemNotificationIfAllowed(app, fresh)
                             showBanner("${fresh.title}: ${fresh.message}")
                             if (s.settings.voiceOutputEnabled) {
-                                voiceManager.speak(text = "Sir, alert. ${fresh.title}.", language = s.settings.voiceLanguage)
+                                voiceManager.speak(
+                                    text = "Sir, alert. ${fresh.title}.",
+                                    language = s.settings.voiceLanguage,
+                                    allowLocalClipMatch = false
+                                )
                             }
                         }
                     }
@@ -655,7 +659,8 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                     val text = items.joinToString(". ")
                     voiceManager.speak(
                         text = text,
-                        language = LanguageDetector.detect(text) ?: _uiState.value.settings.voiceLanguage
+                        language = LanguageDetector.detect(text) ?: _uiState.value.settings.voiceLanguage,
+                        allowLocalClipMatch = false
                     )
                 } else {
                     showBanner(items.first())
@@ -1516,8 +1521,9 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                 text = msg.content,
                 language = replyLang,
                 messageId = msg.id,
-                clipKey = msg.audioClipKey,
-                notifyFallback = true
+                clipKey = null,
+                notifyFallback = true,
+                allowLocalClipMatch = false
             )
         }
     }
