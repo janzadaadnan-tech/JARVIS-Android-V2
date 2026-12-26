@@ -63,6 +63,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
@@ -123,6 +124,7 @@ class MainActivity : ComponentActivity() {
                         onOAuthCallbackConsumed = { pendingOAuthCallbackUri.value = null }
                     )
                     VoiceAvatarOverlay(
+                        workerUrl = state.settings.workerUrl,
                         status = state.status,
                         isListening = state.isListening || state.wakeWordAwake,
                         isThinking = state.isProcessing,
@@ -414,7 +416,7 @@ private fun JarvisRootApp(
                                 vm.selectTab(tab)
                             },
                             icon = { Icon(icon, contentDescription = tab.label) },
-                            label = { Text(tab.label, style = MaterialTheme.typography.labelSmall, maxLines = 1) },
+                            label = { Text(tab.label, style = MaterialTheme.typography.labelSmall, fontSize = 10.sp, maxLines = 1, softWrap = false) },
                             colors = NavigationBarItemDefaults.colors(
                                 selectedIconColor = JarvisCyan,
                                 selectedTextColor = JarvisCyan,

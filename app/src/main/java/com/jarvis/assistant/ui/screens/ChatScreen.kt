@@ -77,6 +77,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import com.jarvis.assistant.ui.components.AvatarPortrait
 import com.jarvis.assistant.ui.components.HudSounds
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
@@ -96,7 +97,6 @@ import com.jarvis.assistant.data.model.VoiceLanguage
 import com.jarvis.assistant.data.model.VoicePlaybackSource
 import com.jarvis.assistant.ui.CommandCenterSection
 import com.jarvis.assistant.ui.JarvisUiState
-import com.jarvis.assistant.ui.components.FemaleAvatarVisualizer
 import com.jarvis.assistant.ui.components.HudTelemetryStrip
 import com.jarvis.assistant.ui.components.VoiceStyleBadge
 import com.jarvis.assistant.ui.components.VoiceWaveform
@@ -161,7 +161,7 @@ fun ChatScreen(
     // Offset for top hero items inside the unified LazyColumn
     val topHeroItemCount = if (!isImeVisible) 4 else 0
     LaunchedEffect(state.messages.size, isImeVisible) {
-        if (state.messages.isNotEmpty()) {
+        if (state.messages.size > 1) {
             val targetIndex = topHeroItemCount + state.messages.lastIndex
             listState.animateScrollToItem(targetIndex)
         }
@@ -381,18 +381,16 @@ fun ChatScreen(
         ) {
             if (!isImeVisible) {
                 item(key = "avatar_top") {
-                    Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                        FemaleAvatarVisualizer(
-                            status = state.status,
-                            isListening = state.isListening,
-                            isThinking = state.isProcessing,
-                            isSpeaking = state.isSpeaking,
-                            audioLevel = state.audioLevel,
-                            avatarSize = 170.dp,
-                            onClick = onMicClick,
-                            modifier = Modifier.testTag("female_avatar_main_visualizer")
-                        )
-                    }
+                    AvatarPortrait(
+                        workerUrl = state.settings.workerUrl,
+                        status = state.status,
+                        isListening = state.isListening,
+                        isThinking = state.isProcessing,
+                        isSpeaking = state.isSpeaking,
+                        audioLevel = state.audioLevel,
+                        height = 400.dp,
+                        onClick = onMicClick
+                    )
                 }
                 item(key = "hero_orb_card") {
                     Surface(

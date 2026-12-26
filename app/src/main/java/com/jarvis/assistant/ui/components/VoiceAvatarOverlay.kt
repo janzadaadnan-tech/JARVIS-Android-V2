@@ -11,6 +11,8 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -35,6 +37,7 @@ import kotlinx.coroutines.delay
 /** Full-screen avatar while you talk to JARVIS or it answers. "Show chat" hides it for that turn. */
 @Composable
 fun VoiceAvatarOverlay(
+    workerUrl: String,
     status: AssistantStatus,
     isListening: Boolean,
     isThinking: Boolean,
@@ -68,17 +71,20 @@ fun VoiceAvatarOverlay(
         ) {
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(18.dp),
-                modifier = Modifier.padding(24.dp)
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier
+                    .verticalScroll(rememberScrollState())
+                    .padding(16.dp)
             ) {
                 Text("J.A.R.V.I.S", style = MaterialTheme.typography.headlineSmall, color = JarvisCyan)
-                FemaleAvatarVisualizer(
+                AvatarPortrait(
+                    workerUrl = workerUrl,
                     status = status,
                     isListening = isListening,
                     isThinking = isThinking,
                     isSpeaking = isSpeaking,
                     audioLevel = audioLevel,
-                    avatarSize = 260.dp,
+                    height = 420.dp,
                     onClick = onStop
                 )
                 Text(
