@@ -175,3 +175,33 @@ test("POST /tts strips accidental quotes, validates model ID, and scrubs secrets
   }
 });
 
+test("POST /tts maps api_key_id_used_as_api_key to actionable fix message", async () => {
+  const origFetch = globalThis.fetch;
+  try {
+    globalThis.fetch = async () =>
+      new Response(
+        JSON.stringify({
+          detail: {
+            status: "api_key_id_used_as_api_key",
+            message: "API key ID used as API key - only valid API keys can be used."
+          }
+        }),
+        { status: 400, headers: { "Content-Type": "application/json" } }
+      );
+
+    const res = await worker.fetch(
+      ttsRequest({ text: "Key ID error test" }, "10.10.5.1"),
+      { ELEVENLABS_API_KEY: "not_an_sk_key_id" }
+    );
+    const json = await res.json();
+    assert.equal(res.status, 502);
+    assert.equal(json.status, 400);
+    assert.equal(json.code, "api_key_id_used_as_api_key");
+    assert.ok(json.error.includes("API key ID"));
+    assert.ok(json.error.includes("sk_"));
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+

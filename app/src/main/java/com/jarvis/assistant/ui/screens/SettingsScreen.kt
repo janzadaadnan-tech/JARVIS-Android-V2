@@ -451,6 +451,28 @@ fun SettingsScreen(
                         Text("Test Dynamic Voice / TTS")
                     }
 
+                    state.lastVoiceTestResult?.takeIf { it.isNotBlank() }?.let { resultText ->
+                        val isFallback = resultText.startsWith("Android TTS", ignoreCase = true)
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = (if (isFallback) MaterialTheme.colorScheme.errorContainer else MaterialTheme.colorScheme.primaryContainer).copy(alpha = 0.35f),
+                            border = BorderStroke(
+                                1.dp,
+                                if (isFallback) MaterialTheme.colorScheme.error.copy(alpha = 0.6f) else hud.primary.copy(alpha = 0.6f)
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("voice_test_result_banner")
+                        ) {
+                            Text(
+                                text = "Last Voice Test: $resultText",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (isFallback) MaterialTheme.colorScheme.error else hud.primary,
+                                modifier = Modifier.padding(10.dp)
+                            )
+                        }
+                    }
+
                     ToggleRow(
                         title = "Hands-Free Mode (\"Jarvis\" Wake Word)",
                         subtitle = "Listens on-device for \"Jarvis\" with a visible microphone notification. Audio is only sent to AI after wake activation.",

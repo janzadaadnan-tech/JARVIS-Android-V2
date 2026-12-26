@@ -1039,6 +1039,11 @@ class JarvisApiClient {
             } else {
                 null
             }
+            val errorCode = if (json != null && !json.isNull("code")) {
+                json.optString("code").trim().takeIf { it.isNotEmpty() }
+            } else {
+                null
+            }
             return when {
                 httpCode == 404 -> TtsResult.Error(
                     "Your Cloudflare Worker doesn't have the /tts endpoint deployed yet — using Android TTS fallback.",
@@ -1046,6 +1051,10 @@ class JarvisApiClient {
                 )
                 httpCode == 503 -> TtsResult.Error(
                     serverMsg ?: "ElevenLabs dynamic TTS isn't configured on the Worker yet — using Android TTS fallback.",
+                    notConfigured = true
+                )
+                errorCode == "api_key_id_used_as_api_key" -> TtsResult.Error(
+                    "Cloudflare secret ELEVENLABS_API_KEY holds an API key ID instead of an 'sk_' API key secret — using Android TTS fallback.",
                     notConfigured = true
                 )
                 httpCode == 401 || httpCode == 403 || upstreamStatus == 401 || upstreamStatus == 403 -> TtsResult.Error(

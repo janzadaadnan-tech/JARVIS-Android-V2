@@ -10,6 +10,7 @@ import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.media.MediaPlayer
 import android.media.PlaybackParams
+import android.media.audiofx.LoudnessEnhancer
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -19,9 +20,11 @@ import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
+import android.util.Log
 import androidx.annotation.RawRes
 import com.jarvis.assistant.data.model.VoiceLanguage
 import com.jarvis.assistant.data.model.VoicePlaybackSource
+import com.jarvis.assistant.diagnostics.DiagnosticsLog
 import com.jarvis.assistant.network.TtsResult
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -120,6 +123,7 @@ class VoiceAssistantManager(
     private var speechRecognizer: SpeechRecognizer? = null
     private var tts: TextToSpeech? = null
     private var mediaPlayer: MediaPlayer? = null
+    private var loudnessEnhancer: LoudnessEnhancer? = null
     private var ttsReady = false
 
     private val _isListening = MutableStateFlow(false)
@@ -149,6 +153,9 @@ class VoiceAssistantManager(
     private val _ttsAvailabilityNote = MutableStateFlow<String?>(null)
     val ttsAvailabilityNote: StateFlow<String?> = _ttsAvailabilityNote.asStateFlow()
 
+    private val _lastVoiceTestResult = MutableStateFlow<String?>(null)
+    val lastVoiceTestResult: StateFlow<String?> = _lastVoiceTestResult.asStateFlow()
+
     private var activeLanguage: VoiceLanguage = VoiceLanguage.EN_US
     private var lastDetectedLanguage: VoiceLanguage? = null
     private var customVoiceEnabled: Boolean = true
@@ -177,11 +184,60 @@ class VoiceAssistantManager(
     private var lastDynamicAudioFile: File? = null
     private var lastPlayedSource: VoicePlaybackSource = VoicePlaybackSource.CUSTOM_MP3
 
+    // Route BOTH MediaPlayer (ElevenLabs/MP3) and Android TTS through USAGE_MEDIA (STREAM_MUSIC)
+    // so volume tracks the phone's main Media Volume slider instead of a quiet OEM assistant bus.
     private val audioAttributes: AudioAttributes by lazy {
         AudioAttributes.Builder()
-            .setUsage(AudioAttributes.USAGE_ASSISTANT)
+            .setUsage(AudioAttributes.USAGE_MEDIA)
             .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
             .build()
+    }
+
+    private fun currentMediaVolumePercent(): Int {
+        val manager = audioManager ?: return 100
+        return runCatching {
+            val max = manager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+            val current = manager.getStreamVolume(AudioManager.STREAM_MUSIC)
+            ((current * 100f) / max).toInt().coerceIn(0, 100)
+        }.getOrDefault(100)
+    }
+
+    private fun buildTtsAudioParams(): Bundle = Bundle().apply {
+        putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, 1.0f)
+        putInt(TextToSpeech.Engine.KEY_PARAM_STREAM, AudioManager.STREAM_MUSIC)
+    }
+
+    private fun attachLoudnessBoost(player: MediaPlayer) {
+        releaseLoudnessEnhancer()
+        val sessionId = runCatching { player.audioSessionId }.getOrDefault(0)
+        if (sessionId <= 0) return
+        runCatching {
+            LoudnessEnhancer(sessionId).apply {
+                setTargetGain(TARGET_LOUDNESS_GAIN_MB)
+                enabled = true
+            }
+        }.onSuccess { enhancer ->
+            loudnessEnhancer = enhancer
+        }.onFailure { err ->
+            Log.w(LOG_TAG, "LoudnessEnhancer unavailable on this device: ${err.message}")
+        }
+    }
+
+    private fun releaseLoudnessEnhancer() {
+        try {
+            loudnessEnhancer?.enabled = false
+            loudnessEnhancer?.release()
+        } catch (_: Exception) {
+        } finally {
+            loudnessEnhancer = null
+        }
+    }
+
+    private fun logVoiceDiag(event: String) {
+        val volPct = currentMediaVolumePercent()
+        val msg = "$event [mediaVol=${volPct}%, stream=STREAM_MUSIC, usage=USAGE_MEDIA]"
+        Log.d(LOG_TAG, msg)
+        DiagnosticsLog.record("VOICE", msg)
     }
 
     private val audioFocusChangeListener = AudioManager.OnAudioFocusChangeListener { focusChange ->
@@ -333,9 +389,15 @@ class VoiceAssistantManager(
     private fun resolveStyleForText(text: String): VoiceStyle =
         if (autoToneEnabled) VoiceToneEngine.detectStyleForText(text, activeVoiceStyle) else activeVoiceStyle
 
-    private fun applyPlaybackParamsIfSupported() {
-        val effRate = VoiceToneEngine.effectiveRate(speechRate, lastSpokenStyle)
-        val effPitch = VoiceToneEngine.effectivePitch(speechPitch, lastSpokenStyle)
+    private fun applyPlaybackParamsIfSupported(isNaturalCloudVoice: Boolean = false) {
+        // Never let automatic tone multipliers distort or speed up ElevenLabs / recorded MP3 voices
+        // when the user kept their speed and pitch sliders at the default 1.0x.
+        val userAdjustedSpeed = abs(speechRate - 1.0f) > 0.05f
+        val userAdjustedPitch = abs(speechPitch - 1.0f) > 0.05f
+        if (isNaturalCloudVoice && !userAdjustedSpeed && !userAdjustedPitch) return
+
+        val effRate = if (isNaturalCloudVoice) speechRate else VoiceToneEngine.effectiveRate(speechRate, lastSpokenStyle)
+        val effPitch = if (isNaturalCloudVoice) speechPitch else VoiceToneEngine.effectivePitch(speechPitch, lastSpokenStyle)
         if (abs(effRate - 1.0f) <= 0.05f && abs(effPitch - 1.0f) <= 0.05f) return
         val player = mediaPlayer ?: return
         try {
@@ -543,9 +605,12 @@ class VoiceAssistantManager(
                         dynamicUnavailableReasonProvider()
                     }
                     _ttsAvailabilityNote.value = reason
+                    _lastVoiceTestResult.value = "Android TTS fallback (${currentMediaVolumePercent()}% media vol): $reason"
+                    logVoiceDiag("Direct fallback -> Android TTS: $reason")
                     if (notifyFallback && !isDynamicTtsCoolingDown()) onVoiceError(reason)
                 } else if (!customVoiceEnabled) {
                     _ttsAvailabilityNote.value = null
+                    _lastVoiceTestResult.value = "Android TTS (ElevenLabs disabled, ${currentMediaVolumePercent()}% media vol)"
                 }
                 speakWithTts(cleanText, language, messageId)
             }
@@ -617,7 +682,7 @@ class VoiceAssistantManager(
                 activeTtsUtteranceId = utteranceId
                 lastTtsUtteranceId = utteranceId
                 streamUtteranceStarted = true
-                tts?.speak(clean, queueMode, null, utteranceId)
+                tts?.speak(clean, queueMode, buildTtsAudioParams(), utteranceId)
             } catch (_: Exception) {
                 finishPlayback()
             }
@@ -739,6 +804,8 @@ class VoiceAssistantManager(
             lastDynamicAudioFile = null
             lastPlayedSource = VoicePlaybackSource.SYSTEM_TTS
             _ttsAvailabilityNote.value = reason
+            _lastVoiceTestResult.value = "Android TTS fallback (${currentMediaVolumePercent()}% media vol): $reason"
+            logVoiceDiag("ElevenLabs failed -> Android TTS fallback: $reason")
             if (notifyFallback) onVoiceError(reason)
             speakWithTts(remainingText, language, messageId)
         }
@@ -793,6 +860,9 @@ class VoiceAssistantManager(
                             }
                             _isSynthesizing.value = false
                             lastPlayedSource = VoicePlaybackSource.ELEVENLABS_TTS
+                            val label = if (result.voiceSource == "azure-speech") "Azure Speech fallback" else "ElevenLabs Bunty"
+                            _lastVoiceTestResult.value = "Playing $label (${result.audioBytes.size} bytes, ${currentMediaVolumePercent()}% media vol)"
+                            logVoiceDiag("TTS playback ready: $label (${result.audioBytes.size} bytes)")
                             if (isSingleChunk) {
                                 lastDynamicAudioFile = tempFile
                                 if (previousSaved != null && previousSaved.absolutePath != tempFile.absolutePath) {
@@ -858,6 +928,7 @@ class VoiceAssistantManager(
             try {
                 val player = MediaPlayer()
                 player.setAudioAttributes(audioAttributes)
+                player.setVolume(1.0f, 1.0f)
                 player.setDataSource(file.absolutePath)
                 player.setOnCompletionListener {
                     mainHandler.post {
@@ -896,8 +967,11 @@ class VoiceAssistantManager(
                         _activeSource.value = source
                         _isSpeaking.value = true
                         _ttsAvailabilityNote.value = infoNote
+                        mp.setVolume(1.0f, 1.0f)
+                        attachLoudnessBoost(mp)
                         mp.start()
-                        applyPlaybackParamsIfSupported()
+                        applyPlaybackParamsIfSupported(isNaturalCloudVoice = true)
+                        logVoiceDiag("MediaPlayer started (${source.label}, dur=${mp.duration}ms, gain=+${TARGET_LOUDNESS_GAIN_MB}mB)")
                     }
                 }
                 mediaPlayer = player
@@ -943,6 +1017,7 @@ class VoiceAssistantManager(
                 if (afd != null) {
                     val player = MediaPlayer()
                     player.setAudioAttributes(audioAttributes)
+                    player.setVolume(1.0f, 1.0f)
                     afd.use { descriptor ->
                         player.setDataSource(descriptor.fileDescriptor, descriptor.startOffset, descriptor.length)
                     }
@@ -1018,6 +1093,7 @@ class VoiceAssistantManager(
             try {
                 val player = MediaPlayer()
                 player.setAudioAttributes(audioAttributes)
+                player.setVolume(1.0f, 1.0f)
                 player.setDataSource(file.absolutePath)
                 startMediaPlayer(
                     player = player,
@@ -1080,8 +1156,14 @@ class VoiceAssistantManager(
                 _activeSource.value = source
                 _isSpeaking.value = true
                 _ttsAvailabilityNote.value = infoNote
+                if (source == VoicePlaybackSource.CUSTOM_MP3) {
+                    _lastVoiceTestResult.value = "Playing local greeting MP3 (jarvis_voice.mp3, ${currentMediaVolumePercent()}% media vol)"
+                }
+                mp.setVolume(1.0f, 1.0f)
+                attachLoudnessBoost(mp)
                 mp.start()
-                applyPlaybackParamsIfSupported()
+                applyPlaybackParamsIfSupported(isNaturalCloudVoice = true)
+                logVoiceDiag("MediaPlayer started (${source.label}, dur=${mp.duration}ms, gain=+${TARGET_LOUDNESS_GAIN_MB}mB)")
             }
         }
         mediaPlayer = player
@@ -1109,13 +1191,16 @@ class VoiceAssistantManager(
             requestAudioFocus()
             try {
                 applyLanguageToTts(language, cleanText)
-                tts?.setSpeechRate(VoiceToneEngine.effectiveRate(speechRate, lastSpokenStyle))
-                tts?.setPitch(VoiceToneEngine.effectivePitch(speechPitch, lastSpokenStyle))
+                val ttsRate = if (abs(speechRate - 1.0f) <= 0.05f) 1.0f else speechRate
+                tts?.setSpeechRate(ttsRate)
+                tts?.setPitch(speechPitch)
                 _activeMessageId.value = messageId
                 _activeSource.value = VoicePlaybackSource.SYSTEM_TTS
                 val maxLen = TextToSpeech.getMaxSpeechInputLength().coerceIn(500, 3500)
                 val chunks = chunkTextForTts(cleanText, maxLen)
+                val params = buildTtsAudioParams()
                 activeTtsUtteranceIds.clear()
+                logVoiceDiag("Android TTS speak (rate=${ttsRate}, chunks=${chunks.size})")
                 chunks.forEachIndexed { index, chunk ->
                     val utteranceId = UUID.randomUUID().toString()
                     activeTtsUtteranceIds.add(utteranceId)
@@ -1124,7 +1209,7 @@ class VoiceAssistantManager(
                         lastTtsUtteranceId = utteranceId
                     }
                     val queueMode = if (index == 0) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
-                    tts?.speak(chunk, queueMode, null, utteranceId)
+                    tts?.speak(chunk, queueMode, params, utteranceId)
                 }
             } catch (_: Exception) {
                 finishPlayback()
@@ -1188,6 +1273,7 @@ class VoiceAssistantManager(
     }
 
     private fun releaseMediaPlayer() {
+        releaseLoudnessEnhancer()
         try {
             mediaPlayer?.let { player ->
                 if (player.isPlaying) player.stop()
@@ -1203,9 +1289,10 @@ class VoiceAssistantManager(
     private fun requestAudioFocus() {
         val manager = audioManager ?: return
         try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val result = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
                     .setAudioAttributes(audioAttributes)
+                    .setWillPauseWhenDucked(false)
                     .setOnAudioFocusChangeListener(audioFocusChangeListener)
                     .build()
                 audioFocusRequest = req
@@ -1217,6 +1304,9 @@ class VoiceAssistantManager(
                     AudioManager.STREAM_MUSIC,
                     AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK
                 )
+            }
+            if (result != AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
+                logVoiceDiag("AudioFocus not granted (code=$result)")
             }
         } catch (_: Exception) {
         }
@@ -1388,6 +1478,9 @@ class VoiceAssistantManager(
     }
 
     companion object {
+        private const val LOG_TAG = "JarvisVoice"
+        // Clean +6 dB loudness boost via Android LoudnessEnhancer so speech stays loud and crisp.
+        private const val TARGET_LOUDNESS_GAIN_MB = 600
         private const val DYNAMIC_TTS_COOLDOWN_MS: Long = 60_000L
         // SpeechRecognizer constants added in API 31 (use literals to stay clean on minSdk 23).
         private const val ERROR_LANGUAGE_NOT_SUPPORTED = 12

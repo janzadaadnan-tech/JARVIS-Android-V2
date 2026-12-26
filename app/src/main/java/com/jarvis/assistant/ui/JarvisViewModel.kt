@@ -193,6 +193,7 @@ data class JarvisUiState(
     val partialTranscript: String = "",
     val audioLevel: Float = 0f,
     val ttsNote: String? = null,
+    val lastVoiceTestResult: String? = null,
     val continuousServiceRunning: Boolean = false,
     val wakeWordAwake: Boolean = false,
     val listeningState: ListeningState = ListeningState.IDLE,
@@ -495,6 +496,11 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             voiceManager.ttsAvailabilityNote.collect { note ->
                 _uiState.update { it.copy(ttsNote = note) }
+            }
+        }
+        viewModelScope.launch {
+            voiceManager.lastVoiceTestResult.collect { result ->
+                _uiState.update { it.copy(lastVoiceTestResult = result) }
             }
         }
         viewModelScope.launch {
@@ -1938,6 +1944,9 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun testVoice() {
+        // Always bypass any prior cooldown when the user taps Test Voice so live ElevenLabs is retried.
+        voiceManager.resetDynamicTtsCooldown()
+        refreshDeviceInfo()
         val lang = _uiState.value.settings.voiceLanguage
         val sample = when (lang) {
             VoiceLanguage.AUTO -> "JARVIS voice system is online and ready in Auto mode."
