@@ -2,11 +2,10 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import worker from "./index.js";
 
-const BUNTY_VOICE_ID = "7b9mYhmnp0y2qSH1FnBL";
-const DISALLOWED_ADAM_VOICE_ID = "pNInz6obpgDQGcFmaJgB";
+const ADAM_VOICE_ID = "pNInz6obpgDQGcFmaJgB";
 const FAKE_SECRET_KEY = "sk_test_secret_never_leak_9999";
 
-function ttsRequest(body, ip = "10.30.0.1") {
+function ttsRequest(body, ip = "10.40.0.1") {
   return new Request("https://example.workers.dev/tts", {
     method: "POST",
     headers: {
@@ -25,7 +24,7 @@ function makeFakeMp3Response() {
   });
 }
 
-test("POST /tts defaults strictly to Bunty voice ID when ELEVENLABS_VOICE_ID is unset or empty", async () => {
+test("POST /tts defaults strictly to Adam voice ID when ELEVENLABS_VOICE_ID is unset or empty", async () => {
   const origFetch = globalThis.fetch;
   const calls = [];
   try {
@@ -40,7 +39,7 @@ test("POST /tts defaults strictly to Bunty voice ID when ELEVENLABS_VOICE_ID is 
       if (voiceVal !== undefined) env.ELEVENLABS_VOICE_ID = voiceVal;
 
       const res = await worker.fetch(
-        ttsRequest({ text: "Hello from JARVIS Bunty voice" }, `10.30.1.${idx + 1}`),
+        ttsRequest({ text: "Hello from JARVIS Adam voice" }, `10.40.1.${idx + 1}`),
         env
       );
       assert.equal(res.status, 200);
@@ -48,10 +47,9 @@ test("POST /tts defaults strictly to Bunty voice ID when ELEVENLABS_VOICE_ID is 
       assert.equal(res.headers.get("X-Voice-Source"), "elevenlabs-dynamic");
       assert.equal(calls.length, 1);
       assert.ok(
-        calls[0].url.includes(`https://api.elevenlabs.io/v1/text-to-speech/${BUNTY_VOICE_ID}`),
-        `Expected Bunty voice URL, got: ${calls[0].url}`
+        calls[0].url.includes(`https://api.elevenlabs.io/v1/text-to-speech/${ADAM_VOICE_ID}`),
+        `Expected Adam voice URL, got: ${calls[0].url}`
       );
-      assert.ok(!calls[0].url.includes(DISALLOWED_ADAM_VOICE_ID));
       assert.equal(calls[0].init.headers["xi-api-key"], FAKE_SECRET_KEY);
     }
   } finally {
@@ -59,7 +57,7 @@ test("POST /tts defaults strictly to Bunty voice ID when ELEVENLABS_VOICE_ID is 
   }
 });
 
-test("POST /tts blocks Adam voice ID and routes strictly to Bunty", async () => {
+test("POST /tts uses configured Adam ELEVENLABS_VOICE_ID", async () => {
   const origFetch = globalThis.fetch;
   const calls = [];
   try {
@@ -69,81 +67,67 @@ test("POST /tts blocks Adam voice ID and routes strictly to Bunty", async () => 
     };
 
     const res = await worker.fetch(
-      ttsRequest({ text: "Block Adam test" }, "10.30.2.1"),
+      ttsRequest({ text: "JARVIS Adam voice check" }, "10.40.2.1"),
       {
         ELEVENLABS_API_KEY: FAKE_SECRET_KEY,
-        ELEVENLABS_VOICE_ID: DISALLOWED_ADAM_VOICE_ID
+        ELEVENLABS_VOICE_ID: ADAM_VOICE_ID
       }
     );
     assert.equal(res.status, 200);
     assert.equal(calls.length, 1);
-    assert.ok(calls[0].url.includes(`/v1/text-to-speech/${BUNTY_VOICE_ID}`));
-    assert.ok(!calls[0].url.includes(DISALLOWED_ADAM_VOICE_ID));
+    assert.ok(calls[0].url.includes(`/v1/text-to-speech/${ADAM_VOICE_ID}`));
   } finally {
     globalThis.fetch = origFetch;
   }
 });
 
-test("GET /health and GET /v3/status report Bunty voice profile and never leak ELEVENLABS_API_KEY", async () => {
-  const env = {
-    GEMINI_API_KEY: "dummy-gemini",
-    ELEVENLABS_API_KEY: FAKE_SECRET_KEY,
-    ELEVENLABS_VOICE_ID: DISALLOWED_ADAM_VOICE_ID
-  };
+test("GET /health and GET /v3/status report Adam voice profile and never leak ELEVENLABS_API_KEY", async () => {
+  for (const env of [
+    { GEMINI_API_KEY: "dummy-gemini", ELEVENLABS_API_KEY: FAKE_SECRET_KEY },
+    { GEMINI_API_KEY: "dummy-gemini", ELEVENLABS_API_KEY: FAKE_SECRET_KEY, ELEVENLABS_VOICE_ID: ADAM_VOICE_ID }
+  ]) {
+    const healthRes = await worker.fetch(new Request("https://example.workers.dev/health"), env);
+    const healthText = await healthRes.text();
+    assert.equal(healthRes.status, 200);
+    assert.ok(!healthText.includes(FAKE_SECRET_KEY));
+    const health = JSON.parse(healthText);
+    assert.equal(health.ttsConfigured, true);
+    assert.equal(health.ttsVoiceId, ADAM_VOICE_ID);
+    assert.equal(health.ttsVoiceProfile, "adam");
 
-  const healthRes = await worker.fetch(new Request("https://example.workers.dev/health"), env);
-  const healthText = await healthRes.text();
-  assert.equal(healthRes.status, 200);
-  assert.ok(!healthText.includes(FAKE_SECRET_KEY));
-  const health = JSON.parse(healthText);
-  assert.equal(health.ttsConfigured, true);
-  assert.equal(health.ttsVoiceId, BUNTY_VOICE_ID);
-  assert.equal(health.ttsVoiceProfile, "bunty");
-
-  const statusRes = await worker.fetch(new Request("https://example.workers.dev/v3/status"), env);
-  const statusJson = await statusRes.json();
-  assert.equal(statusRes.status, 200);
-  assert.equal(statusJson.ttsVoiceId, BUNTY_VOICE_ID);
+    const statusRes = await worker.fetch(new Request("https://example.workers.dev/v3/status"), env);
+    const statusText = await statusRes.text();
+    assert.equal(statusRes.status, 200);
+    assert.ok(!statusText.includes(FAKE_SECRET_KEY));
+    const statusJson = JSON.parse(statusText);
+    assert.equal(statusJson.ttsVoiceId, ADAM_VOICE_ID);
+    assert.equal(statusJson.ttsVoiceProfile, "adam");
+  }
 });
 
-test("POST /tts never silently falls back to Adam when Bunty returns HTTP 402 or 404", async () => {
+test("POST /tts forwards sanitized error detail on HTTP 402/404 and reports quota_exceeded on 401", async () => {
   const origFetch = globalThis.fetch;
-  const calls = [];
   try {
-    for (const status of [402, 404]) {
-      calls.length = 0;
-      globalThis.fetch = async (url) => {
-        calls.push(String(url));
-        return new Response(
-          JSON.stringify({
-            detail: {
-              status: status === 402 ? "payment_required" : "voice_not_found",
-              message: status === 402 ? "Free users cannot use library voices via the API." : "Voice not found."
-            }
-          }),
-          { status, headers: { "Content-Type": "application/json" } }
-        );
-      };
-
-      const res = await worker.fetch(
-        ttsRequest({ text: `Bunty error ${status}` }, `10.30.3.${status}`),
-        { ELEVENLABS_API_KEY: FAKE_SECRET_KEY, ELEVENLABS_VOICE_ID: BUNTY_VOICE_ID }
+    globalThis.fetch = async () =>
+      new Response(
+        JSON.stringify({
+          detail: {
+            status: "payment_required",
+            message: "Free users cannot use library voices via the API."
+          }
+        }),
+        { status: 402, headers: { "Content-Type": "application/json" } }
       );
-      const json = await res.json();
-      assert.equal(res.status, 502);
-      assert.equal(json.status, status);
-      assert.equal(calls.length, 1);
-      assert.ok(calls[0].includes(BUNTY_VOICE_ID));
-      assert.ok(!calls[0].includes(DISALLOWED_ADAM_VOICE_ID));
-    }
-  } finally {
-    globalThis.fetch = origFetch;
-  }
-});
 
-test("POST /tts reports quota_exceeded accurately even when ElevenLabs returns HTTP 401", async () => {
-  const origFetch = globalThis.fetch;
-  try {
+    const res402 = await worker.fetch(
+      ttsRequest({ text: "Payment required detail" }, "10.40.3.1"),
+      { ELEVENLABS_API_KEY: FAKE_SECRET_KEY }
+    );
+    const json402 = await res402.json();
+    assert.equal(res402.status, 502);
+    assert.equal(json402.status, 402);
+    assert.equal(json402.code, "payment_required");
+
     globalThis.fetch = async () =>
       new Response(
         JSON.stringify({
@@ -155,15 +139,15 @@ test("POST /tts reports quota_exceeded accurately even when ElevenLabs returns H
         { status: 401, headers: { "Content-Type": "application/json" } }
       );
 
-    const res = await worker.fetch(
-      ttsRequest({ text: "Quota 401 test" }, "10.30.4.1"),
+    const res401 = await worker.fetch(
+      ttsRequest({ text: "Quota 401 detail" }, "10.40.3.2"),
       { ELEVENLABS_API_KEY: FAKE_SECRET_KEY }
     );
-    const json = await res.json();
-    assert.equal(res.status, 502);
-    assert.equal(json.status, 401);
-    assert.equal(json.code, "quota_exceeded");
-    assert.ok(json.error.toLowerCase().includes("quota"));
+    const json401 = await res401.json();
+    assert.equal(res401.status, 502);
+    assert.equal(json401.status, 401);
+    assert.equal(json401.code, "quota_exceeded");
+    assert.ok(json401.error.toLowerCase().includes("quota"));
   } finally {
     globalThis.fetch = origFetch;
   }

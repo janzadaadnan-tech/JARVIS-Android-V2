@@ -105,7 +105,7 @@ export default {
         provider: chatProvider,
         ttsConfigured: (hasElevenKey && hasValidVoiceId) || azureConfig(env) !== null,
         ttsVoiceId: effectiveVoiceId,
-        ttsVoiceProfile: effectiveVoiceId === DEFAULT_ELEVENLABS_VOICE_ID ? "bunty" : "custom",
+        ttsVoiceProfile: resolveElevenLabsVoiceProfile(effectiveVoiceId),
         ttsModelId: safeElevenLabsModelId(env),
         visionConfigured: Boolean(env.GEMINI_API_KEY),
         weatherConfigured: true,
@@ -1007,8 +1007,7 @@ const MAX_TTS_BODY_BYTES = 8_000;
 const MAX_TTS_TEXT_LENGTH = 1_200;
 const TTS_TIMEOUT_MS = 20_000;
 const SAFE_VOICE_ID_PATTERN = /^[a-zA-Z0-9_-]{8,64}$/;
-const DEFAULT_ELEVENLABS_VOICE_ID = "7b9mYhmnp0y2qSH1FnBL";
-const DISALLOWED_ADAM_VOICE_ID = "pNInz6obpgDQGcFmaJgB";
+const DEFAULT_ELEVENLABS_VOICE_ID = "pNInz6obpgDQGcFmaJgB";
 const SAFE_MODEL_ID_PATTERN = /^[a-zA-Z0-9._-]{3,64}$/;
 const DEFAULT_ELEVENLABS_MODEL_ID = "eleven_multilingual_v2";
 const ALLOWED_LANG_CODES = new Set(["en", "ur", "hi"]);
@@ -1017,11 +1016,11 @@ function resolveElevenLabsVoiceId(env) {
   const raw = typeof env?.ELEVENLABS_VOICE_ID === "string"
     ? env.ELEVENLABS_VOICE_ID.trim().replace(/^["']|["']$/g, "").trim()
     : "";
-  // Always use Bunty voice ID only; never allow Adam or an empty value.
-  if (!raw || raw === DISALLOWED_ADAM_VOICE_ID) {
-    return DEFAULT_ELEVENLABS_VOICE_ID;
-  }
-  return raw;
+  return raw || DEFAULT_ELEVENLABS_VOICE_ID;
+}
+
+function resolveElevenLabsVoiceProfile(voiceId) {
+  return voiceId === DEFAULT_ELEVENLABS_VOICE_ID ? "adam" : "custom";
 }
 
 function safeElevenLabsModelId(env) {
@@ -1892,6 +1891,7 @@ function handleV3Status(env, respond) {
     visionConfigured: Boolean(env.GEMINI_API_KEY),
     ttsConfigured: (hasElevenKey && SAFE_VOICE_ID_PATTERN.test(effectiveVoiceId)) || azureConfig(env) !== null,
     ttsVoiceId: effectiveVoiceId,
+    ttsVoiceProfile: resolveElevenLabsVoiceProfile(effectiveVoiceId),
     imageConfigured: imageProvider !== "none",
     imageProvider,
     videoConfigured: videoProvider !== "none",

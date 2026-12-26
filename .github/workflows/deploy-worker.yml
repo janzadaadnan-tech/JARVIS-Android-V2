@@ -156,7 +156,28 @@ jobs:
             console.error("ERROR: Live Worker is still running a legacy script instead of the new worker/index.js.");
             process.exit(1);
           }
-          console.log(`Live provider: ${health.provider}, chat configured: ${health.configured}, ttsConfigured: ${health.ttsConfigured}`);
+          console.log(`Live provider: ${health.provider}, chat configured: ${health.configured}, ttsConfigured: ${health.ttsConfigured}, ttsVoiceId: ${health.ttsVoiceId}, ttsVoiceProfile: ${health.ttsVoiceProfile}`);
+
+          const expectedVoiceId = "pNInz6obpgDQGcFmaJgB";
+          const statusRes = await fetch(`${base}/v3/status`, { cache: "no-store" });
+          const statusText = await statusRes.text();
+          console.log(`GET /v3/status -> HTTP ${statusRes.status}: ${statusText}`);
+          let statusJson;
+          try {
+            statusJson = JSON.parse(statusText);
+          } catch {
+            console.error("ERROR: /v3/status did not return valid JSON.");
+            process.exit(1);
+          }
+
+          if (health.ttsVoiceId !== expectedVoiceId || health.ttsVoiceProfile !== "adam") {
+            console.error(`ERROR: Live /health voice mismatch (got ttsVoiceId=${health.ttsVoiceId}, ttsVoiceProfile=${health.ttsVoiceProfile}).`);
+            process.exit(1);
+          }
+          if (statusJson.ttsVoiceId !== expectedVoiceId || statusJson.ttsVoiceProfile !== "adam") {
+            console.error(`ERROR: Live /v3/status voice mismatch (got ttsVoiceId=${statusJson.ttsVoiceId}, ttsVoiceProfile=${statusJson.ttsVoiceProfile}).`);
+            process.exit(1);
+          }
 
           // Non-destructive /tts route check (empty text returns 400 without consuming ElevenLabs credits)
           const ttsRes = await fetch(`${base}/tts`, {
