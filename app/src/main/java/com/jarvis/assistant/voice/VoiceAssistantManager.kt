@@ -168,6 +168,7 @@ class VoiceAssistantManager(
     private var activeTtsUtteranceId: String? = null
     private val activeTtsUtteranceIds = mutableSetOf<String>()
     private var lastTtsUtteranceId: String? = null
+    @Volatile
     private var dynamicTtsCooldownUntilMs: Long = 0L
     private var pendingRecognitionFallbacks: ArrayDeque<String> = ArrayDeque()
     private var streamPlaybackGeneration: Int = -1

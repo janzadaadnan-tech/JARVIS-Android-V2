@@ -125,44 +125,82 @@ class ElevenLabsDynamicTtsTest {
     fun `http 402 and 401 trigger cooldown and recover immediately on reset`() {
         val app = ApplicationProvider.getApplicationContext<Application>()
         val calls = CopyOnWriteArrayList<String>()
-        val firstLatch = CountDownLatch(1)
-        val retryLatch = CountDownLatch(1)
+        val firstFallbackLatch = CountDownLatch(1)
+        val retryFallbackLatch = CountDownLatch(1)
+        val thirdFallbackLatch = CountDownLatch(1)
+        val fallbackEvents = CopyOnWriteArrayList<String>()
 
         val manager = VoiceAssistantManager(
             context = app,
             onRecognizedText = {},
-            onVoiceError = {},
+            onVoiceError = { msg ->
+                fallbackEvents.add(msg)
+                when (fallbackEvents.size) {
+                    1 -> firstFallbackLatch.countDown()
+                    2 -> retryFallbackLatch.countDown()
+                    else -> thirdFallbackLatch.countDown()
+                }
+            },
             isDynamicTtsAvailable = { true },
             dynamicTtsStyledProvider = { text, _, _ ->
                 calls.add(text)
-                if (calls.size == 1) {
-                    firstLatch.countDown()
-                    TtsResult.Error("ElevenLabs quota exhausted (HTTP 402)", notConfigured = true)
-                } else {
-                    retryLatch.countDown()
-                    TtsResult.Error("Simulated error after reset")
+                when (calls.size) {
+                    1 -> TtsResult.Error("ElevenLabs quota exhausted (HTTP 402)", notConfigured = true)
+                    2 -> TtsResult.Error("ElevenLabs API key rejected (HTTP 401)", notConfigured = true)
+                    else -> TtsResult.Error("Simulated transient error after reset")
                 }
             }
         )
         manager.configureVoice(VoiceLanguage.EN_US, rate = 1.0f, pitch = 1.0f, useCustomVoice = true)
 
-        manager.speak("First dynamic reply", VoiceLanguage.EN_US, allowLocalClipMatch = false)
-        assertTrue(firstLatch.await(3, TimeUnit.SECONDS))
-        shadowOf(Looper.getMainLooper()).idle()
+        // 1) HTTP 402 sets cooldown before fallback callback executes on Main looper.
+        manager.speak("First dynamic reply", VoiceLanguage.EN_US, notifyFallback = true, allowLocalClipMatch = false)
+        assertTrue(
+            "Timed out waiting for HTTP 402 fallback callback",
+            awaitWithMainLooper(firstFallbackLatch, 3_000)
+        )
         assertTrue("Expected cooldown after HTTP 402", manager.isDynamicTtsCoolingDown())
 
         // While cooling down, second reply falls straight to Android TTS without stalling on /tts
-        manager.speak("Second reply during cooldown", VoiceLanguage.EN_US, allowLocalClipMatch = false)
+        manager.speak("Second reply during cooldown", VoiceLanguage.EN_US, notifyFallback = true, allowLocalClipMatch = false)
         shadowOf(Looper.getMainLooper()).idle()
         assertEquals(1, calls.size)
 
-        // Resetting cooldown (e.g., manual health check or toggle) re-enables dynamic ElevenLabs immediately
+        // 2) Resetting cooldown re-enables dynamic ElevenLabs immediately; verify HTTP 401 also triggers cooldown.
         manager.resetDynamicTtsCooldown()
         assertFalse(manager.isDynamicTtsCoolingDown())
-        manager.speak("Third reply after reset", VoiceLanguage.EN_US, allowLocalClipMatch = false)
-        assertTrue(retryLatch.await(3, TimeUnit.SECONDS))
+        manager.speak("Third reply triggers 401", VoiceLanguage.EN_US, notifyFallback = true, allowLocalClipMatch = false)
+        assertTrue(
+            "Timed out waiting for HTTP 401 fallback callback",
+            awaitWithMainLooper(retryFallbackLatch, 3_000)
+        )
         assertEquals(2, calls.size)
+        assertTrue("Expected cooldown after HTTP 401", manager.isDynamicTtsCoolingDown())
+
+        // 3) Reset again and confirm recovery invokes dynamic provider immediately.
+        manager.resetDynamicTtsCooldown()
+        assertFalse(manager.isDynamicTtsCoolingDown())
+        manager.speak("Fourth reply after reset", VoiceLanguage.EN_US, notifyFallback = true, allowLocalClipMatch = false)
+        assertTrue(
+            "Timed out waiting for post-reset fallback callback",
+            awaitWithMainLooper(thirdFallbackLatch, 3_000)
+        )
+        assertEquals(3, calls.size)
+        assertFalse("Transient error must not re-enable cooldown", manager.isDynamicTtsCoolingDown())
         manager.destroy()
+    }
+
+    private fun awaitWithMainLooper(latch: CountDownLatch, timeoutMs: Long): Boolean {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        val mainLooper = shadowOf(Looper.getMainLooper())
+        while (System.currentTimeMillis() < deadline) {
+            mainLooper.idle()
+            if (latch.await(20, TimeUnit.MILLISECONDS)) {
+                return true
+            }
+        }
+        mainLooper.idle()
+        return latch.count == 0L
     }
 
     @Test

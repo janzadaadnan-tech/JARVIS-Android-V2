@@ -1274,6 +1274,8 @@ async function handleTtsRequest(request, env, headers, respond) {
       let message = "Voice synthesis request failed.";
       if (upstreamDetail?.code === "api_key_id_used_as_api_key") {
         message = "Cloudflare secret ELEVENLABS_API_KEY holds an API key ID instead of an API key secret (must start with 'sk_').";
+      } else if (upstreamDetail?.code === "quota_exceeded") {
+        message = "ElevenLabs character quota exceeded. Top up credits or wait for monthly reset. Falling back to Android TTS.";
       } else if (ttsResponse.status === 401 || ttsResponse.status === 403) {
         message = "ElevenLabs API key was rejected or lacks text-to-speech permission.";
       } else if (ttsResponse.status === 402) {
@@ -1290,6 +1292,7 @@ async function handleTtsRequest(request, env, headers, respond) {
       if (
         detailText &&
         upstreamDetail?.code !== "api_key_id_used_as_api_key" &&
+        upstreamDetail?.code !== "quota_exceeded" &&
         (ttsResponse.status === 400 || ttsResponse.status === 402 || ttsResponse.status === 404 || ttsResponse.status === 422)
       ) {
         message = `${message} (${detailText})`;

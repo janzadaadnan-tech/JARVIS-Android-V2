@@ -231,3 +231,32 @@ test("POST /tts forwards sanitized detail on HTTP 402 payment_required errors", 
     globalThis.fetch = origFetch;
   }
 });
+
+test("POST /tts reports quota_exceeded accurately even when ElevenLabs returns HTTP 401", async () => {
+  const origFetch = globalThis.fetch;
+  try {
+    globalThis.fetch = async () =>
+      new Response(
+        JSON.stringify({
+          detail: {
+            status: "quota_exceeded",
+            message: "This request exceeds your quota."
+          }
+        }),
+        { status: 401, headers: { "Content-Type": "application/json" } }
+      );
+
+    const res = await worker.fetch(
+      ttsRequest({ text: "Quota 401 test" }, "10.20.7.1"),
+      { ELEVENLABS_API_KEY: FAKE_SECRET_KEY }
+    );
+    const json = await res.json();
+    assert.equal(res.status, 502);
+    assert.equal(json.status, 401);
+    assert.equal(json.code, "quota_exceeded");
+    assert.ok(json.error.toLowerCase().includes("quota"));
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
