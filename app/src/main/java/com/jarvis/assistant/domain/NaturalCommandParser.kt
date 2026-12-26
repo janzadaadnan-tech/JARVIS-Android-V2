@@ -174,7 +174,7 @@ object NaturalCommandParser {
         NavigationAction.HOME to """(?:go\s+(?:to\s+)?)?home(?:\s+screen)?(?:\s+(?:par|pe|per))?(?:\s+(?:jao|karo|chalo))?|ہوم(?:\s+(?:پر|سکرین))?(?:\s+(?:جاؤ|کرو))?|होम(?:\s+(?:पर|स्क्रीन))?(?:\s+(?:जाओ|करो))?""",
         NavigationAction.RECENTS to """(?:show\s+|open\s+)?recent\s+apps?(?:\s+(?:dikhao|kholo))?|ریسنٹ\s+ایپس(?:\s+دکھاؤ)?|रीसेंट\s+ऐप्स?(?:\s+दिखाओ)?""",
         NavigationAction.SCROLL_DOWN to """(?:scroll|skroll|skrol)(?:\s+(?:down|neeche))?(?:\s+(?:karo|kar\s+do|karein))?|go\s+down|move\s+down|niche\s+(?:jao|karo)|neeche\s+(?:aao|jao|karo)|(?:n(?:ee|i|e)ch(?:e|ay|ey|y))\s+(?:scroll\s+)?(?:karo|jao)|نیچے\s+(?:کرو|جاؤ|سکرول\s+کرو)|नीचे\s+(?:करो|जाओ|स्क्रॉल\s+करो)""",
-        NavigationAction.SCROLL_UP to """(?:scroll|skroll|skrol)\s+(?:up|upar|oopar)(?:\s+(?:karo|kar\s+do|karein))?|go\s+up|move\s+up|upar\s+(?:jao|karo|aao)|oopar\s+(?:jao|karo)|(?:oo?pa?r)\s+(?:scroll\s+)?(?:karo|jao)|اوپر\s+(?:کرو|جاؤ|سکرول\s+کرو)|ऊपर\s+(?:करो|जाओ|स्क्रॉल\s+करो)"""
+        NavigationAction.SCROLL_UP to """(?:up|upar|oopar)\s+(?:scroll|skroll|skrol)(?:\s+karo)?|(?:scroll|skroll|skrol)\s+(?:up|upar|oopar)(?:\s+(?:karo|kar\s+do|karein))?|go\s+up|move\s+up|upar\s+(?:jao|karo|aao)|oopar\s+(?:jao|karo)|(?:oo?pa?r)\s+(?:scroll\s+)?(?:karo|jao)|اوپر\s+(?:کرو|جاؤ|سکرول\s+کرو)|ऊपर\s+(?:करो|जाओ|स्क्रॉल\s+करो)"""
     )
 
     /** Whole-sentence matches only, so "back camera kholo" or "home work" are left alone. */
