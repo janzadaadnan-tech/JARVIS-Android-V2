@@ -861,7 +861,7 @@ class VoiceAssistantManager(
                             }
                             _isSynthesizing.value = false
                             lastPlayedSource = VoicePlaybackSource.ELEVENLABS_TTS
-                            val label = if (result.voiceSource == "azure-speech") "Azure Speech fallback" else "ElevenLabs Adam"
+                            val label = if (result.voiceSource == "azure-speech") "Azure Speech fallback" else "ElevenLabs Bunty"
                             _lastVoiceTestResult.value = "Playing $label (${result.audioBytes.size} bytes, ${currentMediaVolumePercent()}% media vol)"
                             logVoiceDiag("TTS playback ready: $label (${result.audioBytes.size} bytes)")
                             if (isSingleChunk) {
