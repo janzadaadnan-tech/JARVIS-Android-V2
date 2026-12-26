@@ -141,7 +141,7 @@ class GestureControlEngine(
                 enabled = p.getBoolean("enabled", false),
                 useFrontCamera = p.getBoolean("front", true),
                 sensitivity = p.getFloat("sensitivity", 0.6f).coerceIn(0.1f, 1f),
-                requireConfirmForSensitive = p.getBoolean("confirm", true),
+                requireConfirmForSensitive = p.getBoolean("confirm", false),
                 swipeLeftAction = parseAction(p.getString("left", null), GestureActionType.NEXT_MODULE),
                 swipeRightAction = parseAction(p.getString("right", null), GestureActionType.PREV_MODULE),
                 swipeUpAction = parseAction(p.getString("up", null), GestureActionType.VOLUME_UP),

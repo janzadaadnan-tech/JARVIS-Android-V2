@@ -1,6 +1,5 @@
 package com.jarvis.assistant.ui.components
 
-import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -28,12 +27,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
@@ -44,6 +42,8 @@ import com.jarvis.assistant.ui.theme.JarvisCyan
 import com.jarvis.assistant.ui.theme.JarvisElectricBlue
 import com.jarvis.assistant.ui.theme.JarvisEmerald
 import com.jarvis.assistant.ui.theme.JarvisRose
+import kotlin.math.abs
+import kotlin.math.cos
 import kotlin.math.sin
 
 @Composable
@@ -62,36 +62,13 @@ fun JarvisOrb(
         AssistantStatus.ONLINE, AssistantStatus.STANDBY -> JarvisElectricBlue
     }
 
-    val infiniteTransition = rememberInfiniteTransition(label = "jarvis_orb")
-    val outerAngle by infiniteTransition.animateFloat(
-        initialValue = 0f,
-        targetValue = 360f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = if (status == AssistantStatus.PROCESSING) 2600 else 11000, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "outer_angle"
-    )
-    val innerAngle by infiniteTransition.animateFloat(
-        initialValue = 360f,
-        targetValue = 0f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = if (status == AssistantStatus.LISTENING) 3400 else 8000, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "inner_angle"
-    )
-    val pulse by infiniteTransition.animateFloat(
-        initialValue = 0.88f,
-        targetValue = 1.06f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(
-                durationMillis = if (status == AssistantStatus.LISTENING || status == AssistantStatus.SPEAKING) 550 else 1700,
-                easing = FastOutSlowInEasing
-            ),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "pulse"
+    val phase = rememberHudPhase(
+        speed = when (status) {
+            AssistantStatus.PROCESSING -> 3.4f
+            AssistantStatus.LISTENING, AssistantStatus.SPEAKING -> 1.8f
+            AssistantStatus.OFFLINE, AssistantStatus.ERROR -> 0.4f
+            else -> 0.7f
+        }
     )
 
     val cdText = when (status) {
@@ -109,100 +86,7 @@ fun JarvisOrb(
             .semantics { contentDescription = cdText }
     ) {
         Canvas(modifier = Modifier.fillMaxSize()) {
-            val minDim = this.size.minDimension
-            val center = Offset(this.size.width / 2f, this.size.height / 2f)
-            val baseRadius = minDim * 0.44f
-            val levelBoost = if (status == AssistantStatus.LISTENING) audioLevel * 0.14f else 0f
-            val glowRadius = baseRadius * (pulse + levelBoost)
-
-            // Radial aura
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colors = listOf(accent.copy(alpha = 0.34f), accent.copy(alpha = 0.08f), Color.Transparent),
-                    center = center,
-                    radius = minDim * 0.52f
-                ),
-                radius = minDim * 0.52f,
-                center = center
-            )
-
-            // Outer segmented HUD ring
-            rotate(degrees = outerAngle, pivot = center) {
-                val arcSize = Size(glowRadius * 1.9f, glowRadius * 1.9f)
-                val topLeft = Offset(center.x - arcSize.width / 2f, center.y - arcSize.height / 2f)
-                for (i in 0 until 3) {
-                    drawArc(
-                        color = accent.copy(alpha = 0.85f),
-                        startAngle = i * 120f + 10f,
-                        sweepAngle = 72f,
-                        useCenter = false,
-                        topLeft = topLeft,
-                        size = arcSize,
-                        style = Stroke(width = 3.2.dp.toPx(), cap = StrokeCap.Round)
-                    )
-                }
-            }
-
-            // Inner counter-rotating ring
-            rotate(degrees = innerAngle, pivot = center) {
-                val innerSize = Size(baseRadius * 1.48f, baseRadius * 1.48f)
-                val topLeft = Offset(center.x - innerSize.width / 2f, center.y - innerSize.height / 2f)
-                drawArc(
-                    color = JarvisCyan.copy(alpha = 0.65f),
-                    startAngle = 0f,
-                    sweepAngle = 140f,
-                    useCenter = false,
-                    topLeft = topLeft,
-                    size = innerSize,
-                    style = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round)
-                )
-                drawArc(
-                    color = accent.copy(alpha = 0.5f),
-                    startAngle = 180f,
-                    sweepAngle = 120f,
-                    useCenter = false,
-                    topLeft = topLeft,
-                    size = innerSize,
-                    style = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round)
-                )
-            }
-
-            // Core glowing disc with subtle Iron Man arc-reactor ticks
-            for (tick in 0 until 24) {
-                val angleRad = Math.toRadians((tick * 15.0) + outerAngle * 0.25)
-                val innerR = baseRadius * (if (tick % 3 == 0) 0.90f else 0.94f)
-                val outerR = baseRadius * 1.00f
-                val cosA = kotlin.math.cos(angleRad).toFloat()
-                val sinA = kotlin.math.sin(angleRad).toFloat()
-                drawLine(
-                    color = accent.copy(alpha = if (tick % 3 == 0) 0.65f else 0.28f),
-                    start = Offset(center.x + cosA * innerR, center.y + sinA * innerR),
-                    end = Offset(center.x + cosA * outerR, center.y + sinA * outerR),
-                    strokeWidth = if (tick % 3 == 0) 1.8.dp.toPx() else 1.dp.toPx(),
-                    cap = StrokeCap.Round
-                )
-            }
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colors = listOf(accent.copy(alpha = 0.50f), Color(0xFF0A1B33)),
-                    center = center,
-                    radius = baseRadius * 0.80f
-                ),
-                radius = baseRadius * 0.80f,
-                center = center
-            )
-            drawCircle(
-                color = accent,
-                radius = baseRadius * 0.80f,
-                center = center,
-                style = Stroke(width = 1.6.dp.toPx())
-            )
-            drawCircle(
-                color = JarvisCyan.copy(alpha = 0.45f),
-                radius = baseRadius * 0.62f,
-                center = center,
-                style = Stroke(width = 1.dp.toPx())
-            )
+            drawAiCore(status, accent, audioLevel, phase.floatValue)
         }
 
         Icon(
@@ -217,6 +101,89 @@ fun JarvisOrb(
         )
     }
 }
+
+/** Layered AI core: gyroscope rings projected from 3D, orbiting particles, energy waves. */
+private fun DrawScope.drawAiCore(status: AssistantStatus, accent: Color, audioLevel: Float, t: Float) {
+    val d = size.minDimension
+    val c = Offset(size.width / 2f, size.height / 2f)
+    val r = d * 0.44f
+    val active = status == AssistantStatus.LISTENING || status == AssistantStatus.SPEAKING
+    val energy = when (status) {
+        AssistantStatus.LISTENING -> audioLevel
+        AssistantStatus.SPEAKING -> 0.35f + 0.35f * abs(sin(t * 7f) * sin(t * 3.1f))
+        else -> 0f
+    }
+    val breathe = 1f + 0.03f * sin(t * 2.2f) + energy * 0.10f
+
+    drawCircle(
+        brush = Brush.radialGradient(listOf(accent.copy(alpha = 0.36f), accent.copy(alpha = 0.08f), Color.Transparent), c, d * 0.52f),
+        radius = d * 0.52f,
+        center = c
+    )
+    if (active) {
+        for (i in 0 until 2) {
+            val w = (t * 0.6f + i * 0.5f) % 1f
+            drawCircle(accent.copy(alpha = (1f - w) * 0.55f), r * (0.6f + w * 0.55f), c, style = Stroke(1.5.dp.toPx()))
+        }
+    }
+
+    // Three rings tilted in 3D; points at the back are drawn dimmer.
+    for (ring in 0 until 3) {
+        val tilt = 0.45f + ring * 0.5f + 0.25f * sin(t * 0.5f + ring)
+        val spin = t * (0.45f + ring * 0.2f) * (if (ring == 1) -1f else 1f) + ring * 2.1f
+        var previous = Offset.Unspecified
+        for (step in 0..48) {
+            val a = step / 48f * TWO_PI
+            val x = cos(a)
+            val y = sin(a) * cos(tilt)
+            val z = sin(a) * sin(tilt)
+            val scale = r * breathe * (1f + z * 0.08f)
+            val point = Offset(c.x + (x * cos(spin) - y * sin(spin)) * scale, c.y + (x * sin(spin) + y * cos(spin)) * scale)
+            if (previous != Offset.Unspecified) {
+                drawLine(
+                    accent.copy(alpha = 0.25f + 0.55f * ((z + 1f) / 2f)),
+                    previous,
+                    point,
+                    strokeWidth = (1.2f + (z + 1f) * 0.6f).dp.toPx(),
+                    cap = StrokeCap.Round
+                )
+            }
+            previous = point
+        }
+    }
+
+    for (i in 0 until 18) {
+        val a = i * 2.39996f + t * (0.3f + (i % 4) * 0.12f)
+        val orbit = r * (0.66f + (i % 5) * 0.085f) * breathe
+        drawCircle(
+            JarvisCyan.copy(alpha = 0.3f + (i % 3) * 0.2f),
+            (0.8f + i % 3 * 0.5f).dp.toPx(),
+            Offset(c.x + cos(a) * orbit, c.y + sin(a) * orbit * 0.92f)
+        )
+    }
+
+    for (tick in 0 until 36) {
+        val a = tick / 36f * TWO_PI - t * 0.15f
+        val inner = r * (if (tick % 3 == 0) 0.90f else 0.95f)
+        drawLine(
+            accent.copy(alpha = if (tick % 3 == 0) 0.6f else 0.25f),
+            Offset(c.x + cos(a) * inner, c.y + sin(a) * inner),
+            Offset(c.x + cos(a) * r, c.y + sin(a) * r),
+            strokeWidth = 1.dp.toPx()
+        )
+    }
+
+    val coreRadius = r * 0.52f * breathe
+    drawCircle(
+        brush = Brush.radialGradient(listOf(Color.White.copy(alpha = 0.55f), accent.copy(alpha = 0.55f), Color(0xFF0A1B33)), c, coreRadius),
+        radius = coreRadius,
+        center = c
+    )
+    drawCircle(accent, coreRadius, c, style = Stroke(1.6.dp.toPx()))
+    drawCircle(JarvisCyan.copy(alpha = 0.45f), coreRadius * 0.74f, c, style = Stroke(1.dp.toPx()))
+}
+
+private const val TWO_PI = 6.2831855f
 
 @Composable
 fun VoiceWaveform(

@@ -17,7 +17,13 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.Box
+import androidx.compose.runtime.saveable.rememberSaveable
+import com.jarvis.assistant.ui.components.BootSequence
+import com.jarvis.assistant.ui.components.HoloBackground
+import com.jarvis.assistant.ui.components.HudSounds
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
@@ -51,9 +57,9 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.setValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -102,14 +108,21 @@ class MainActivity : ComponentActivity() {
             val state by vm.uiState.collectAsStateWithLifecycle()
 
             JarvisTheme(oledBlack = state.settings.oledBlackTheme) {
-                JarvisRootApp(
-                    vm = vm,
-                    state = state,
-                    launchAction = pendingLaunchAction.value,
-                    onLaunchActionConsumed = { pendingLaunchAction.value = null },
-                    oauthCallbackUri = pendingOAuthCallbackUri.value,
-                    onOAuthCallbackConsumed = { pendingOAuthCallbackUri.value = null }
-                )
+                // Skip the start-up animation when opened from a shortcut that wants to act at once.
+                var booting by rememberSaveable {
+                    mutableStateOf(savedInstanceState == null && pendingLaunchAction.value == null)
+                }
+                Box(modifier = Modifier.fillMaxSize()) {
+                    JarvisRootApp(
+                        vm = vm,
+                        state = state,
+                        launchAction = pendingLaunchAction.value,
+                        onLaunchActionConsumed = { pendingLaunchAction.value = null },
+                        oauthCallbackUri = pendingOAuthCallbackUri.value,
+                        onOAuthCallbackConsumed = { pendingOAuthCallbackUri.value = null }
+                    )
+                    if (booting) BootSequence(onFinished = { booting = false })
+                }
             }
         }
     }
@@ -380,7 +393,10 @@ private fun JarvisRootApp(
                         }
                         NavigationBarItem(
                             selected = selected,
-                            onClick = { vm.selectTab(tab) },
+                            onClick = {
+                                HudSounds.play(context, HudSounds.Cue.TAP)
+                                vm.selectTab(tab)
+                            },
                             icon = { Icon(icon, contentDescription = tab.label) },
                             label = { Text(tab.label, style = MaterialTheme.typography.labelSmall, maxLines = 1) },
                             colors = NavigationBarItemDefaults.colors(
@@ -403,7 +419,9 @@ private fun JarvisRootApp(
                 .padding(innerPadding)
                 .imePadding()
         ) {
-            when (state.selectedTab) {
+            HoloBackground(MaterialTheme.colorScheme.background, Modifier.fillMaxSize())
+            Crossfade(targetState = state.selectedTab, animationSpec = tween(260), label = "tab") { tab ->
+            when (tab) {
                 JarvisTab.CHAT -> ChatScreen(
                     state = state,
                     onMicClick = handleMicClick,
@@ -514,6 +532,7 @@ private fun JarvisRootApp(
                         }
                     }
                 )
+            }
             }
         }
     }

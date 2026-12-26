@@ -75,7 +75,9 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import com.jarvis.assistant.ui.components.HudSounds
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
@@ -166,6 +168,12 @@ fun ChatScreen(
         }
     }
 
+    val context = LocalContext.current
+    LaunchedEffect(state.isListening) {
+        // Not while hands-free is running: the microphone would hear the tone.
+        if (state.isListening && !state.continuousServiceRunning) HudSounds.play(context, HudSounds.Cue.ACTIVATE)
+    }
+
     val statusColor = when (state.status) {
         AssistantStatus.ONLINE, AssistantStatus.STANDBY -> JarvisEmerald
         AssistantStatus.LISTENING -> JarvisCyan
@@ -177,15 +185,6 @@ fun ChatScreen(
     Column(
         modifier = modifier
             .fillMaxSize()
-            .background(
-                Brush.verticalGradient(
-                    colors = listOf(
-                        MaterialTheme.colorScheme.background,
-                        Color(0xFF071326),
-                        MaterialTheme.colorScheme.background
-                    )
-                )
-            )
     ) {
         // Row 1: Pinned Horizontal Brand Header (never wraps letter-by-letter even on small 320-360dp phones)
         Row(
@@ -382,6 +381,19 @@ fun ChatScreen(
                 .testTag("assistant_scroll_list")
         ) {
             if (!isImeVisible) {
+                if (state.messages.size <= 1) {
+                    item(key = "reactor_core") {
+                        Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                            JarvisOrb(
+                                status = state.status,
+                                audioLevel = state.audioLevel,
+                                size = 170.dp,
+                                onClick = onMicClick,
+                                modifier = Modifier.testTag("jarvis_orb_mic")
+                            )
+                        }
+                    }
+                }
                 item(key = "hero_orb_card") {
                     Surface(
                         modifier = Modifier.fillMaxWidth(),

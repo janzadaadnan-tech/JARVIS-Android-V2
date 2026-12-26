@@ -50,6 +50,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import com.jarvis.assistant.ui.components.HudSounds
+import com.jarvis.assistant.voice.VoicePreferences
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
@@ -152,6 +154,42 @@ fun SettingsScreen(
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
+        }
+
+        item {
+            SettingsCard(title = "Interface Sounds") {
+                val context = androidx.compose.ui.platform.LocalContext.current
+                var keepTalking by remember { mutableStateOf(VoicePreferences.continuousConversation(context)) }
+                ToggleRow(
+                    title = "Continuous Conversation",
+                    subtitle = "Keep listening after each spoken answer",
+                    checked = keepTalking,
+                    onCheckedChange = {
+                        keepTalking = it
+                        VoicePreferences.setContinuousConversation(context, it)
+                    }
+                )
+                var soundsOn by remember { mutableStateOf(HudSounds.isEnabled(context)) }
+                var soundLevel by remember { mutableStateOf(HudSounds.volume(context)) }
+                ToggleRow(
+                    title = "HUD Sound Effects",
+                    subtitle = "Start-up, button and microphone tones",
+                    checked = soundsOn,
+                    onCheckedChange = {
+                        soundsOn = it
+                        HudSounds.save(context, it, soundLevel)
+                    }
+                )
+                Slider(
+                    value = soundLevel,
+                    enabled = soundsOn,
+                    onValueChange = { soundLevel = it },
+                    onValueChangeFinished = {
+                        HudSounds.save(context, soundsOn, soundLevel)
+                        HudSounds.play(context, HudSounds.Cue.ACTIVATE)
+                    }
+                )
+            }
         }
 
         // Voice Preferences

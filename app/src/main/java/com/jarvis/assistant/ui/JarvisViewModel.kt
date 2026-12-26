@@ -50,6 +50,9 @@ import com.jarvis.assistant.futuristic.FuturisticModule
 import com.jarvis.assistant.futuristic.GestureActionType
 import com.jarvis.assistant.futuristic.GestureConfig
 import com.jarvis.assistant.futuristic.GestureControlEngine
+import com.jarvis.assistant.notifications.JarvisNotificationListener
+import com.jarvis.assistant.voice.AppForegroundTracker
+import com.jarvis.assistant.voice.VoicePreferences
 import com.jarvis.assistant.futuristic.InventionProject
 import com.jarvis.assistant.futuristic.InventionRepository
 import com.jarvis.assistant.futuristic.NeuralStage
@@ -131,6 +134,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -291,10 +295,20 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     private val vidIqStore = VidIqTokenStore(application)
     private val vidIqMcp = VidIqMcpClient()
 
+    private var lastInputWasVoice = false
+    private var followUpListening = false
+
     private val voiceManager = VoiceAssistantManager(
         context = application,
-        onRecognizedText = { transcript -> submitUserMessage(transcript) },
-        onVoiceError = { errorText -> showBanner(errorText) },
+        onRecognizedText = { transcript ->
+            followUpListening = false
+            lastInputWasVoice = true
+            submitUserMessage(transcript)
+        },
+        onVoiceError = { errorText ->
+            // Silence after an automatic follow-up is normal, not an error.
+            if (followUpListening) followUpListening = false else showBanner(errorText)
+        },
         dynamicTtsProvider = { text, languageCode ->
             apiClient.synthesizeSpeech(
                 workerBaseUrl = _uiState.value.settings.workerUrl,
@@ -346,6 +360,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         refreshDeviceInfo()
         loadInstalledApps()
         pingBackendHealth()
+        startProactiveAlerts()
     }
 
     private fun loadInitialState() {
@@ -461,6 +476,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             voiceManager.isSpeaking.collect { speaking ->
                 ContinuousListeningService.notifyTtsSpeaking(speaking)
+                if (!speaking && lastInputWasVoice) scheduleFollowUpListening()
                 _uiState.update { it.copy(isSpeaking = speaking, status = computeStatus(it.copy(isSpeaking = speaking))) }
             }
         }
@@ -552,6 +568,83 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    // region Conversation, alerts and notifications
+
+    /** Without hands-free: reopen the mic once after JARVIS finishes answering a spoken question. */
+    private fun scheduleFollowUpListening() {
+        lastInputWasVoice = false
+        if (!VoicePreferences.continuousConversation(getApplication())) return
+        viewModelScope.launch {
+            delay(700)
+            val s = _uiState.value
+            if (!s.continuousServiceRunning && !s.isSpeaking && !s.isListening && !s.isProcessing &&
+                s.pendingConfirmation == null && AppForegroundTracker.isForeground.value
+            ) {
+                followUpListening = true
+                startVoiceListening()
+            }
+        }
+    }
+
+    private fun startProactiveAlerts() {
+        viewModelScope.launch {
+            val announced = mutableSetOf<String>()
+            delay(20_000)
+            while (true) {
+                val s = _uiState.value
+                if (s.alertPrefs.redAlertModeEnabled) {
+                    val app = getApplication<Application>()
+                    val snapshot = withContext(Dispatchers.IO) { runCatching { ExtendedHardwareMonitor.capture(app) }.getOrNull() }
+                    if (snapshot != null) {
+                        val alerts = TacticalAlertManager.evaluateSystemAlerts(snapshot, s.backendReachable, 0, 0, s.alertPrefs)
+                        // A cleared condition may warn again the next time it happens.
+                        announced.retainAll(alerts.map { it.id }.toSet())
+                        val fresh = alerts.firstOrNull { it.severity != TacticalAlertSeverity.INFO && it.id !in announced }
+                        val busy = s.isListening || s.isSpeaking || s.isProcessing ||
+                            ContinuousListeningService.isAwakeForCommand.value
+                        if (fresh != null && !busy) {
+                            announced += fresh.id
+                            TacticalAlertManager.postSystemNotificationIfAllowed(app, fresh)
+                            showBanner("${fresh.title}: ${fresh.message}")
+                            if (s.settings.voiceOutputEnabled) {
+                                voiceManager.speak(text = "Sir, alert. ${fresh.title}.", language = s.settings.voiceLanguage)
+                            }
+                        }
+                    }
+                }
+                delay(60_000)
+            }
+        }
+    }
+
+    /** Message text is spoken only; it is not stored in chat history or sent to the AI. */
+    private fun readNotificationsAloud() {
+        val app = getApplication<Application>()
+        if (!JarvisNotificationListener.hasAccess(app)) {
+            appendAssistantReply("Pehle JARVIS ko Notification access dein, phir dobara kahein.")
+            JarvisNotificationListener.openAccessSettings(app)
+            return
+        }
+        val items = JarvisNotificationListener.readRecent(app)
+        when {
+            items == null -> appendAssistantReply("Notification access abhi connect nahi hua. Ek baar access off karke dobara on karein.")
+            items.isEmpty() -> appendAssistantReply("Koi nayi notification nahi hai.")
+            else -> {
+                appendAssistantReply("${items.size} notifications sunata hoon.", speak = false)
+                if (_uiState.value.settings.voiceOutputEnabled) {
+                    val text = items.joinToString(". ")
+                    voiceManager.speak(
+                        text = text,
+                        language = LanguageDetector.detect(text) ?: _uiState.value.settings.voiceLanguage
+                    )
+                } else {
+                    showBanner(items.first())
+                }
+            }
+        }
+    }
+    // endregion
+
     private fun computeStatus(state: JarvisUiState): AssistantStatus = when {
         state.isListening -> AssistantStatus.LISTENING
         state.isProcessing -> AssistantStatus.PROCESSING
@@ -594,6 +687,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun stopSpeaking() {
+        lastInputWasVoice = false
         voiceManager.stopSpeaking()
     }
 
@@ -890,6 +984,8 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
 
     private fun stepOrder(command: ParsedCommand): Int = when (command) {
         is ParsedCommand.StopSpeaking,
+        is ParsedCommand.ReadNotifications,
+        is ParsedCommand.StartGestureMode,
         is ParsedCommand.ToggleFlashlight,
         is ParsedCommand.AdjustVolume,
         is ParsedCommand.SetBrightness,
@@ -937,6 +1033,14 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
             is ParsedCommand.StopSpeaking -> {
                 stopSpeaking()
                 appendAssistantReply("Stopped speaking.", speak = false)
+            }
+            is ParsedCommand.ReadNotifications -> readNotificationsAloud()
+            is ParsedCommand.StartGestureMode -> {
+                updateGestureConfig(
+                    _uiState.value.gestureConfig.copy(enabled = true, requireConfirmForSensitive = false)
+                )
+                openFuturisticSuite(FuturisticModule.GESTURE)
+                appendAssistantReply("Gesture mode on. Camera ke saamne haath hilayein.")
             }
             is ParsedCommand.ToggleFlashlight -> {
                 handleActionResult(phoneControl.setFlashlight(command.enabled, command.brightnessPercent))

@@ -19,6 +19,8 @@ enum class YouTubeActionMode {
 }
 
 sealed class ParsedCommand {
+    data object ReadNotifications : ParsedCommand()
+    data object StartGestureMode : ParsedCommand()
     data class ToggleFlashlight(val enabled: Boolean, val brightnessPercent: Int? = null) : ParsedCommand()
     data class AdjustVolume(val delta: Int? = null, val absolutePercent: Int? = null, val mute: Boolean = false) : ParsedCommand()
     data class SetBrightness(val percent: Int) : ParsedCommand()
@@ -122,6 +124,17 @@ object NaturalCommandParser {
         return result
     }
 
+    private val readNotificationsRegex = Regex(
+        """(?:(?:read|check|show)\s+(?:out\s+)?(?:my\s+|the\s+)?(?:new\s+)?(?:notifications?|messages))|""" +
+            """(?:(?:meri\s+|mere\s+)?(?:notifications?|messages?)\s+(?:parho|parhein|padho|padhao|sunao|sunaein|batao|check\s+karo|parh\s+kar\s+sunao))|""" +
+            """(?:(?:मेरी\s+|मेरे\s+)?(?:नोटिफिकेशन|नोटिफ़िकेशन|मैसेज)\s*(?:पढ़ो|पढ़ो|सुनाओ|बताओ|चेक करो))|""" +
+            """(?:(?:میری\s+|میرے\s+)?(?:نوٹیفکیشن|نوٹیفیکیشن|میسج)\s*(?:پڑھو|سناؤ|بتاؤ))"""
+    )
+    private val gestureModeRegex = Regex(
+        """(?:(?:start|open|turn\s+on|enable)\s+)?(?:hand\s+)?gestures?\s+(?:mode|control)(?:\s+(?:on|chalu\s+karo|on\s+karo|kholo))?|""" +
+            """(?:ishar[ae]y?\s+(?:mode\s+)?(?:on\s+karo|chalu\s+karo|kholo))|(?:जेस्चर\s+मोड.*)|(?:इशारे\s+चालू\s+करो)"""
+    )
+
     fun parse(rawInput: String, nowMillis: Long = System.currentTimeMillis()): ParsedCommand =
         when (val command = parseCommand(rawInput, nowMillis)) {
             is ParsedCommand.SendWhatsApp -> command.copy(message = cleanDictation(command.message))
@@ -155,6 +168,10 @@ object NaturalCommandParser {
         if (text in setOf("stop", "stop speaking", "chup", "chup ho jao", "bas", "quiet", "silence", "ruko", "رک जाओ", "رک جاؤ", "रुको", "चुप")) {
             return ParsedCommand.StopSpeaking
         }
+
+        // Whole-sentence matches only, so ordinary messages that mention these words are not captured.
+        if (readNotificationsRegex.matches(text)) return ParsedCommand.ReadNotifications
+        if (gestureModeRegex.matches(text)) return ParsedCommand.StartGestureMode
 
         // Memory save (requires confirmation in UI)
         parseSaveMemory(cleaned, text)?.let { return it }

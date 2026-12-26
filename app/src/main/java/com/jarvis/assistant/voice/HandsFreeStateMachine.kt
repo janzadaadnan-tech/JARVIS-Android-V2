@@ -101,6 +101,14 @@ class HandsFreeStateMachine(
      * Returns false when wake word is disabled, during cooldown, while TTS/manual mic is active,
      * or if already past wake detection.
      */
+    /** After a spoken answer, accept the next command without the wake word. */
+    fun armFollowUp(): Boolean {
+        if (!wakeWordEnabled || !hasMicPermission || ttsPlaying || manualMicActive) return false
+        micSessionActive = false
+        state = ListeningState.WAKE_WORD_DETECTED
+        return true
+    }
+
     fun onWakeWordDetected(hasInlineCommand: Boolean = false): Boolean {
         if (!wakeWordEnabled || !hasMicPermission || ttsPlaying || manualMicActive) return false
         if (state == ListeningState.WAKE_WORD_DETECTED ||

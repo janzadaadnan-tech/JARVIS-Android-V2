@@ -263,6 +263,8 @@ export default {
       systemPrompt = `${systemPrompt}\n\nUser-approved personal context (use naturally when relevant):\n${safeContext}`;
     }
 
+    systemPrompt = `${systemPrompt}\n\n${currentTimeLine(request.cf?.timezone)}`;
+
     const wantsStream = body?.stream === true;
     const fastVoice = body?.fastVoice === true;
     const hasGroq = Boolean(env.GROQ_API_KEY);
@@ -585,6 +587,16 @@ async function pipeGroqStream(env, systemPrompt, safeMessages, timeoutMs, onDelt
     return { ok: false, error: err && err.name === "AbortError" ? "AI service timed out." : "Upstream AI service error." };
   } finally {
     clearTimeout(timeoutId);
+  }
+}
+
+function currentTimeLine(timeZone) {
+  const format = (zone) => new Intl.DateTimeFormat("en-GB", { dateStyle: "full", timeStyle: "short", timeZone: zone }).format(new Date());
+  try {
+    const zone = timeZone || "UTC";
+    return `Current date and time: ${format(zone)} (${zone}).`;
+  } catch {
+    return `Current date and time: ${format("UTC")} (UTC).`;
   }
 }
 

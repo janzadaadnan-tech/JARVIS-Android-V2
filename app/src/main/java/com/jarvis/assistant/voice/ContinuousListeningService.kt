@@ -1,5 +1,7 @@
 package com.jarvis.assistant.voice
 
+import com.jarvis.assistant.domain.ParsedCommand
+import com.jarvis.assistant.domain.NaturalCommandParser
 import android.Manifest
 import android.app.Notification
 import android.app.NotificationChannel
@@ -499,6 +501,19 @@ class ContinuousListeningService : Service() {
                 return
             }
 
+            if (error == SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED ||
+                error == SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE
+            ) {
+                destroySpeechRecognizer()
+                if (SpeechEngines.switchToNext(applicationContext)) {
+                    scheduleRestart(400L)
+                } else {
+                    _lastError.value = "This voice language is not available. Download it in the Google app."
+                    returnToWakeWait(IDLE_RESTART_MS)
+                }
+                return
+            }
+
             val wasAwaitingCommand = stateMachine.state == ListeningState.WAKE_WORD_DETECTED ||
                 stateMachine.state == ListeningState.LISTENING
             if (wasAwaitingCommand &&
@@ -697,7 +712,30 @@ class ContinuousListeningService : Service() {
         }
     }
 
+    private var followUpRequestedAt = 0L
+
+    /** Keeps the conversation open: listen again, without "Jarvis", once the answer has been spoken. */
+    private fun startFollowUpIfRequested(): Boolean {
+        val requestedAt = followUpRequestedAt
+        followUpRequestedAt = 0L
+        if (requestedAt == 0L || System.currentTimeMillis() - requestedAt > FOLLOW_UP_EXPIRY_MS) return false
+        if (!VoicePreferences.continuousConversation(applicationContext) || !stateMachine.armFollowUp()) return false
+        _isAwakeForCommand.value = true
+        publishState(ListeningState.WAKE_WORD_DETECTED)
+        acquireShortWakeLock()
+        updateNotification("Listening for a follow-up…")
+        handler.removeCallbacks(commandTimeoutRunnable)
+        handler.postDelayed(commandTimeoutRunnable, COMMAND_TIMEOUT_MS)
+        scheduleRestart(300L)
+        return true
+    }
+
     private fun dispatchCommand(command: String) {
+        followUpRequestedAt = if (NaturalCommandParser.parse(command) is ParsedCommand.StopSpeaking) {
+            0L
+        } else {
+            System.currentTimeMillis()
+        }
         when {
             AppForegroundTracker.isForeground.value -> _recognizedCommands.tryEmit(command)
             android.provider.Settings.canDrawOverlays(this) -> launchCommandTrampoline(command)
@@ -839,6 +877,7 @@ class ContinuousListeningService : Service() {
         private const val COMMAND_TIMEOUT_MS = 10_000L
         private const val IDLE_RESTART_MS = 3_500L
         private const val POST_COMMAND_RESUME_MS = 2_200L
+        private const val FOLLOW_UP_EXPIRY_MS = 60_000L
 
         @Volatile
         private var externalTtsSpeaking = false
@@ -876,6 +915,7 @@ class ContinuousListeningService : Service() {
                         instance.pauseFromExternalAudio(isTts = true)
                     } else {
                         instance.resumeAfterExternalAudio(delayMs = 600L)
+                        instance.startFollowUpIfRequested()
                     }
                 }
             } else if (_isRunning.value) {

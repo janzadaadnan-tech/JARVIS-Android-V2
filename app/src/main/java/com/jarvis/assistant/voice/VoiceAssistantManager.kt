@@ -1,5 +1,8 @@
 package com.jarvis.assistant.voice
 
+import android.Manifest
+import android.content.pm.PackageManager
+import androidx.core.content.ContextCompat
 import android.content.Context
 import android.content.Intent
 import android.media.AudioAttributes
@@ -427,7 +430,7 @@ class VoiceAssistantManager(
     private fun startRecognizerWithTag(languageTag: String) {
         try {
             if (speechRecognizer == null) {
-                speechRecognizer = SpeechRecognizer.createSpeechRecognizer(context.applicationContext)
+                speechRecognizer = SpeechEngines.create(context.applicationContext)
                 speechRecognizer?.setRecognitionListener(recognitionListener)
             }
 
@@ -1317,6 +1320,39 @@ class VoiceAssistantManager(
                 } finally {
                     speechRecognizer = null
                 }
+            }
+            if (error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS &&
+                ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
+                PackageManager.PERMISSION_GRANTED
+            ) {
+                try {
+                    speechRecognizer?.destroy()
+                } catch (_: Exception) {
+                } finally {
+                    speechRecognizer = null
+                }
+                onVoiceError(
+                    if (SpeechEngines.switchToNext(context.applicationContext)) {
+                        "That speech service refused. Switched to another one, tap the mic again."
+                    } else {
+                        "No speech service could use the microphone. Installed: " +
+                            SpeechEngines.installedNames(context.applicationContext)
+                    }
+                )
+                return
+            }
+            // Every language tag failed in this speech service: try the next service.
+            if ((error == ERROR_LANGUAGE_NOT_SUPPORTED || error == ERROR_LANGUAGE_UNAVAILABLE) &&
+                SpeechEngines.switchToNext(context.applicationContext)
+            ) {
+                try {
+                    speechRecognizer?.destroy()
+                } catch (_: Exception) {
+                } finally {
+                    speechRecognizer = null
+                }
+                mainHandler.post { startListening(activeLanguage) }
+                return
             }
             val message = when (error) {
                 SpeechRecognizer.ERROR_AUDIO -> "Audio recording error."

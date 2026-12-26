@@ -186,6 +186,10 @@ fun CommandCenterSheet(
             ) {
                 when (state.commandCenterSection) {
                     CommandCenterSection.MISSION -> item {
+                        com.jarvis.assistant.ui.components.MissionHologram(
+                            backendOnline = state.backendReachable,
+                            modifier = Modifier.padding(bottom = 12.dp)
+                        )
                         MissionAndIntelContent(
                             state = state,
                             onFetchWeather = onFetchWeather,
