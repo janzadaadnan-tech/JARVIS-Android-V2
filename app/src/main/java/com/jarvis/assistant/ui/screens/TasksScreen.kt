@@ -2,7 +2,6 @@ package com.jarvis.assistant.ui.screens
 
 import android.app.DatePickerDialog
 import android.app.TimePickerDialog
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -16,7 +15,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Alarm
@@ -36,7 +34,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -48,17 +45,21 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import com.jarvis.assistant.data.model.ReminderItem
 import com.jarvis.assistant.data.model.RepeatInterval
+import com.jarvis.assistant.ui.components.HoloBackdrop
+import com.jarvis.assistant.ui.components.HoloCard
+import com.jarvis.assistant.ui.components.HoloHeader
+import com.jarvis.assistant.ui.components.HoloStatusBadge
 import com.jarvis.assistant.ui.theme.JarvisAmber
-import com.jarvis.assistant.ui.theme.JarvisCyan
 import com.jarvis.assistant.ui.theme.JarvisEmerald
 import com.jarvis.assistant.ui.theme.JarvisRose
-import com.jarvis.assistant.ui.theme.JarvisSurfaceBorder
+import com.jarvis.assistant.ui.theme.LocalJarvisHudStyle
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
@@ -73,103 +74,111 @@ fun TasksScreen(
     onDeleteReminder: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val hud = LocalJarvisHudStyle.current
     var showCompleted by remember { mutableStateOf(false) }
     var editingReminder by remember { mutableStateOf<ReminderItem?>(null) }
     var showDialog by remember { mutableStateOf(false) }
 
+    val activeCount = remember(reminders) { reminders.count { !it.isCompleted } }
+    val doneCount = remember(reminders) { reminders.count { it.isCompleted } }
     val displayed = remember(reminders, showCompleted) {
         if (showCompleted) reminders.filter { it.isCompleted }.sortedByDescending { it.triggerAtMillis }
         else reminders.filter { !it.isCompleted }.sortedBy { it.triggerAtMillis }
     }
 
-    Scaffold(
-        containerColor = androidx.compose.ui.graphics.Color.Transparent,
-        floatingActionButton = {
-            FloatingActionButton(
-                onClick = {
-                    editingReminder = null
-                    showDialog = true
-                },
-                containerColor = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.testTag("add_reminder_fab")
-            ) {
-                Icon(Icons.Filled.Add, contentDescription = "Add reminder", tint = MaterialTheme.colorScheme.onPrimary)
-            }
-        },
-        modifier = modifier
-    ) { innerPadding ->
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding)
-                .padding(horizontal = 16.dp)
-        ) {
-            Spacer(modifier = Modifier.height(12.dp))
-            Text("Reminders & Tasks", style = MaterialTheme.typography.headlineSmall, color = JarvisCyan)
-            Text(
-                "One-time, recurring reminders & alarms",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-
-            Spacer(modifier = Modifier.height(10.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilterChip(
-                    selected = !showCompleted,
-                    onClick = { showCompleted = false },
-                    label = { Text("Active (${reminders.count { !it.isCompleted }})") },
-                    modifier = Modifier.testTag("active_reminders_chip")
-                )
-                FilterChip(
-                    selected = showCompleted,
-                    onClick = { showCompleted = true },
-                    label = { Text("History (${reminders.count { it.isCompleted }})") },
-                    modifier = Modifier.testTag("history_reminders_chip")
-                )
-            }
-
-            Spacer(modifier = Modifier.height(8.dp))
-            if (displayed.isEmpty()) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center
+    HoloBackdrop(modifier = modifier) {
+        Scaffold(
+            containerColor = Color.Transparent,
+            floatingActionButton = {
+                FloatingActionButton(
+                    onClick = {
+                        editingReminder = null
+                        showDialog = true
+                    },
+                    containerColor = hud.primary,
+                    modifier = Modifier.testTag("add_reminder_fab")
                 ) {
-                    Icon(
-                        Icons.Filled.Schedule,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(56.dp)
+                    Icon(Icons.Filled.Add, contentDescription = "Add reminder", tint = MaterialTheme.colorScheme.onPrimary)
+                }
+            }
+        ) { innerPadding ->
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding)
+                    .padding(horizontal = 16.dp)
+            ) {
+                Spacer(modifier = Modifier.height(12.dp))
+                HoloHeader(
+                    title = "Reminders & Tasks",
+                    subtitle = "Scheduled reminders & alarms",
+                    trailing = {
+                        HoloStatusBadge(
+                            label = "$activeCount ACTIVE",
+                            accentColor = if (activeCount > 0) hud.goldAccent else JarvisEmerald
+                        )
+                    }
+                )
+
+                Spacer(modifier = Modifier.height(10.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(
+                        selected = !showCompleted,
+                        onClick = { showCompleted = false },
+                        label = { Text("Active ($activeCount)") },
+                        modifier = Modifier.testTag("active_reminders_chip")
                     )
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Text(
-                        if (showCompleted) "No completed reminders yet" else "No active reminders",
-                        style = MaterialTheme.typography.titleMedium
-                    )
-                    Text(
-                        "Tap + or say \"Remind me in 15 min to drink water\".",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    FilterChip(
+                        selected = showCompleted,
+                        onClick = { showCompleted = true },
+                        label = { Text("History ($doneCount)") },
+                        modifier = Modifier.testTag("history_reminders_chip")
                     )
                 }
-            } else {
-                LazyColumn(
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                    contentPadding = PaddingValues(bottom = 84.dp),
-                    modifier = Modifier.weight(1f)
-                ) {
-                    items(displayed, key = { it.id }) { item ->
-                        ReminderCard(
-                            item = item,
-                            onToggle = { onToggleCompleted(item.id) },
-                            onEdit = {
-                                editingReminder = item
-                                showDialog = true
-                            },
-                            onDelete = { onDeleteReminder(item.id) }
+
+                Spacer(modifier = Modifier.height(8.dp))
+                if (displayed.isEmpty()) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center
+                    ) {
+                        Icon(
+                            Icons.Filled.Schedule,
+                            contentDescription = null,
+                            tint = hud.primary.copy(alpha = 0.65f),
+                            modifier = Modifier.size(56.dp)
                         )
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Text(
+                            if (showCompleted) "No completed reminders yet" else "No active reminders",
+                            style = MaterialTheme.typography.titleMedium
+                        )
+                        Text(
+                            "Tap + or say \"Remind me in 15 min to drink water\".",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                } else {
+                    LazyColumn(
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        contentPadding = PaddingValues(bottom = 84.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        items(displayed, key = { it.id }) { item ->
+                            ReminderCard(
+                                item = item,
+                                onToggle = { onToggleCompleted(item.id) },
+                                onEdit = {
+                                    editingReminder = item
+                                    showDialog = true
+                                },
+                                onDelete = { onDeleteReminder(item.id) }
+                            )
+                        }
                     }
                 }
             }
@@ -195,25 +204,26 @@ private fun ReminderCard(
     onEdit: () -> Unit,
     onDelete: () -> Unit
 ) {
+    val hud = LocalJarvisHudStyle.current
     val formattedDate = remember(item.triggerAtMillis) {
         SimpleDateFormat("EEE, MMM d • h:mm a", Locale.getDefault()).format(Date(item.triggerAtMillis))
     }
+    val accent = when {
+        item.isCompleted -> JarvisEmerald
+        item.isAlarm -> JarvisAmber
+        else -> hud.primary
+    }
 
-    Surface(
-        shape = RoundedCornerShape(16.dp),
-        color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, JarvisSurfaceBorder),
-        modifier = Modifier.fillMaxWidth()
-    ) {
+    HoloCard(accentColor = accent, cornerLength = 10.dp, contentPadding = 8.dp) {
         Row(
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 10.dp),
+            modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically
         ) {
             IconButton(onClick = onToggle) {
                 Icon(
                     imageVector = if (item.isCompleted) Icons.Filled.CheckCircle else Icons.Filled.RadioButtonUnchecked,
                     contentDescription = if (item.isCompleted) "Mark pending" else "Mark completed",
-                    tint = if (item.isCompleted) JarvisEmerald else JarvisCyan
+                    tint = if (item.isCompleted) JarvisEmerald else hud.primary
                 )
             }
 
@@ -230,7 +240,7 @@ private fun ReminderCard(
                     Icon(
                         imageVector = if (item.isAlarm) Icons.Filled.Alarm else Icons.Filled.NotificationsActive,
                         contentDescription = null,
-                        tint = if (item.isAlarm) JarvisAmber else MaterialTheme.colorScheme.primary,
+                        tint = accent,
                         modifier = Modifier.size(14.dp)
                     )
                     Text(

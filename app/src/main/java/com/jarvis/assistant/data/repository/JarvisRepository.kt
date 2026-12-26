@@ -7,6 +7,8 @@ import com.jarvis.assistant.data.model.AppSettings
 import com.jarvis.assistant.data.model.ChatMessage
 import com.jarvis.assistant.data.model.ChatRole
 import com.jarvis.assistant.data.model.ConversationSession
+import com.jarvis.assistant.data.model.HudColorTheme
+import com.jarvis.assistant.data.model.HudRingStyle
 import com.jarvis.assistant.data.model.MemoryCategory
 import com.jarvis.assistant.data.model.MemoryItem
 import com.jarvis.assistant.data.model.ReminderItem
@@ -32,6 +34,10 @@ class JarvisRepository(context: Context) {
         val rawUrl = settingsPrefs.getString(KEY_WORKER_URL, JarvisConfig.DEFAULT_WORKER_URL)
             ?: JarvisConfig.DEFAULT_WORKER_URL
         val safeUrl = JarvisConfig.resolveWorkerUrl(rawUrl)
+        val themeName = settingsPrefs.getString(KEY_HUD_COLOR_THEME, HudColorTheme.CYAN_BLUE.name)
+        val hudTheme = HudColorTheme.entries.firstOrNull { it.name == themeName } ?: HudColorTheme.CYAN_BLUE
+        val ringName = settingsPrefs.getString(KEY_HUD_RING_STYLE, HudRingStyle.CLASSIC_ARC.name)
+        val ringStyle = HudRingStyle.entries.firstOrNull { it.name == ringName } ?: HudRingStyle.CLASSIC_ARC
         return AppSettings(
             voiceOutputEnabled = settingsPrefs.getBoolean(KEY_VOICE_ENABLED, true),
             customVoiceEnabled = settingsPrefs.getBoolean(KEY_CUSTOM_VOICE_ENABLED, true),
@@ -43,7 +49,15 @@ class JarvisRepository(context: Context) {
             wakeSoundFeedbackEnabled = settingsPrefs.getBoolean(KEY_WAKE_SOUND_FEEDBACK, true),
             oledBlackTheme = settingsPrefs.getBoolean(KEY_OLED_THEME, false),
             notificationsEnabled = settingsPrefs.getBoolean(KEY_NOTIFICATIONS, true),
-            workerUrl = safeUrl
+            workerUrl = safeUrl,
+            hudColorTheme = hudTheme,
+            hudRingStyle = ringStyle,
+            animatedEffectsEnabled = settingsPrefs.getBoolean(KEY_ANIMATED_EFFECTS, true),
+            lowPowerMode = settingsPrefs.getBoolean(KEY_LOW_POWER_MODE, false),
+            bootSequenceEnabled = settingsPrefs.getBoolean(KEY_BOOT_SEQUENCE, true),
+            soundEffectsEnabled = settingsPrefs.getBoolean(KEY_SOUND_FX_ENABLED, true),
+            soundEffectsVolume = settingsPrefs.getFloat(KEY_SOUND_FX_VOLUME, 0.65f).coerceIn(0f, 1f),
+            preferReactorOnDashboard = settingsPrefs.getBoolean(KEY_PREFER_REACTOR, true)
         )
     }
 
@@ -61,6 +75,14 @@ class JarvisRepository(context: Context) {
             .putBoolean(KEY_OLED_THEME, settings.oledBlackTheme)
             .putBoolean(KEY_NOTIFICATIONS, settings.notificationsEnabled)
             .putString(KEY_WORKER_URL, safeUrl)
+            .putString(KEY_HUD_COLOR_THEME, settings.hudColorTheme.name)
+            .putString(KEY_HUD_RING_STYLE, settings.hudRingStyle.name)
+            .putBoolean(KEY_ANIMATED_EFFECTS, settings.animatedEffectsEnabled)
+            .putBoolean(KEY_LOW_POWER_MODE, settings.lowPowerMode)
+            .putBoolean(KEY_BOOT_SEQUENCE, settings.bootSequenceEnabled)
+            .putBoolean(KEY_SOUND_FX_ENABLED, settings.soundEffectsEnabled)
+            .putFloat(KEY_SOUND_FX_VOLUME, settings.soundEffectsVolume.coerceIn(0f, 1f))
+            .putBoolean(KEY_PREFER_REACTOR, settings.preferReactorOnDashboard)
             .apply()
     }
     // endregion
@@ -304,6 +326,14 @@ class JarvisRepository(context: Context) {
         private const val KEY_OLED_THEME = "oled_theme"
         private const val KEY_NOTIFICATIONS = "notifications_enabled"
         private const val KEY_WORKER_URL = "worker_url"
+        private const val KEY_HUD_COLOR_THEME = "hud_color_theme"
+        private const val KEY_HUD_RING_STYLE = "hud_ring_style"
+        private const val KEY_ANIMATED_EFFECTS = "animated_effects_enabled"
+        private const val KEY_LOW_POWER_MODE = "low_power_mode"
+        private const val KEY_BOOT_SEQUENCE = "boot_sequence_enabled"
+        private const val KEY_SOUND_FX_ENABLED = "sound_effects_enabled"
+        private const val KEY_SOUND_FX_VOLUME = "sound_effects_volume"
+        private const val KEY_PREFER_REACTOR = "prefer_reactor_dashboard"
 
         private const val KEY_SESSIONS = "encrypted_sessions"
         private const val KEY_MEMORIES = "encrypted_memories"

@@ -94,6 +94,64 @@ enum class VoicePlaybackSource(val label: String) {
     SYSTEM_TTS("Android TTS")
 }
 
+enum class HudColorTheme(
+    val label: String,
+    val primaryHex: Long,
+    val secondaryHex: Long,
+    val accentGlowHex: Long,
+    val deepBgHex: Long,
+    val surfaceHex: Long,
+    val surfaceElevatedHex: Long,
+    val borderHex: Long
+) {
+    CYAN_BLUE(
+        label = "Cyan-Blue",
+        primaryHex = 0xFF00E5FF,
+        secondaryHex = 0xFF38BDF8,
+        accentGlowHex = 0xFF67E8F9,
+        deepBgHex = 0xFF030914,
+        surfaceHex = 0xFF081426,
+        surfaceElevatedHex = 0xFF0E2038,
+        borderHex = 0xFF193C62
+    ),
+    DEEP_INDIGO(
+        label = "Deep Indigo",
+        primaryHex = 0xFF60A5FA,
+        secondaryHex = 0xFF818CF8,
+        accentGlowHex = 0xFFA5B4FC,
+        deepBgHex = 0xFF040714,
+        surfaceHex = 0xFF0B1126,
+        surfaceElevatedHex = 0xFF131B3A,
+        borderHex = 0xFF283568
+    ),
+    MARK_GOLD(
+        label = "Mark Gold",
+        primaryHex = 0xFFF5B041,
+        secondaryHex = 0xFF00E5FF,
+        accentGlowHex = 0xFFFFD54F,
+        deepBgHex = 0xFF0A0804,
+        surfaceHex = 0xFF14110A,
+        surfaceElevatedHex = 0xFF211A0E,
+        borderHex = 0xFF4A3818
+    ),
+    CRIMSON_RED(
+        label = "Crimson Red",
+        primaryHex = 0xFFFB566B,
+        secondaryHex = 0xFFFF8A5B,
+        accentGlowHex = 0xFFFF8FA3,
+        deepBgHex = 0xFF0B0406,
+        surfaceHex = 0xFF170B0F,
+        surfaceElevatedHex = 0xFF241118,
+        borderHex = 0xFF4F202D
+    )
+}
+
+enum class HudRingStyle(val label: String) {
+    CLASSIC_ARC("Classic Arc"),
+    DUAL_GYRO("Dual Gyro"),
+    TACTICAL("Tactical")
+}
+
 data class AppSettings(
     val voiceOutputEnabled: Boolean = true,
     val customVoiceEnabled: Boolean = true,
@@ -105,7 +163,15 @@ data class AppSettings(
     val wakeSoundFeedbackEnabled: Boolean = true,
     val oledBlackTheme: Boolean = false,
     val notificationsEnabled: Boolean = true,
-    val workerUrl: String = com.jarvis.assistant.config.JarvisConfig.DEFAULT_WORKER_URL
+    val workerUrl: String = com.jarvis.assistant.config.JarvisConfig.DEFAULT_WORKER_URL,
+    val hudColorTheme: HudColorTheme = HudColorTheme.CYAN_BLUE,
+    val hudRingStyle: HudRingStyle = HudRingStyle.CLASSIC_ARC,
+    val animatedEffectsEnabled: Boolean = true,
+    val lowPowerMode: Boolean = false,
+    val bootSequenceEnabled: Boolean = true,
+    val soundEffectsEnabled: Boolean = true,
+    val soundEffectsVolume: Float = 0.65f,
+    val preferReactorOnDashboard: Boolean = true
 )
 
 data class DeviceInfo(

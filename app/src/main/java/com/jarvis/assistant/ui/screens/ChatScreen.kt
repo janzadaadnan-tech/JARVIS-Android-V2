@@ -75,9 +75,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
-import com.jarvis.assistant.ui.components.HudSounds
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
@@ -96,17 +94,18 @@ import com.jarvis.assistant.data.model.VoiceLanguage
 import com.jarvis.assistant.data.model.VoicePlaybackSource
 import com.jarvis.assistant.ui.CommandCenterSection
 import com.jarvis.assistant.ui.JarvisUiState
+import com.jarvis.assistant.ui.components.ArcReactorCore
+import com.jarvis.assistant.ui.components.FemaleAvatarVisualizer
+import com.jarvis.assistant.ui.components.HoloBackdrop
+import com.jarvis.assistant.ui.components.HoloCard
 import com.jarvis.assistant.ui.components.HudTelemetryStrip
-import com.jarvis.assistant.ui.components.HudFrame
-import com.jarvis.assistant.ui.components.JarvisOrb
 import com.jarvis.assistant.ui.components.VoiceStyleBadge
-import com.jarvis.assistant.ui.components.VoiceWaveform
 import com.jarvis.assistant.ui.components.VoiceWaveformVisualizer
+import com.jarvis.assistant.ui.components.rememberLiveClockText
 import com.jarvis.assistant.ui.theme.JarvisAmber
-import com.jarvis.assistant.ui.theme.JarvisCyan
 import com.jarvis.assistant.ui.theme.JarvisEmerald
 import com.jarvis.assistant.ui.theme.JarvisRose
-import com.jarvis.assistant.ui.theme.JarvisSurfaceBorder
+import com.jarvis.assistant.ui.theme.LocalJarvisHudStyle
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -139,6 +138,7 @@ fun ChatScreen(
     onOpenCreatorCenter: () -> Unit = {},
     onOpenMissionControl: () -> Unit = {},
     onOpenCyberOps: () -> Unit = {},
+    onToggleCoreVisual: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var inputText by remember { mutableStateOf("") }
@@ -168,23 +168,19 @@ fun ChatScreen(
         }
     }
 
-    val context = LocalContext.current
-    LaunchedEffect(state.isListening) {
-        // Not while hands-free is running: the microphone would hear the tone.
-        if (state.isListening && !state.continuousServiceRunning) HudSounds.play(context, HudSounds.Cue.ACTIVATE)
-    }
-
+    val hud = LocalJarvisHudStyle.current
+    val liveClock = rememberLiveClockText("HH:mm:ss")
     val statusColor = when (state.status) {
         AssistantStatus.ONLINE, AssistantStatus.STANDBY -> JarvisEmerald
-        AssistantStatus.LISTENING -> JarvisCyan
+        AssistantStatus.LISTENING -> hud.primary
         AssistantStatus.PROCESSING -> JarvisAmber
-        AssistantStatus.SPEAKING -> JarvisCyan
+        AssistantStatus.SPEAKING -> hud.primary
         AssistantStatus.OFFLINE, AssistantStatus.ERROR -> JarvisRose
     }
 
+    HoloBackdrop(modifier = modifier) {
     Column(
-        modifier = modifier
-            .fillMaxSize()
+        modifier = Modifier.fillMaxSize()
     ) {
         // Row 1: Pinned Horizontal Brand Header (never wraps letter-by-letter even on small 320-360dp phones)
         Row(
@@ -199,7 +195,7 @@ fun ChatScreen(
                     text = "J.A.R.V.I.S",
                     style = MaterialTheme.typography.headlineSmall,
                     fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.primary,
+                    color = hud.primary,
                     maxLines = 1,
                     softWrap = false,
                     overflow = TextOverflow.Ellipsis,
@@ -216,7 +212,7 @@ fun ChatScreen(
                             .background(statusColor)
                     )
                     Text(
-                        text = state.status.label + if (state.continuousServiceRunning) " • AUTO" else "",
+                        text = state.status.label + (if (state.continuousServiceRunning) " • AUTO" else "") + " • $liveClock",
                         style = MaterialTheme.typography.labelSmall,
                         color = statusColor,
                         maxLines = 1,
@@ -273,8 +269,8 @@ fun ChatScreen(
             ) {
                 Surface(
                     shape = RoundedCornerShape(10.dp),
-                    color = JarvisCyan.copy(alpha = 0.18f),
-                    border = BorderStroke(1.dp, JarvisCyan),
+                    color = hud.primary.copy(alpha = 0.18f),
+                    border = BorderStroke(1.dp, hud.primary),
                     modifier = Modifier
                         .clickable(onClick = onOpenMissionControl)
                         .testTag("open_mission_control_button")
@@ -283,7 +279,7 @@ fun ChatScreen(
                         text = "MISSION CTRL",
                         style = MaterialTheme.typography.labelSmall,
                         fontWeight = FontWeight.Bold,
-                        color = JarvisCyan,
+                        color = hud.primary,
                         maxLines = 1,
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 14.dp)
                     )
@@ -324,8 +320,8 @@ fun ChatScreen(
                 }
                 Surface(
                     shape = RoundedCornerShape(10.dp),
-                    color = JarvisCyan.copy(alpha = 0.16f),
-                    border = BorderStroke(1.dp, JarvisCyan.copy(alpha = 0.72f)),
+                    color = hud.primary.copy(alpha = 0.16f),
+                    border = BorderStroke(1.dp, hud.primary.copy(alpha = 0.72f)),
                     modifier = Modifier
                         .clickable(onClick = onOpenFuturisticSuite)
                         .testTag("open_futuristic_suite_button")
@@ -334,7 +330,7 @@ fun ChatScreen(
                         text = "SUITE",
                         style = MaterialTheme.typography.labelSmall,
                         fontWeight = FontWeight.Bold,
-                        color = JarvisCyan,
+                        color = hud.primary,
                         maxLines = 1,
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 14.dp)
                     )
@@ -381,42 +377,44 @@ fun ChatScreen(
                 .testTag("assistant_scroll_list")
         ) {
             if (!isImeVisible) {
-                if (state.messages.size <= 1) {
-                    item(key = "reactor_core") {
-                        Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                            JarvisOrb(
-                                status = state.status,
-                                audioLevel = state.audioLevel,
-                                size = 170.dp,
-                                onClick = onMicClick,
-                                modifier = Modifier.testTag("jarvis_orb_mic")
-                            )
-                        }
-                    }
-                }
                 item(key = "hero_orb_card") {
-                    HudFrame(modifier = Modifier.fillMaxWidth()) { Surface(
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(22.dp),
-                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.85f),
-                        border = BorderStroke(1.dp, JarvisSurfaceBorder)
+                    val showReactor = state.settings.preferReactorOnDashboard
+                    HoloCard(
+                        cornerLength = 16.dp,
+                        cornerRadius = 22.dp,
+                        contentPadding = 10.dp
                     ) {
                         Column {
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                                    .padding(horizontal = 4.dp, vertical = 4.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(14.dp)
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
                             ) {
-                                // Animated 3D reactor: rings, particles and energy waves. Tap to speak.
-                                JarvisOrb(
-                                    status = state.status,
-                                    audioLevel = state.audioLevel,
-                                    size = 120.dp,
-                                    onClick = onMicClick,
-                                    modifier = Modifier.testTag("jarvis_orb_mic")
-                                )
+                                if (showReactor) {
+                                    ArcReactorCore(
+                                        status = state.status,
+                                        isListening = state.isListening,
+                                        isThinking = state.isProcessing,
+                                        isSpeaking = state.isSpeaking,
+                                        audioLevel = state.audioLevel,
+                                        coreSize = 112.dp,
+                                        onClick = onMicClick,
+                                        modifier = Modifier.testTag("arc_reactor_main_core")
+                                    )
+                                } else {
+                                    FemaleAvatarVisualizer(
+                                        status = state.status,
+                                        isListening = state.isListening,
+                                        isThinking = state.isProcessing,
+                                        isSpeaking = state.isSpeaking,
+                                        audioLevel = state.audioLevel,
+                                        avatarSize = 104.dp,
+                                        onClick = onMicClick,
+                                        modifier = Modifier.testTag("female_avatar_main_visualizer")
+                                    )
+                                }
 
                                 Column(modifier = Modifier.weight(1f)) {
                                     VoiceWaveformVisualizer(
@@ -458,8 +456,8 @@ fun ChatScreen(
                                                     Text(lang.shortLabel, style = MaterialTheme.typography.labelSmall)
                                                 },
                                                 colors = FilterChipDefaults.filterChipColors(
-                                                    selectedContainerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.2f),
-                                                    selectedLabelColor = MaterialTheme.colorScheme.primary
+                                                    selectedContainerColor = hud.primary.copy(alpha = 0.2f),
+                                                    selectedLabelColor = hud.primary
                                                 ),
                                                 modifier = Modifier.testTag("lang_chip_${lang.shortLabel.lowercase()}")
                                             )
@@ -470,7 +468,7 @@ fun ChatScreen(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(horizontal = 12.dp, vertical = 4.dp),
+                                    .padding(horizontal = 4.dp, vertical = 2.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
@@ -488,10 +486,25 @@ fun ChatScreen(
                                         )
                                     },
                                     colors = FilterChipDefaults.filterChipColors(
-                                        selectedContainerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.22f),
-                                        selectedLabelColor = MaterialTheme.colorScheme.primary
+                                        selectedContainerColor = hud.primary.copy(alpha = 0.22f),
+                                        selectedLabelColor = hud.primary
                                     ),
                                     modifier = Modifier.testTag("hands_free_chip")
+                                )
+                                FilterChip(
+                                    selected = showReactor,
+                                    onClick = { onToggleCoreVisual(!showReactor) },
+                                    label = {
+                                        Text(
+                                            text = if (showReactor) "ARC" else "AVATAR",
+                                            style = MaterialTheme.typography.labelSmall
+                                        )
+                                    },
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        selectedContainerColor = hud.goldAccent.copy(alpha = 0.22f),
+                                        selectedLabelColor = hud.goldAccent
+                                    ),
+                                    modifier = Modifier.testTag("toggle_core_visual_chip")
                                 )
                                 Spacer(modifier = Modifier.weight(1f))
                                 IconButton(
@@ -501,7 +514,7 @@ fun ChatScreen(
                                     Icon(
                                         imageVector = Icons.Filled.PlayArrow,
                                         contentDescription = "Play JARVIS voice",
-                                        tint = JarvisCyan
+                                        tint = hud.primary
                                     )
                                 }
                                 IconButton(
@@ -523,14 +536,14 @@ fun ChatScreen(
                                     Icon(
                                         imageVector = Icons.Filled.Replay,
                                         contentDescription = "Replay last voice response",
-                                        tint = if (state.hasReplayableAudio) MaterialTheme.colorScheme.primary
+                                        tint = if (state.hasReplayableAudio) hud.primary
                                         else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
                                     )
                                 }
                             }
                         }
                     }
-                } }
+                }
 
                 item(key = "telemetry_strip") {
                     HudTelemetryStrip(
@@ -562,7 +575,7 @@ fun ChatScreen(
                                     containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
                                     labelColor = MaterialTheme.colorScheme.onSurface
                                 ),
-                                border = BorderStroke(1.dp, JarvisSurfaceBorder)
+                                border = BorderStroke(1.dp, hud.border)
                             )
                         }
                     }
@@ -574,11 +587,11 @@ fun ChatScreen(
                     Surface(
                         shape = RoundedCornerShape(16.dp),
                         color = MaterialTheme.colorScheme.surface.copy(alpha = 0.6f),
-                        border = BorderStroke(1.dp, JarvisSurfaceBorder),
+                        border = BorderStroke(1.dp, hud.border),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text(
-                            text = "No messages yet. Tap the orb, tap the mic, or type below in English, Urdu, Hindi, or Roman Urdu.",
+                            text = "No messages yet. Tap the core, tap the mic, or type below in English, Urdu, Hindi, or Roman Urdu.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(16.dp)
@@ -641,8 +654,8 @@ fun ChatScreen(
                 singleLine = true,
                 shape = RoundedCornerShape(24.dp),
                 colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = MaterialTheme.colorScheme.primary,
-                    unfocusedBorderColor = JarvisSurfaceBorder,
+                    focusedBorderColor = hud.primary,
+                    unfocusedBorderColor = hud.border,
                     focusedContainerColor = MaterialTheme.colorScheme.surface,
                     unfocusedContainerColor = MaterialTheme.colorScheme.surface
                 ),
@@ -716,6 +729,7 @@ fun ChatScreen(
             }
         }
     }
+    }
 
     if (state.showHistorySheet) {
         ModalBottomSheet(
@@ -756,15 +770,16 @@ private fun ChatMessageBubble(
     val timeLabel = remember(message.timestamp) {
         SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(message.timestamp))
     }
+    val hud = LocalJarvisHudStyle.current
     val bubbleColor = when {
-        isUser -> MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
+        isUser -> hud.primary.copy(alpha = 0.16f)
         message.isError -> JarvisRose.copy(alpha = 0.14f)
-        else -> MaterialTheme.colorScheme.surface.copy(alpha = 0.92f)
+        else -> MaterialTheme.colorScheme.surface.copy(alpha = 0.90f)
     }
     val borderColor = when {
-        isUser -> MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+        isUser -> hud.primary.copy(alpha = 0.45f)
         message.isError -> JarvisRose.copy(alpha = 0.6f)
-        else -> JarvisSurfaceBorder
+        else -> hud.border
     }
 
     Column(
@@ -794,7 +809,7 @@ private fun ChatMessageBubble(
                         text = if (isUser) "YOU" else "J.A.R.V.I.S",
                         style = MaterialTheme.typography.labelSmall,
                         fontWeight = FontWeight.Bold,
-                        color = if (isUser) JarvisCyan else if (message.isError) JarvisRose else JarvisEmerald
+                        color = if (isUser) hud.primary else if (message.isError) JarvisRose else JarvisEmerald
                     )
                     Text(
                         text = buildString {
@@ -831,7 +846,7 @@ private fun ChatMessageBubble(
                             }
                         } else {
                             IconButton(onClick = onPlay) {
-                                Icon(Icons.Filled.PlayArrow, contentDescription = "Play message", tint = JarvisCyan)
+                                Icon(Icons.Filled.PlayArrow, contentDescription = "Play message", tint = hud.primary)
                             }
                         }
                         IconButton(onClick = onReplay) {
@@ -855,7 +870,7 @@ private fun ChatMessageBubble(
                         }
                         if (message.content.contains("reminder", ignoreCase = true) || message.content.contains("alarm", ignoreCase = true)) {
                             TextButton(onClick = { onOpenTab(JarvisTab.TASKS) }) {
-                                Text("View Tasks", color = JarvisCyan, style = MaterialTheme.typography.labelSmall)
+                                Text("View Tasks", color = hud.primary, style = MaterialTheme.typography.labelSmall)
                             }
                         }
                     }
@@ -888,6 +903,7 @@ private fun ConversationHistorySheet(
     onDelete: (String) -> Unit,
     onNewChat: () -> Unit
 ) {
+    val hud = LocalJarvisHudStyle.current
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -899,7 +915,7 @@ private fun ConversationHistorySheet(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text("Conversation History", style = MaterialTheme.typography.titleMedium, color = JarvisCyan)
+            Text("Conversation History", style = MaterialTheme.typography.titleMedium, color = hud.primary)
             Button(onClick = onNewChat, modifier = Modifier.testTag("history_new_chat_button")) {
                 Text("New Chat")
             }
@@ -921,8 +937,8 @@ private fun ConversationHistorySheet(
                     val isActive = session.id == activeSessionId
                     Surface(
                         shape = RoundedCornerShape(14.dp),
-                        color = if (isActive) JarvisCyan.copy(alpha = 0.14f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
-                        border = BorderStroke(1.dp, if (isActive) JarvisCyan else JarvisSurfaceBorder),
+                        color = if (isActive) hud.primary.copy(alpha = 0.14f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                        border = BorderStroke(1.dp, if (isActive) hud.primary else hud.border),
                         modifier = Modifier
                             .fillMaxWidth()
                             .clickable { onSelect(session.id) }

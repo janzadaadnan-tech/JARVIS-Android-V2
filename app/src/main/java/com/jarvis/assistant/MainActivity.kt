@@ -17,22 +17,23 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.Crossfade
-import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
-import androidx.compose.runtime.saveable.rememberSaveable
-import com.jarvis.assistant.ui.components.BootSequence
-import com.jarvis.assistant.ui.components.HoloBackground
-import com.jarvis.assistant.ui.components.HudSounds
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.unit.dp
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Dashboard
@@ -57,12 +58,11 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.unit.sp
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
@@ -79,7 +79,9 @@ import com.jarvis.assistant.security.CyberOpsCenterScreen
 import com.jarvis.assistant.ui.JarvisViewModel
 import com.jarvis.assistant.creator.YouTubeCreatorScreen
 import com.jarvis.assistant.quickaccess.JarvisQuickAccess
+import com.jarvis.assistant.audio.JarvisSoundEngine
 import com.jarvis.assistant.ui.components.ConfirmationDialog
+import com.jarvis.assistant.ui.components.JarvisBootSequence
 import com.jarvis.assistant.ui.screens.ChatScreen
 import com.jarvis.assistant.ui.screens.CommandCenterSheet
 import com.jarvis.assistant.ui.screens.ControlsScreen
@@ -87,9 +89,8 @@ import com.jarvis.assistant.ui.screens.EmergencyConfirmDialog
 import com.jarvis.assistant.ui.screens.MemoryScreen
 import com.jarvis.assistant.ui.screens.SettingsScreen
 import com.jarvis.assistant.ui.screens.TasksScreen
-import com.jarvis.assistant.ui.theme.JarvisCyan
-import com.jarvis.assistant.ui.theme.JarvisSurfaceBorder
 import com.jarvis.assistant.ui.theme.JarvisTheme
+import com.jarvis.assistant.ui.theme.LocalJarvisHudStyle
 import com.jarvis.assistant.vision.ScreenCaptureBus
 import com.jarvis.assistant.vision.ScreenCaptureService
 import com.jarvis.assistant.voice.AppForegroundTracker
@@ -108,22 +109,21 @@ class MainActivity : ComponentActivity() {
             val vm: JarvisViewModel = viewModel()
             val state by vm.uiState.collectAsStateWithLifecycle()
 
-            JarvisTheme(oledBlack = state.settings.oledBlackTheme) {
-                // Skip the start-up animation when opened from a shortcut that wants to act at once.
-                var booting by rememberSaveable {
-                    mutableStateOf(savedInstanceState == null && pendingLaunchAction.value == null)
-                }
-                Box(modifier = Modifier.fillMaxSize()) {
-                    JarvisRootApp(
-                        vm = vm,
-                        state = state,
-                        launchAction = pendingLaunchAction.value,
-                        onLaunchActionConsumed = { pendingLaunchAction.value = null },
-                        oauthCallbackUri = pendingOAuthCallbackUri.value,
-                        onOAuthCallbackConsumed = { pendingOAuthCallbackUri.value = null }
-                    )
-                    if (booting) BootSequence(onFinished = { booting = false })
-                }
+            JarvisTheme(
+                oledBlack = state.settings.oledBlackTheme,
+                hudTheme = state.settings.hudColorTheme,
+                ringStyle = state.settings.hudRingStyle,
+                animatedEffects = state.settings.animatedEffectsEnabled,
+                lowPowerMode = state.settings.lowPowerMode
+            ) {
+                JarvisRootApp(
+                    vm = vm,
+                    state = state,
+                    launchAction = pendingLaunchAction.value,
+                    onLaunchActionConsumed = { pendingLaunchAction.value = null },
+                    oauthCallbackUri = pendingOAuthCallbackUri.value,
+                    onOAuthCallbackConsumed = { pendingOAuthCallbackUri.value = null }
+                )
             }
         }
     }
@@ -177,6 +177,17 @@ private fun JarvisRootApp(
 ) {
     val context = LocalContext.current
     val snackbarHostState = remember { SnackbarHostState() }
+    val hud = LocalJarvisHudStyle.current
+    var showBootSequence by remember {
+        mutableStateOf(state.settings.bootSequenceEnabled && !state.settings.lowPowerMode && launchAction == null)
+    }
+
+    LaunchedEffect(state.settings.soundEffectsEnabled, state.settings.soundEffectsVolume) {
+        JarvisSoundEngine.configure(state.settings.soundEffectsEnabled, state.settings.soundEffectsVolume)
+    }
+    LaunchedEffect(state.isSpeaking, state.isSynthesizingVoice) {
+        JarvisSoundEngine.isSpeechActive = state.isSpeaking || state.isSynthesizingVoice
+    }
 
     val micPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
@@ -324,10 +335,18 @@ private fun JarvisRootApp(
 
     val handleMicClick: () -> Unit = {
         when {
-            state.isListening -> vm.stopVoiceListening()
-            state.isSpeaking -> vm.stopSpeaking()
-            ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED ->
+            state.isListening -> {
+                JarvisSoundEngine.playTap()
+                vm.stopVoiceListening()
+            }
+            state.isSpeaking -> {
+                JarvisSoundEngine.playTap()
+                vm.stopSpeaking()
+            }
+            ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED -> {
+                JarvisSoundEngine.playActivate()
                 vm.startVoiceListening()
+            }
             else -> micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
         }
     }
@@ -378,37 +397,55 @@ private fun JarvisRootApp(
         snackbarHost = { SnackbarHost(snackbarHostState) },
         bottomBar = {
             if (!isImeVisible) {
-                NavigationBar(
-                    containerColor = MaterialTheme.colorScheme.surface,
-                    contentColor = MaterialTheme.colorScheme.onSurface,
-                    windowInsets = NavigationBarDefaults.windowInsets
-                ) {
-                    JarvisTab.entries.forEach { tab ->
-                        val selected = state.selectedTab == tab
-                        val icon = when (tab) {
-                            JarvisTab.CHAT -> if (selected) Icons.Filled.AutoAwesome else Icons.Outlined.AutoAwesome
-                            JarvisTab.CONTROLS -> if (selected) Icons.Filled.Dashboard else Icons.Outlined.Dashboard
-                            JarvisTab.MEMORY -> if (selected) Icons.Filled.Psychology else Icons.Outlined.Psychology
-                            JarvisTab.TASKS -> if (selected) Icons.Filled.Schedule else Icons.Outlined.Schedule
-                            JarvisTab.SETTINGS -> if (selected) Icons.Filled.Settings else Icons.Outlined.Settings
+                Column {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(1.dp)
+                            .background(
+                                Brush.horizontalGradient(
+                                    colors = listOf(
+                                        Color.Transparent,
+                                        hud.primary.copy(alpha = 0.72f),
+                                        hud.goldAccent.copy(alpha = 0.45f),
+                                        hud.primary.copy(alpha = 0.72f),
+                                        Color.Transparent
+                                    )
+                                )
+                            )
+                    )
+                    NavigationBar(
+                        containerColor = hud.glassSurface.copy(alpha = 0.96f),
+                        contentColor = MaterialTheme.colorScheme.onSurface,
+                        windowInsets = NavigationBarDefaults.windowInsets
+                    ) {
+                        JarvisTab.entries.forEach { tab ->
+                            val selected = state.selectedTab == tab
+                            val icon = when (tab) {
+                                JarvisTab.CHAT -> if (selected) Icons.Filled.AutoAwesome else Icons.Outlined.AutoAwesome
+                                JarvisTab.CONTROLS -> if (selected) Icons.Filled.Dashboard else Icons.Outlined.Dashboard
+                                JarvisTab.MEMORY -> if (selected) Icons.Filled.Psychology else Icons.Outlined.Psychology
+                                JarvisTab.TASKS -> if (selected) Icons.Filled.Schedule else Icons.Outlined.Schedule
+                                JarvisTab.SETTINGS -> if (selected) Icons.Filled.Settings else Icons.Outlined.Settings
+                            }
+                            NavigationBarItem(
+                                selected = selected,
+                                onClick = {
+                                    if (state.selectedTab != tab) JarvisSoundEngine.playTap()
+                                    vm.selectTab(tab)
+                                },
+                                icon = { Icon(icon, contentDescription = tab.label) },
+                                label = { Text(tab.label, style = MaterialTheme.typography.labelSmall, maxLines = 1) },
+                                colors = NavigationBarItemDefaults.colors(
+                                    selectedIconColor = hud.primary,
+                                    selectedTextColor = hud.primary,
+                                    indicatorColor = hud.primary.copy(alpha = 0.16f),
+                                    unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
+                                ),
+                                modifier = Modifier.testTag("nav_tab_${tab.name.lowercase()}")
+                            )
                         }
-                        NavigationBarItem(
-                            selected = selected,
-                            onClick = {
-                                HudSounds.play(context, HudSounds.Cue.TAP)
-                                vm.selectTab(tab)
-                            },
-                            icon = { Icon(icon, contentDescription = tab.label) },
-                            label = { Text(tab.label, style = MaterialTheme.typography.labelSmall, fontSize = 10.sp, maxLines = 1, softWrap = false) },
-                            colors = NavigationBarItemDefaults.colors(
-                                selectedIconColor = JarvisCyan,
-                                selectedTextColor = JarvisCyan,
-                                indicatorColor = JarvisSurfaceBorder.copy(alpha = 0.7f),
-                                unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                                unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
-                            ),
-                            modifier = Modifier.testTag("nav_tab_${tab.name.lowercase()}")
-                        )
                     }
                 }
             }
@@ -420,9 +457,7 @@ private fun JarvisRootApp(
                 .padding(innerPadding)
                 .imePadding()
         ) {
-            HoloBackground(MaterialTheme.colorScheme.background, Modifier.fillMaxSize())
-            Crossfade(targetState = state.selectedTab, animationSpec = tween(260), label = "tab") { tab ->
-            when (tab) {
+            when (state.selectedTab) {
                 JarvisTab.CHAT -> ChatScreen(
                     state = state,
                     onMicClick = handleMicClick,
@@ -447,8 +482,19 @@ private fun JarvisRootApp(
                     onOpenFuturisticSuite = { vm.openFuturisticSuite() },
                     onOpenV3Studio = { vm.openV3Studio() },
                     onOpenCreatorCenter = vm::openCreatorCenter,
-                    onOpenMissionControl = { showMissionControl = true },
-                    onOpenCyberOps = { showCyberOps = true }
+                    onOpenMissionControl = {
+                        vm.refreshFuturisticTelemetry()
+                        JarvisSoundEngine.playScan()
+                        showMissionControl = true
+                    },
+                    onOpenCyberOps = {
+                        JarvisSoundEngine.playScan()
+                        showCyberOps = true
+                    },
+                    onToggleCoreVisual = { preferReactor ->
+                        JarvisSoundEngine.playTap()
+                        vm.updateSettings { it.copy(preferReactorOnDashboard = preferReactor) }
+                    }
                 )
                 JarvisTab.CONTROLS -> ControlsScreen(
                     state = state,
@@ -506,6 +552,7 @@ private fun JarvisRootApp(
                     onOpenCreatorCenter = vm::openCreatorCenter,
                     onConnectVidIqOAuth = { vm.startVidIqOAuth(context) },
                     onDisconnectVidIq = vm::disconnectVidIq,
+                    onReplayBoot = { showBootSequence = true },
                     onClearHistory = {
                         if (state.ownerSecurityConfig.biometricGateEnabled &&
                             state.biometricCapability == com.jarvis.assistant.security.BiometricCapability.READY
@@ -533,7 +580,6 @@ private fun JarvisRootApp(
                         }
                     }
                 )
-            }
             }
         }
     }
@@ -809,6 +855,13 @@ private fun JarvisRootApp(
         CyberOpsCenterScreen(
             state = state,
             onClose = { showCyberOps = false }
+        )
+    }
+
+    if (showBootSequence) {
+        JarvisBootSequence(
+            state = state,
+            onFinished = { showBootSequence = false }
         )
     }
 }

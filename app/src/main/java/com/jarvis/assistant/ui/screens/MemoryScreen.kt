@@ -1,6 +1,5 @@
 package com.jarvis.assistant.ui.screens
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -32,7 +31,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -42,14 +40,18 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import com.jarvis.assistant.data.model.MemoryCategory
 import com.jarvis.assistant.data.model.MemoryItem
-import com.jarvis.assistant.ui.theme.JarvisCyan
+import com.jarvis.assistant.ui.components.HoloBackdrop
+import com.jarvis.assistant.ui.components.HoloCard
+import com.jarvis.assistant.ui.components.HoloHeader
+import com.jarvis.assistant.ui.components.MemoryNodeGraph
 import com.jarvis.assistant.ui.theme.JarvisEmerald
 import com.jarvis.assistant.ui.theme.JarvisRose
-import com.jarvis.assistant.ui.theme.JarvisSurfaceBorder
+import com.jarvis.assistant.ui.theme.LocalJarvisHudStyle
 
 @Composable
 fun MemoryScreen(
@@ -61,6 +63,7 @@ fun MemoryScreen(
     onRequestClearAll: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val hud = LocalJarvisHudStyle.current
     var query by remember { mutableStateOf("") }
     var selectedCategory by remember { mutableStateOf<MemoryCategory?>(null) }
     var showAddDialog by remember { mutableStateOf(false) }
@@ -77,140 +80,140 @@ fun MemoryScreen(
         }
     }
 
-    Scaffold(
-        containerColor = androidx.compose.ui.graphics.Color.Transparent,
-        floatingActionButton = {
-            FloatingActionButton(
-                onClick = { showAddDialog = true },
-                containerColor = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.testTag("add_memory_fab")
-            ) {
-                Icon(Icons.Filled.Add, contentDescription = "Add memory", tint = MaterialTheme.colorScheme.onPrimary)
+    HoloBackdrop(modifier = modifier) {
+        Scaffold(
+            containerColor = Color.Transparent,
+            floatingActionButton = {
+                FloatingActionButton(
+                    onClick = { showAddDialog = true },
+                    containerColor = hud.primary,
+                    modifier = Modifier.testTag("add_memory_fab")
+                ) {
+                    Icon(Icons.Filled.Add, contentDescription = "Add memory", tint = MaterialTheme.colorScheme.onPrimary)
+                }
             }
-        },
-        modifier = modifier
-    ) { innerPadding ->
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding)
-                .padding(horizontal = 16.dp)
-        ) {
-            Spacer(modifier = Modifier.height(12.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+        ) { innerPadding ->
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding)
+                    .padding(horizontal = 16.dp)
             ) {
-                Column {
-                    Text("Memory Core", style = MaterialTheme.typography.headlineSmall, color = JarvisCyan)
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Icon(Icons.Filled.Lock, contentDescription = null, tint = JarvisEmerald, modifier = Modifier.size(14.dp))
-                        Text(
-                            if (isHardwareEncrypted) "Android Keystore AES-256 Encrypted" else "Local Private Storage",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = JarvisEmerald
+                Spacer(modifier = Modifier.height(12.dp))
+                HoloHeader(
+                    title = "Smart Memory Core",
+                    subtitle = if (isHardwareEncrypted) "Keystore AES-256 Encrypted" else "Local Private Storage",
+                    trailing = {
+                        if (memories.isNotEmpty()) {
+                            IconButton(onClick = onRequestClearAll, modifier = Modifier.testTag("clear_memories_button")) {
+                                Icon(Icons.Filled.DeleteSweep, contentDescription = "Clear all memories", tint = JarvisRose)
+                            }
+                        }
+                    }
+                )
+
+                Spacer(modifier = Modifier.height(10.dp))
+
+                // Interactive Constellation Node Graph powered by real saved memories
+                MemoryNodeGraph(
+                    memories = memories,
+                    selectedCategory = selectedCategory,
+                    onSelectCategory = { selectedCategory = it }
+                )
+
+                Spacer(modifier = Modifier.height(10.dp))
+                OutlinedTextField(
+                    value = query,
+                    onValueChange = { query = it },
+                    placeholder = { Text("Search saved memories…") },
+                    leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+                    singleLine = true,
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("memory_search_field")
+                )
+
+                LazyRow(
+                    contentPadding = PaddingValues(vertical = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    item {
+                        FilterChip(
+                            selected = selectedCategory == null,
+                            onClick = { selectedCategory = null },
+                            label = { Text("All (${memories.size})") }
+                        )
+                    }
+                    items(MemoryCategory.entries) { cat ->
+                        FilterChip(
+                            selected = selectedCategory == cat,
+                            onClick = { selectedCategory = if (selectedCategory == cat) null else cat },
+                            label = { Text(cat.label) }
                         )
                     }
                 }
-                if (memories.isNotEmpty()) {
-                    IconButton(onClick = onRequestClearAll, modifier = Modifier.testTag("clear_memories_button")) {
-                        Icon(Icons.Filled.DeleteSweep, contentDescription = "Clear all memories", tint = JarvisRose)
-                    }
-                }
-            }
 
-            Spacer(modifier = Modifier.height(12.dp))
-            OutlinedTextField(
-                value = query,
-                onValueChange = { query = it },
-                placeholder = { Text("Search saved memories…") },
-                leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
-                singleLine = true,
-                shape = RoundedCornerShape(16.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("memory_search_field")
-            )
-
-            LazyRow(
-                contentPadding = PaddingValues(vertical = 8.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                item {
-                    FilterChip(
-                        selected = selectedCategory == null,
-                        onClick = { selectedCategory = null },
-                        label = { Text("All (${memories.size})") }
-                    )
-                }
-                items(MemoryCategory.entries) { cat ->
-                    FilterChip(
-                        selected = selectedCategory == cat,
-                        onClick = { selectedCategory = if (selectedCategory == cat) null else cat },
-                        label = { Text(cat.label) }
-                    )
-                }
-            }
-
-            if (filtered.isEmpty()) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center
-                ) {
-                    Icon(
-                        Icons.Filled.Psychology,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(56.dp)
-                    )
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Text("No saved memories yet", style = MaterialTheme.typography.titleMedium)
-                    Text(
-                        "JARVIS only saves notes & preferences you explicitly approve.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            } else {
-                LazyColumn(
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                    contentPadding = PaddingValues(bottom = 84.dp),
-                    modifier = Modifier.weight(1f)
-                ) {
-                    items(filtered, key = { it.id }) { item ->
-                        Surface(
-                            shape = RoundedCornerShape(16.dp),
-                            color = MaterialTheme.colorScheme.surface,
-                            border = BorderStroke(1.dp, JarvisSurfaceBorder),
-                            modifier = Modifier.fillMaxWidth()
+                if (filtered.isEmpty()) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center
+                    ) {
+                        Icon(
+                            Icons.Filled.Psychology,
+                            contentDescription = null,
+                            tint = hud.primary.copy(alpha = 0.65f),
+                            modifier = Modifier.size(50.dp)
+                        )
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Text("No saved memories yet", style = MaterialTheme.typography.titleMedium)
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
-                            Row(
-                                modifier = Modifier.padding(14.dp),
-                                verticalAlignment = Alignment.Top
-                            ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        item.category.label.uppercase(),
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = JarvisCyan
-                                    )
-                                    Text(item.title, style = MaterialTheme.typography.titleSmall)
-                                    Spacer(modifier = Modifier.height(4.dp))
-                                    Text(
-                                        item.content,
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-                                IconButton(onClick = { editing = item }) {
-                                    Icon(Icons.Filled.Edit, contentDescription = "Edit memory", tint = JarvisCyan)
-                                }
-                                IconButton(onClick = { onDeleteMemory(item.id) }) {
-                                    Icon(Icons.Filled.Delete, contentDescription = "Delete memory", tint = JarvisRose)
+                            Icon(Icons.Filled.Lock, contentDescription = null, tint = JarvisEmerald, modifier = Modifier.size(13.dp))
+                            Text(
+                                "JARVIS only saves notes & preferences you approve.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                } else {
+                    LazyColumn(
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        contentPadding = PaddingValues(bottom = 84.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        items(filtered, key = { it.id }) { item ->
+                            HoloCard(cornerLength = 10.dp, contentPadding = 12.dp) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.Top
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            item.category.label.uppercase(),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = hud.primary
+                                        )
+                                        Text(item.title, style = MaterialTheme.typography.titleSmall)
+                                        Spacer(modifier = Modifier.height(4.dp))
+                                        Text(
+                                            item.content,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    IconButton(onClick = { editing = item }) {
+                                        Icon(Icons.Filled.Edit, contentDescription = "Edit memory", tint = hud.primary)
+                                    }
+                                    IconButton(onClick = { onDeleteMemory(item.id) }) {
+                                        Icon(Icons.Filled.Delete, contentDescription = "Delete memory", tint = JarvisRose)
+                                    }
                                 }
                             }
                         }
