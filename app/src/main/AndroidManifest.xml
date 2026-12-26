@@ -185,6 +185,20 @@
             </intent-filter>
         </service>
 
+        <!-- Optional: voice "back / home / scroll", only after the user enables it under Accessibility -->
+        <service
+            android:name=".control.JarvisControlService"
+            android:exported="true"
+            android:label="@string/app_name"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/jarvis_control_service" />
+        </service>
+
         <!-- Ephemeral foreground service for single-frame, explicit-consent Screen Understanding (Android 14+) -->
         <service
             android:name=".vision.ScreenCaptureService"

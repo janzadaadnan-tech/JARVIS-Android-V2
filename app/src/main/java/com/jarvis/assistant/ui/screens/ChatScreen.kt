@@ -98,7 +98,6 @@ import com.jarvis.assistant.ui.CommandCenterSection
 import com.jarvis.assistant.ui.JarvisUiState
 import com.jarvis.assistant.ui.components.FemaleAvatarVisualizer
 import com.jarvis.assistant.ui.components.HudTelemetryStrip
-import com.jarvis.assistant.ui.components.JarvisOrb
 import com.jarvis.assistant.ui.components.VoiceStyleBadge
 import com.jarvis.assistant.ui.components.VoiceWaveform
 import com.jarvis.assistant.ui.components.VoiceWaveformVisualizer
@@ -160,7 +159,7 @@ fun ChatScreen(
     }
 
     // Offset for top hero items inside the unified LazyColumn
-    val topHeroItemCount = if (!isImeVisible) 3 else 0
+    val topHeroItemCount = if (!isImeVisible) 4 else 0
     LaunchedEffect(state.messages.size, isImeVisible) {
         if (state.messages.isNotEmpty()) {
             val targetIndex = topHeroItemCount + state.messages.lastIndex
@@ -381,17 +380,18 @@ fun ChatScreen(
                 .testTag("assistant_scroll_list")
         ) {
             if (!isImeVisible) {
-                if (state.messages.size <= 1) {
-                    item(key = "reactor_core") {
-                        Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                            JarvisOrb(
-                                status = state.status,
-                                audioLevel = state.audioLevel,
-                                size = 170.dp,
-                                onClick = onMicClick,
-                                modifier = Modifier.testTag("jarvis_orb_mic")
-                            )
-                        }
+                item(key = "avatar_top") {
+                    Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                        FemaleAvatarVisualizer(
+                            status = state.status,
+                            isListening = state.isListening,
+                            isThinking = state.isProcessing,
+                            isSpeaking = state.isSpeaking,
+                            audioLevel = state.audioLevel,
+                            avatarSize = 170.dp,
+                            onClick = onMicClick,
+                            modifier = Modifier.testTag("female_avatar_main_visualizer")
+                        )
                     }
                 }
                 item(key = "hero_orb_card") {
@@ -409,17 +409,6 @@ fun ChatScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(14.dp)
                             ) {
-                                FemaleAvatarVisualizer(
-                                    status = state.status,
-                                    isListening = state.isListening,
-                                    isThinking = state.isProcessing,
-                                    isSpeaking = state.isSpeaking,
-                                    audioLevel = state.audioLevel,
-                                    avatarSize = 96.dp,
-                                    onClick = onMicClick,
-                                    modifier = Modifier.testTag("female_avatar_main_visualizer")
-                                )
-
                                 Column(modifier = Modifier.weight(1f)) {
                                     VoiceWaveformVisualizer(
                                         isSpeaking = state.isSpeaking,
@@ -623,6 +612,32 @@ fun ChatScreen(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp)
                 )
+            }
+        }
+
+        // One-tap controls above the input bar.
+        if (!isImeVisible) {
+            LazyRow(
+                contentPadding = PaddingValues(horizontal = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                items(
+                    listOf(
+                        "▶ YouTube" to "YouTube kholo",
+                        "💬 WhatsApp" to "WhatsApp messages check karo",
+                        "✉ Gmail" to "Gmail check karo",
+                        "🔔 Alerts" to "notifications sunao",
+                        "⬅ Back" to "back karo",
+                        "🏠 Home" to "home jao"
+                    )
+                ) { (label, command) ->
+                    AssistChip(
+                        onClick = { onSendMessage(command) },
+                        label = { Text(label, style = MaterialTheme.typography.labelMedium, maxLines = 1) },
+                        border = BorderStroke(1.dp, JarvisCyan.copy(alpha = 0.6f))
+                    )
+                }
             }
         }
 

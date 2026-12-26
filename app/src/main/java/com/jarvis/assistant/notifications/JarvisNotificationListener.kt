@@ -46,16 +46,26 @@ class JarvisNotificationListener : NotificationListenerService() {
         }
 
         /** Newest first; null when Android has not connected the listener yet. */
-        fun readRecent(context: Context, limit: Int = 5): List<String>? {
+        fun readRecent(context: Context, limit: Int = 5, appName: String? = null): List<String>? {
             val service = instance ?: return null
             val items = runCatching { service.activeNotifications }.getOrNull() ?: return null
             return items
                 .filter { it.packageName != context.packageName && !it.isOngoing }
                 .filter { it.notification.flags and Notification.FLAG_GROUP_SUMMARY == 0 }
+                .filter { appName == null || it.packageName in packagesFor(appName) }
                 .sortedByDescending(StatusBarNotification::getPostTime)
                 .mapNotNull { describe(context, it) }
                 .distinct()
                 .take(limit)
+        }
+
+        private fun packagesFor(appName: String): Set<String> = when (appName) {
+            "WhatsApp" -> setOf("com.whatsapp", "com.whatsapp.w4b")
+            "Gmail" -> setOf("com.google.android.gm")
+            "YouTube" -> setOf("com.google.android.youtube", "com.google.android.apps.youtube.creator")
+            "Instagram" -> setOf("com.instagram.android")
+            "Facebook" -> setOf("com.facebook.katana", "com.facebook.orca")
+            else -> emptySet()
         }
 
         private fun describe(context: Context, item: StatusBarNotification): String? {

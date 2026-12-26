@@ -1,6 +1,7 @@
 package com.jarvis.assistant
 
 import com.jarvis.assistant.domain.NaturalCommandParser
+import com.jarvis.assistant.domain.NavigationAction
 import com.jarvis.assistant.domain.ParsedCommand
 import com.jarvis.assistant.notifications.NotificationRedactor
 import org.junit.Assert.assertEquals
@@ -12,7 +13,7 @@ class VoiceCommandExtrasTest {
     @Test
     fun notificationPhrasesAreRecognised() {
         listOf("read my notifications", "Jarvis notifications sunao", "messages parho", "मेरी नोटिफिकेशन सुनाओ")
-            .forEach { assertEquals(it, ParsedCommand.ReadNotifications, NaturalCommandParser.parse(it)) }
+            .forEach { assertEquals(it, ParsedCommand.ReadNotifications(), NaturalCommandParser.parse(it)) }
     }
 
     @Test
@@ -23,7 +24,28 @@ class VoiceCommandExtrasTest {
 
     @Test
     fun ordinarySentencesAreNotCaptured() {
-        assertNotEquals(ParsedCommand.ReadNotifications, NaturalCommandParser.parse("how do I turn off notifications"))
+        assertNotEquals(ParsedCommand.ReadNotifications(), NaturalCommandParser.parse("how do I turn off notifications"))
+    }
+
+    @Test
+    fun appMessageChecksPickTheApp() {
+        mapOf(
+            "WhatsApp pe kis ka message aaya" to "WhatsApp",
+            "Gmail check karo" to "Gmail",
+            "youtube par kis ka comment aaya" to "YouTube",
+            "جی میل چیک کرو" to "Gmail"
+        ).forEach { (said, app) -> assertEquals(said, ParsedCommand.ReadNotifications(app), NaturalCommandParser.parse(said)) }
+    }
+
+    @Test
+    fun navigationPhrasesAreRecognised() {
+        mapOf(
+            "back karo" to NavigationAction.BACK,
+            "Jarvis peeche jao" to NavigationAction.BACK,
+            "home jao" to NavigationAction.HOME,
+            "neeche scroll karo" to NavigationAction.SCROLL_DOWN,
+            "ऊपर करो" to NavigationAction.SCROLL_UP
+        ).forEach { (said, action) -> assertEquals(said, ParsedCommand.Navigate(action), NaturalCommandParser.parse(said)) }
     }
 
     @Test

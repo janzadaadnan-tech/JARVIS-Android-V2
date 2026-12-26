@@ -1,6 +1,7 @@
 package com.jarvis.assistant.voice
 
 import com.jarvis.assistant.domain.ParsedCommand
+import com.jarvis.assistant.control.JarvisControlService
 import com.jarvis.assistant.domain.NaturalCommandParser
 import android.Manifest
 import android.app.Notification
@@ -735,6 +736,13 @@ class ContinuousListeningService : Service() {
             0L
         } else {
             System.currentTimeMillis()
+        }
+        val parsed = NaturalCommandParser.parse(command)
+        if (parsed is ParsedCommand.Navigate && !AppForegroundTracker.isForeground.value &&
+            JarvisControlService.perform(parsed.action)
+        ) {
+            followUpRequestedAt = 0L
+            return
         }
         when {
             AppForegroundTracker.isForeground.value -> _recognizedCommands.tryEmit(command)

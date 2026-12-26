@@ -18,8 +18,11 @@ enum class YouTubeActionMode {
     OPEN, SEARCH, PLAY_VIDEO
 }
 
+enum class NavigationAction { BACK, HOME, RECENTS, SCROLL_DOWN, SCROLL_UP }
+
 sealed class ParsedCommand {
-    data object ReadNotifications : ParsedCommand()
+    data class ReadNotifications(val app: String? = null) : ParsedCommand()
+    data class Navigate(val action: NavigationAction) : ParsedCommand()
     data object StartGestureMode : ParsedCommand()
     data class ToggleFlashlight(val enabled: Boolean, val brightnessPercent: Int? = null) : ParsedCommand()
     data class AdjustVolume(val delta: Int? = null, val absolutePercent: Int? = null, val mute: Boolean = false) : ParsedCommand()
@@ -135,6 +138,54 @@ object NaturalCommandParser {
             """(?:ishar[ae]y?\s+(?:mode\s+)?(?:on\s+karo|chalu\s+karo|kholo))|(?:जेस्चर\s+मोड.*)|(?:इशारे\s+चालू\s+करो)"""
     )
 
+    private val checkApps = listOf(
+        "WhatsApp" to """whats\s*app|واٹس\s*ایپ|व्हाट्सएप|व्हाट्सऐप|वॉट्सऐप""",
+        "Gmail" to """g\s*mail|e-?mails?|جی\s*میل|ای\s*میل|जीमेल|ईमेल""",
+        "YouTube" to """you\s*tube|یو\s*ٹیوب|یوٹیوب|यूट्यूब""",
+        "Instagram" to """instagram|insta|انسٹاگرام|इंस्टाग्राम""",
+        "Facebook" to """facebook|messenger|فیس\s*بک|फेसबुक"""
+    )
+    private val mentionsMessages = Regex(
+        """\b(?:messages?|msg|mail|email|comments?|notifications?)\b|مسیج|میسج|پیغام|میل|मैसेज|मेसेज|संदेश|मेल"""
+    )
+    private val asksToCheck = Regex(
+        """\b(?:check|read|aaya|aya|aye|aaye|aayi|ayi|parho|padho|sunao|batao|dekho)\b|""" +
+            """آیا|آئے|آئی|پڑھو|سناؤ|بتاؤ|چیک|आया|आए|आई|पढ़ो|सुनाओ|बताओ|चेक"""
+    )
+    /** Words left in "Gmail check karo" once the app name is removed. */
+    private val bareCheckWords = Regex("""(?:\s|check|read|my|karo|kar|do|ko\s*i|please|چیک|کرو|चेक|करो)*""")
+    private val sendingRegex = Regex("""\b(?:send|bhejo|bhej|likho|reply|write)\b|بھیجو|لکھو|भेजो|लिखो""")
+
+    /** "Ali ko message karo ke ..." is dictation, never a request to read. */
+    private val addressedToSomeone = Regex("""\bko\b|\sto\s|\sکو\s|\sको\s""")
+
+    /** "WhatsApp pe kis ka message aaya", "Gmail check karo": read that app's notifications. */
+    private fun parseAppMessageCheck(text: String): ParsedCommand? {
+        if (sendingRegex.containsMatchIn(text) || addressedToSomeone.containsMatchIn(text)) return null
+        if (!asksToCheck.containsMatchIn(text)) return null
+        val app = checkApps.firstOrNull { Regex(it.second).containsMatchIn(text) } ?: return null
+        val aboutMessages = mentionsMessages.containsMatchIn(text) ||
+            bareCheckWords.matches(text.replace(Regex(app.second), " "))
+        return if (aboutMessages) ParsedCommand.ReadNotifications(app.first) else null
+    }
+
+    private val navigationPhrases = mapOf(
+        NavigationAction.BACK to """(?:go\s+)?back(?:\s+(?:karo|kar\s+do|jao|chalo))?|(?:isko|is\s+ko)\s+(?:back|band)\s+(?:karo|kar\s+do)|p(?:ee|i)chh?[ey]\s+(?:jao|karo|chalo|hato)|wapas\s+(?:jao|chalo)|بیک(?:\s+کرو)?|پیچھے\s+(?:جاؤ|کرو|چلو)|واپس\s+(?:جاؤ|چلو)|बैक(?:\s+करो)?|पीछे\s+(?:जाओ|करो|चलो)|वापस\s+(?:जाओ|चलो)""",
+        NavigationAction.HOME to """(?:go\s+(?:to\s+)?)?home(?:\s+screen)?(?:\s+(?:par|pe|per))?(?:\s+(?:jao|karo|chalo))?|ہوم(?:\s+(?:پر|سکرین))?(?:\s+(?:جاؤ|کرو))?|होम(?:\s+(?:पर|स्क्रीन))?(?:\s+(?:जाओ|करो))?""",
+        NavigationAction.RECENTS to """(?:show\s+|open\s+)?recent\s+apps?(?:\s+(?:dikhao|kholo))?|ریسنٹ\s+ایپس(?:\s+دکھاؤ)?|रीसेंट\s+ऐप्स?(?:\s+दिखाओ)?""",
+        NavigationAction.SCROLL_DOWN to """scroll(?:\s+down)?(?:\s+karo)?|(?:n(?:ee|i|e)ch(?:e|ay|ey|y))\s+(?:scroll\s+)?(?:karo|jao)|نیچے\s+(?:کرو|جاؤ|سکرول\s+کرو)|नीचे\s+(?:करो|जाओ|स्क्रॉल\s+करो)""",
+        NavigationAction.SCROLL_UP to """scroll\s+up(?:\s+karo)?|(?:oo?pa?r)\s+(?:scroll\s+)?(?:karo|jao)|اوپر\s+(?:کرو|جاؤ|سکرول\s+کرو)|ऊपर\s+(?:करो|जाओ|स्क्रॉल\s+करो)"""
+    )
+
+    /** Whole-sentence matches only, so "back camera kholo" or "home work" are left alone. */
+    private fun parseNavigation(text: String): ParsedCommand? =
+        navigationPhrases.entries.firstOrNull { Regex(it.value).matches(text) }?.let { ParsedCommand.Navigate(it.key) }
+
+    private val backThenRegex = Regex(
+        """^(?:(?:isko|is\s+ko|ise|اس\s+کو|इसको)\s+)?(?:back|band|بیک|بند|बैक|बंद)\s*(?:kar\s*ke|kr\s*ke|karke|کر\s*کے|कर\s*के)\s+""",
+        RegexOption.IGNORE_CASE
+    )
+
     fun parse(rawInput: String, nowMillis: Long = System.currentTimeMillis()): ParsedCommand =
         when (val command = parseCommand(rawInput, nowMillis)) {
             is ParsedCommand.SendWhatsApp -> command.copy(message = cleanDictation(command.message))
@@ -170,7 +221,14 @@ object NaturalCommandParser {
         }
 
         // Whole-sentence matches only, so ordinary messages that mention these words are not captured.
-        if (readNotificationsRegex.matches(text)) return ParsedCommand.ReadNotifications
+        if (readNotificationsRegex.matches(text)) return ParsedCommand.ReadNotifications()
+        parseAppMessageCheck(text)?.let { return it }
+        parseNavigation(text)?.let { return it }
+        // "isko back karke ... play karo": drop the lead-in and understand the rest.
+        backThenRegex.find(cleaned)?.let { match ->
+            val rest = parseCommand(cleaned.substring(match.range.last + 1), nowMillis)
+            if (rest is ParsedCommand.PlayOnYouTube || rest is ParsedCommand.OpenApp) return rest
+        }
         if (gestureModeRegex.matches(text)) return ParsedCommand.StartGestureMode
 
         // Memory save (requires confirmation in UI)

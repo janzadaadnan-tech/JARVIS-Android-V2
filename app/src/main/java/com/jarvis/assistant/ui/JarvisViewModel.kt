@@ -36,6 +36,8 @@ import com.jarvis.assistant.domain.CommandPlanner
 import com.jarvis.assistant.domain.MediaAction
 import com.jarvis.assistant.domain.MemorySelector
 import com.jarvis.assistant.domain.NaturalCommandParser
+import com.jarvis.assistant.domain.NavigationAction
+import com.jarvis.assistant.control.JarvisControlService
 import com.jarvis.assistant.domain.OfflineAssistantEngine
 import com.jarvis.assistant.domain.ParsedCommand
 import com.jarvis.assistant.domain.PlannedStep
@@ -618,17 +620,29 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     /** Message text is spoken only; it is not stored in chat history or sent to the AI. */
-    private fun readNotificationsAloud() {
+    private fun navigatePhone(action: NavigationAction) {
+        if (JarvisControlService.perform(action)) return
+        if (JarvisControlService.isEnabled) {
+            appendAssistantReply("Phone ne ye action nahi kiya.", isError = true)
+        } else {
+            appendAssistantReply("Pehle Accessibility mein JARVIS ko on karein, phir dobara kahein.")
+            JarvisControlService.openSettings(getApplication())
+        }
+    }
+
+    private fun readNotificationsAloud(appName: String?) {
         val app = getApplication<Application>()
         if (!JarvisNotificationListener.hasAccess(app)) {
             appendAssistantReply("Pehle JARVIS ko Notification access dein, phir dobara kahein.")
             JarvisNotificationListener.openAccessSettings(app)
             return
         }
-        val items = JarvisNotificationListener.readRecent(app)
+        val items = JarvisNotificationListener.readRecent(app, appName = appName)
         when {
             items == null -> appendAssistantReply("Notification access abhi connect nahi hua. Ek baar access off karke dobara on karein.")
-            items.isEmpty() -> appendAssistantReply("Koi nayi notification nahi hai.")
+            items.isEmpty() -> appendAssistantReply(
+                if (appName == null) "Koi nayi notification nahi hai." else "$appName ki koi nayi notification nahi hai."
+            )
             else -> {
                 appendAssistantReply("${items.size} notifications sunata hoon.", speak = false)
                 if (_uiState.value.settings.voiceOutputEnabled) {
@@ -985,6 +999,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     private fun stepOrder(command: ParsedCommand): Int = when (command) {
         is ParsedCommand.StopSpeaking,
         is ParsedCommand.ReadNotifications,
+        is ParsedCommand.Navigate,
         is ParsedCommand.StartGestureMode,
         is ParsedCommand.ToggleFlashlight,
         is ParsedCommand.AdjustVolume,
@@ -1034,7 +1049,8 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                 stopSpeaking()
                 appendAssistantReply("Stopped speaking.", speak = false)
             }
-            is ParsedCommand.ReadNotifications -> readNotificationsAloud()
+            is ParsedCommand.ReadNotifications -> readNotificationsAloud(command.app)
+            is ParsedCommand.Navigate -> navigatePhone(command.action)
             is ParsedCommand.StartGestureMode -> {
                 updateGestureConfig(
                     _uiState.value.gestureConfig.copy(enabled = true, requireConfirmForSensitive = false)
