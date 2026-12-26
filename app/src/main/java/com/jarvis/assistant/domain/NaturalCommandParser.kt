@@ -193,6 +193,8 @@ object NaturalCommandParser {
         RegexOption.IGNORE_CASE
     )
 
+    private val whatsAppPerRegex = Regex("""(whats\s*app|واٹس\s*ایپ|व्हाट्सएप)\s+(?:per|pr)(?=\s)""", RegexOption.IGNORE_CASE)
+
     fun parse(rawInput: String, nowMillis: Long = System.currentTimeMillis()): ParsedCommand =
         when (val command = parseCommand(rawInput, nowMillis)) {
             is ParsedCommand.SendWhatsApp -> command.copy(message = cleanDictation(command.message))
@@ -201,7 +203,8 @@ object NaturalCommandParser {
         }
 
     private fun parseCommand(rawInput: String, nowMillis: Long): ParsedCommand {
-        val original = rawInput.trim()
+        // Speech typing often writes "par" as "per", which was then taken as the contact's name.
+        val original = rawInput.trim().replaceFirst(whatsAppPerRegex, "$1 par")
         if (original.isEmpty()) return ParsedCommand.None
 
         var cleaned = original

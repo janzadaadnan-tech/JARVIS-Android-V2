@@ -51,6 +51,13 @@ class VoiceCommandExtrasTest {
     }
 
     @Test
+    fun whatsAppPerIsNotTakenAsTheName() {
+        val command = NaturalCommandParser.parse("WhatsApp per Sajjad ko message karo ki kaise ho")
+        assertEquals("Sajjad", (command as ParsedCommand.SendWhatsApp).recipient)
+        assertEquals("kaise ho", command.message.lowercase())
+    }
+
+    @Test
     fun oneTimeCodesAreHidden() {
         assertFalse(NotificationRedactor.redact("Your OTP code is 482913").contains("482913"))
     }
