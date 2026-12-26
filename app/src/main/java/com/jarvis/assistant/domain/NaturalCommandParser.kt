@@ -173,8 +173,8 @@ object NaturalCommandParser {
         NavigationAction.BACK to """(?:go\s+)?back(?:\s+(?:karo|kar\s+do|jao|chalo))?|(?:isko|is\s+ko)\s+(?:back|band)\s+(?:karo|kar\s+do)|p(?:ee|i)chh?[ey]\s+(?:jao|karo|chalo|hato)|wapas\s+(?:jao|chalo)|بیک(?:\s+کرو)?|پیچھے\s+(?:جاؤ|کرو|چلو)|واپس\s+(?:جاؤ|چلو)|बैक(?:\s+करो)?|पीछे\s+(?:जाओ|करो|चलो)|वापस\s+(?:जाओ|चलो)""",
         NavigationAction.HOME to """(?:go\s+(?:to\s+)?)?home(?:\s+screen)?(?:\s+(?:par|pe|per))?(?:\s+(?:jao|karo|chalo))?|ہوم(?:\s+(?:پر|سکرین))?(?:\s+(?:جاؤ|کرو))?|होम(?:\s+(?:पर|स्क्रीन))?(?:\s+(?:जाओ|करो))?""",
         NavigationAction.RECENTS to """(?:show\s+|open\s+)?recent\s+apps?(?:\s+(?:dikhao|kholo))?|ریسنٹ\s+ایپس(?:\s+دکھاؤ)?|रीसेंट\s+ऐप्स?(?:\s+दिखाओ)?""",
-        NavigationAction.SCROLL_DOWN to """scroll(?:\s+down)?(?:\s+karo)?|(?:n(?:ee|i|e)ch(?:e|ay|ey|y))\s+(?:scroll\s+)?(?:karo|jao)|نیچے\s+(?:کرو|جاؤ|سکرول\s+کرو)|नीचे\s+(?:करो|जाओ|स्क्रॉल\s+करो)""",
-        NavigationAction.SCROLL_UP to """scroll\s+up(?:\s+karo)?|(?:oo?pa?r)\s+(?:scroll\s+)?(?:karo|jao)|اوپر\s+(?:کرو|جاؤ|سکرول\s+کرو)|ऊपर\s+(?:करो|जाओ|स्क्रॉल\s+करो)"""
+        NavigationAction.SCROLL_DOWN to """(?:scroll|skroll|skrol)(?:\s+(?:down|neeche))?(?:\s+(?:karo|kar\s+do|karein))?|go\s+down|move\s+down|niche\s+(?:jao|karo)|neeche\s+(?:aao|jao|karo)|(?:n(?:ee|i|e)ch(?:e|ay|ey|y))\s+(?:scroll\s+)?(?:karo|jao)|نیچے\s+(?:کرو|جاؤ|سکرول\s+کرو)|नीचे\s+(?:करो|जाओ|स्क्रॉल\s+करो)""",
+        NavigationAction.SCROLL_UP to """(?:scroll|skroll|skrol)\s+(?:up|upar|oopar)(?:\s+(?:karo|kar\s+do|karein))?|go\s+up|move\s+up|upar\s+(?:jao|karo|aao)|oopar\s+(?:jao|karo)|(?:oo?pa?r)\s+(?:scroll\s+)?(?:karo|jao)|اوپر\s+(?:کرو|جاؤ|سکرول\s+کرو)|ऊपर\s+(?:करो|जाओ|स्क्रॉल\s+करो)"""
     )
 
     /** Whole-sentence matches only, so "back camera kholo" or "home work" are left alone. */
@@ -194,6 +194,15 @@ object NaturalCommandParser {
     )
 
     private val whatsAppPerRegex = Regex("""(whats\s*app|واٹس\s*ایپ|व्हाट्सएप)\s+(?:per|pr)(?=\s)""", RegexOption.IGNORE_CASE)
+
+    private val musicPlayRegex = Regex(
+        """^(?:(?:mujhe|mere\s+liye|ek|koi|ye|yeh|wo|woh)\s+)*(?:gaana|gana|song|music|गाना|गाने|گانا|میوزک)\s*(.*?)\s*(?:lagao|laga\s+do|chalao|chala\s+do|bajao|baja\s+do|play\s+karo|play|lagaw|लगाओ|चलाओ|बजाओ|प्ले\s+करो|لگاؤ|چلاؤ|بجاؤ)\s*$""",
+        RegexOption.IGNORE_CASE
+    )
+    private val musicPauseRegex = Regex(
+        """(?:gaana|gana|song|music|गाना|گانا)\s*(?:band|roko|rok\s+do|pause|बंद|روکو|بند)(?:\s+karo|\s+kar\s+do)?""",
+        RegexOption.IGNORE_CASE
+    )
 
     fun parse(rawInput: String, nowMillis: Long = System.currentTimeMillis()): ParsedCommand =
         when (val command = parseCommand(rawInput, nowMillis)) {
@@ -229,6 +238,16 @@ object NaturalCommandParser {
         if (text in setOf("stop", "stop speaking", "chup", "chup ho jao", "bas", "quiet", "silence", "ruko", "رک जाओ", "رک جاؤ", "रुको", "चुप")) {
             return ParsedCommand.StopSpeaking
         }
+
+        // Music words in Roman Urdu / Hindi / English: "gaana lagao", "song chalao X", "music bajao"
+        musicPlayRegex.find(cleaned)?.let { match ->
+            val title = match.groupValues[1].trim()
+            if (title.isBlank() || isDeicticVideoReference(title)) {
+                return ParsedCommand.MediaControl(MediaAction.PLAY_PAUSE)
+            }
+            return ParsedCommand.PlayOnYouTube(query = title, mode = YouTubeActionMode.PLAY_VIDEO)
+        }
+        if (musicPauseRegex.matches(text)) return ParsedCommand.MediaControl(MediaAction.PLAY_PAUSE)
 
         // Whole-sentence matches only, so ordinary messages that mention these words are not captured.
         if (readNotificationsRegex.matches(text)) return ParsedCommand.ReadNotifications()

@@ -96,8 +96,8 @@ import com.jarvis.assistant.data.model.VoiceLanguage
 import com.jarvis.assistant.data.model.VoicePlaybackSource
 import com.jarvis.assistant.ui.CommandCenterSection
 import com.jarvis.assistant.ui.JarvisUiState
-import com.jarvis.assistant.ui.components.FemaleAvatarVisualizer
 import com.jarvis.assistant.ui.components.HudTelemetryStrip
+import com.jarvis.assistant.ui.components.HudFrame
 import com.jarvis.assistant.ui.components.JarvisOrb
 import com.jarvis.assistant.ui.components.VoiceStyleBadge
 import com.jarvis.assistant.ui.components.VoiceWaveform
@@ -395,7 +395,7 @@ fun ChatScreen(
                     }
                 }
                 item(key = "hero_orb_card") {
-                    Surface(
+                    HudFrame(modifier = Modifier.fillMaxWidth()) { Surface(
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(22.dp),
                         color = MaterialTheme.colorScheme.surface.copy(alpha = 0.85f),
@@ -409,15 +409,13 @@ fun ChatScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(14.dp)
                             ) {
-                                FemaleAvatarVisualizer(
+                                // Animated 3D reactor: rings, particles and energy waves. Tap to speak.
+                                JarvisOrb(
                                     status = state.status,
-                                    isListening = state.isListening,
-                                    isThinking = state.isProcessing,
-                                    isSpeaking = state.isSpeaking,
                                     audioLevel = state.audioLevel,
-                                    avatarSize = 96.dp,
+                                    size = 120.dp,
                                     onClick = onMicClick,
-                                    modifier = Modifier.testTag("female_avatar_main_visualizer")
+                                    modifier = Modifier.testTag("jarvis_orb_mic")
                                 )
 
                                 Column(modifier = Modifier.weight(1f)) {
@@ -532,7 +530,7 @@ fun ChatScreen(
                             }
                         }
                     }
-                }
+                } }
 
                 item(key = "telemetry_strip") {
                     HudTelemetryStrip(

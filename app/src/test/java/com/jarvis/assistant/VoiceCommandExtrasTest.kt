@@ -2,6 +2,7 @@ package com.jarvis.assistant
 
 import com.jarvis.assistant.domain.NaturalCommandParser
 import com.jarvis.assistant.domain.NavigationAction
+import com.jarvis.assistant.domain.MediaAction
 import com.jarvis.assistant.domain.ParsedCommand
 import com.jarvis.assistant.notifications.NotificationRedactor
 import org.junit.Assert.assertEquals
@@ -55,6 +56,18 @@ class VoiceCommandExtrasTest {
         val command = NaturalCommandParser.parse("WhatsApp per Sajjad ko message karo ki kaise ho")
         assertEquals("Sajjad", (command as ParsedCommand.SendWhatsApp).recipient)
         assertEquals("kaise ho", command.message.lowercase())
+    }
+
+    @Test
+    fun scrollBackAndMusicPhrasesAreStronger() {
+        mapOf(
+            "scroll down" to NavigationAction.SCROLL_DOWN,
+            "neeche scroll karo" to NavigationAction.SCROLL_DOWN,
+            "upar scroll karo" to NavigationAction.SCROLL_UP,
+            "skroll karo" to NavigationAction.SCROLL_DOWN
+        ).forEach { (said, action) -> assertEquals(said, ParsedCommand.Navigate(action), NaturalCommandParser.parse(said)) }
+        assertEquals(ParsedCommand.MediaControl(MediaAction.PLAY_PAUSE), NaturalCommandParser.parse("gaana lagao"))
+        assertEquals(ParsedCommand.MediaControl(MediaAction.PLAY_PAUSE), NaturalCommandParser.parse("gaana band karo"))
     }
 
     @Test
