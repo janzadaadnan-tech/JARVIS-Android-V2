@@ -178,8 +178,15 @@ object NaturalCommandParser {
     )
 
     /** Whole-sentence matches only, so "back camera kholo" or "home work" are left alone. */
-    private fun parseNavigation(text: String): ParsedCommand? =
-        navigationPhrases.entries.firstOrNull { Regex(it.value).matches(text) }?.let { ParsedCommand.Navigate(it.key) }
+    private fun parseNavigation(text: String): ParsedCommand? {
+        // "ye youtube ko back karo" means press Back, not search YouTube for "back".
+        val bare = text.replace(navigationTarget, "")
+        return navigationPhrases.entries.firstOrNull { Regex(it.value).matches(bare) }?.let { ParsedCommand.Navigate(it.key) }
+    }
+
+    private val navigationTarget = Regex(
+        """^(?:(?:ye|yeh|is|یہ|ये|यह)\s+)?(?:you\s*tube|یو\s*ٹیوب|یوٹیوب|यूट्यूब)\s+(?:(?:ko|se|کو|سے|को|से)\s+)?(?:(?:ye|yeh|یہ|ये|यह)\s+)?"""
+    )
 
     private val backThenRegex = Regex(
         """^(?:(?:isko|is\s+ko|ise|اس\s+کو|इसको)\s+)?(?:back|band|بیک|بند|बैक|बंद)\s*(?:kar\s*ke|kr\s*ke|karke|کر\s*کے|कर\s*के)\s+""",

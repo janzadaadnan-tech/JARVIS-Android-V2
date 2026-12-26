@@ -41,6 +41,8 @@ class VoiceCommandExtrasTest {
     fun navigationPhrasesAreRecognised() {
         mapOf(
             "back karo" to NavigationAction.BACK,
+            "ye youtube ko back karo" to NavigationAction.BACK,
+            "यूट्यूब को ये बैक करो" to NavigationAction.BACK,
             "Jarvis peeche jao" to NavigationAction.BACK,
             "home jao" to NavigationAction.HOME,
             "neeche scroll karo" to NavigationAction.SCROLL_DOWN,
