@@ -22,7 +22,6 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.Box
 import androidx.compose.runtime.saveable.rememberSaveable
 import com.jarvis.assistant.ui.components.BootSequence
-import com.jarvis.assistant.ui.components.VoiceAvatarOverlay
 import com.jarvis.assistant.ui.components.HoloBackground
 import com.jarvis.assistant.ui.components.HudSounds
 import androidx.compose.foundation.layout.WindowInsets
@@ -122,22 +121,6 @@ class MainActivity : ComponentActivity() {
                         onLaunchActionConsumed = { pendingLaunchAction.value = null },
                         oauthCallbackUri = pendingOAuthCallbackUri.value,
                         onOAuthCallbackConsumed = { pendingOAuthCallbackUri.value = null }
-                    )
-                    VoiceAvatarOverlay(
-                        workerUrl = state.settings.workerUrl,
-                        status = state.status,
-                        isListening = state.isListening || state.wakeWordAwake,
-                        isThinking = state.isProcessing,
-                        isSpeaking = state.isSpeaking,
-                        audioLevel = state.audioLevel,
-                        caption = state.partialTranscript.ifBlank {
-                            if (state.isSpeaking) {
-                                state.messages.lastOrNull { it.role == com.jarvis.assistant.data.model.ChatRole.ASSISTANT }?.content.orEmpty()
-                            } else ""
-                        },
-                        onStop = {
-                            if (state.isSpeaking) vm.stopSpeaking() else vm.stopVoiceListening()
-                        }
                     )
                     if (booting) BootSequence(onFinished = { booting = false })
                 }
