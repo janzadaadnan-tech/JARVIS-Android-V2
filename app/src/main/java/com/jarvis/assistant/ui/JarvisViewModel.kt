@@ -1348,7 +1348,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
             .takeIf { it.isNotBlank() }
 
         val shouldSpeak = currentState.settings.voiceOutputEnabled
-        val canStreamTts = shouldSpeak && voiceManager.canStreamWithInstantTts()
+        val canStreamTts = shouldSpeak && !currentState.settings.customVoiceEnabled && voiceManager.canStreamWithInstantTts()
 
         viewModelScope.launch {
             var streamingMsgId: String? = null

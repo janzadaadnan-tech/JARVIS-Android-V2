@@ -96,14 +96,17 @@ export default {
     if ((url.pathname === "/" || url.pathname === "/health") && request.method === "GET") {
       const chatProvider = env.GROQ_API_KEY ? "groq" : (env.GEMINI_API_KEY ? "gemini" : "none");
       const hasElevenKey = typeof env.ELEVENLABS_API_KEY === "string" && env.ELEVENLABS_API_KEY.trim().length > 0;
-      const trimmedVoiceId = typeof env.ELEVENLABS_VOICE_ID === "string" ? env.ELEVENLABS_VOICE_ID.trim() : "";
-      const hasValidVoiceId = SAFE_VOICE_ID_PATTERN.test(trimmedVoiceId);
+      const effectiveVoiceId = resolveElevenLabsVoiceId(env);
+      const hasValidVoiceId = SAFE_VOICE_ID_PATTERN.test(effectiveVoiceId);
       return respond({
         status: "ok",
         service: "JARVIS AI Backend",
         configured: chatProvider !== "none",
         provider: chatProvider,
         ttsConfigured: (hasElevenKey && hasValidVoiceId) || azureConfig(env) !== null,
+        ttsVoiceId: effectiveVoiceId,
+        ttsVoiceProfile: effectiveVoiceId === DEFAULT_ELEVENLABS_VOICE_ID ? "bunty" : "custom",
+        ttsModelId: safeElevenLabsModelId(env),
         visionConfigured: Boolean(env.GEMINI_API_KEY),
         weatherConfigured: true,
         searchConfigured: true,
@@ -1004,7 +1007,59 @@ const MAX_TTS_BODY_BYTES = 8_000;
 const MAX_TTS_TEXT_LENGTH = 1_200;
 const TTS_TIMEOUT_MS = 20_000;
 const SAFE_VOICE_ID_PATTERN = /^[a-zA-Z0-9_-]{8,64}$/;
+const DEFAULT_ELEVENLABS_VOICE_ID = "7b9mYhmnp0y2qSH1FnBL";
+const LEGACY_ADAM_VOICE_ID = "pNInz6obpgDQGcFmaJgB";
+const SAFE_MODEL_ID_PATTERN = /^[a-zA-Z0-9._-]{3,64}$/;
+const DEFAULT_ELEVENLABS_MODEL_ID = "eleven_multilingual_v2";
 const ALLOWED_LANG_CODES = new Set(["en", "ur", "hi"]);
+
+function resolveElevenLabsVoiceId(env) {
+  const raw = typeof env?.ELEVENLABS_VOICE_ID === "string"
+    ? env.ELEVENLABS_VOICE_ID.trim().replace(/^["']|["']$/g, "").trim()
+    : "";
+  // Always use the confirmed Bunty voice ID when unset or still pointing to the legacy Adam voice.
+  if (!raw || raw === LEGACY_ADAM_VOICE_ID) {
+    return DEFAULT_ELEVENLABS_VOICE_ID;
+  }
+  return raw;
+}
+
+function safeElevenLabsModelId(env) {
+  const raw = typeof env?.ELEVENLABS_MODEL_ID === "string"
+    ? env.ELEVENLABS_MODEL_ID.trim().replace(/^["']|["']$/g, "").trim()
+    : "";
+  return SAFE_MODEL_ID_PATTERN.test(raw) ? raw : DEFAULT_ELEVENLABS_MODEL_ID;
+}
+
+function scrubSecretText(text) {
+  return String(text || "")
+    .replace(/\b(sk_[a-zA-Z0-9_-]{8,}|Bearer\s+[^\s]+)\b/gi, "[redacted]")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 160);
+}
+
+async function extractSafeElevenLabsError(response) {
+  try {
+    const raw = await response.text();
+    if (!raw) return null;
+    let parsed = null;
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      return null;
+    }
+    const detail = parsed?.detail;
+    const code = typeof detail?.status === "string" ? scrubSecretText(detail.status) : "";
+    const msg = typeof detail?.message === "string"
+      ? scrubSecretText(detail.message)
+      : (typeof detail === "string" ? scrubSecretText(detail) : "");
+    if (!code && !msg) return null;
+    return { code: code || null, message: msg || null };
+  } catch {
+    return null;
+  }
+}
 
 // Optional Azure Speech fallback (free F0 tier). Active only when both
 // AZURE_SPEECH_KEY and AZURE_SPEECH_REGION are set on the Worker.
@@ -1110,7 +1165,7 @@ async function handleTtsRequest(request, env, headers, respond) {
   }
 
   const elevenLabsKey = typeof env.ELEVENLABS_API_KEY === "string" ? env.ELEVENLABS_API_KEY.trim() : "";
-  const voiceId = typeof env.ELEVENLABS_VOICE_ID === "string" ? env.ELEVENLABS_VOICE_ID.trim() : "";
+  const voiceId = resolveElevenLabsVoiceId(env);
   const azure = azureConfig(env);
   const elevenReady = Boolean(elevenLabsKey) && SAFE_VOICE_ID_PATTERN.test(voiceId);
   if (!azure && (!elevenLabsKey || !voiceId)) {
@@ -1175,9 +1230,7 @@ async function handleTtsRequest(request, env, headers, respond) {
     : "";
   const rawStyle = typeof body?.voiceStyle === "string" ? body.voiceStyle.trim().toLowerCase() : "professional";
   const styleCfg = resolveVoiceStyle(rawStyle);
-  const safeModelId = typeof env.ELEVENLABS_MODEL_ID === "string" && env.ELEVENLABS_MODEL_ID.trim()
-    ? env.ELEVENLABS_MODEL_ID.trim()
-    : "eleven_multilingual_v2";
+  const safeModelId = safeElevenLabsModelId(env);
 
   const upstreamPayload = {
     text: cleanText,
@@ -1217,6 +1270,7 @@ async function handleTtsRequest(request, env, headers, respond) {
       if (azure) {
         return await synthesizeAzure(azure, cleanText, headers, respond, rawStyle);
       }
+      const upstreamDetail = await extractSafeElevenLabsError(ttsResponse);
       let message = "Voice synthesis request failed.";
       if (ttsResponse.status === 401 || ttsResponse.status === 403) {
         message = "ElevenLabs API key was rejected or lacks text-to-speech permission.";
@@ -1229,14 +1283,20 @@ async function handleTtsRequest(request, env, headers, respond) {
       } else if (ttsResponse.status === 429) {
         message = "ElevenLabs rate limit reached. Please retry shortly.";
       }
+      const suffixParts = [upstreamDetail?.code, upstreamDetail?.message].filter(Boolean);
+      const detailText = suffixParts.length > 0 ? suffixParts.join(": ") : null;
+      if (detailText && (ttsResponse.status === 400 || ttsResponse.status === 404 || ttsResponse.status === 422)) {
+        message = `${message} (${detailText})`;
+      }
       const status = ttsResponse.status === 429 ? 429 : 502;
-      return respond(
-        {
-          error: message,
-          status: ttsResponse.status
-        },
-        status
-      );
+      const body = {
+        error: message,
+        status: ttsResponse.status
+      };
+      if (upstreamDetail?.code) {
+        body.code = upstreamDetail.code;
+      }
+      return respond(body, status);
     }
 
     const upstreamContentType = (ttsResponse.headers.get("Content-Type") || "").toLowerCase();
@@ -1804,7 +1864,7 @@ function base64ToUint8(rawBase64) {
 function handleV3Status(env, respond) {
   const chatProvider = env.GROQ_API_KEY ? "groq" : (env.GEMINI_API_KEY ? "gemini" : "none");
   const hasElevenKey = typeof env.ELEVENLABS_API_KEY === "string" && env.ELEVENLABS_API_KEY.trim().length > 0;
-  const trimmedVoiceId = typeof env.ELEVENLABS_VOICE_ID === "string" ? env.ELEVENLABS_VOICE_ID.trim() : "";
+  const effectiveVoiceId = resolveElevenLabsVoiceId(env);
   const imageProvider = env.AI
     ? "cloudflare-workers-ai"
     : env.OPENAI_API_KEY
@@ -1821,7 +1881,8 @@ function handleV3Status(env, respond) {
     version: "3.0",
     chatProvider,
     visionConfigured: Boolean(env.GEMINI_API_KEY),
-    ttsConfigured: (hasElevenKey && SAFE_VOICE_ID_PATTERN.test(trimmedVoiceId)) || azureConfig(env) !== null,
+    ttsConfigured: (hasElevenKey && SAFE_VOICE_ID_PATTERN.test(effectiveVoiceId)) || azureConfig(env) !== null,
+    ttsVoiceId: effectiveVoiceId,
     imageConfigured: imageProvider !== "none",
     imageProvider,
     videoConfigured: videoProvider !== "none",

@@ -295,16 +295,11 @@ class VoiceAssistantManager(
         System.currentTimeMillis() < dynamicTtsCooldownUntilMs
 
     /**
-     * Returns true when replies should speak immediately via local Android TTS (allowing true
-     * sentence-by-sentence streaming as tokens arrive instead of waiting for the full reply + /tts HTTP call).
+     * Returns true only when the user disabled ElevenLabs dynamic voice so local Android TTS
+     * can stream sentence-by-sentence immediately. When ElevenLabs is enabled, normal AI chat
+     * replies must always attempt ElevenLabs /tts first and only fall back on genuine failure.
      */
-    fun canStreamWithInstantTts(): Boolean {
-        if (!ttsReady) return false
-        val canAttemptDynamic = (dynamicTtsStyledProvider != null || dynamicTtsProvider != null) &&
-            isDynamicTtsAvailable() &&
-            !isDynamicTtsCoolingDown()
-        return !customVoiceEnabled || !canAttemptDynamic
-    }
+    fun canStreamWithInstantTts(): Boolean = ttsReady && !customVoiceEnabled
 
     fun setVoiceStyle(style: VoiceStyle, autoDetect: Boolean = autoToneEnabled) {
         activeVoiceStyle = style
