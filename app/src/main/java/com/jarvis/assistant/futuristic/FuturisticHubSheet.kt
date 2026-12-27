@@ -115,6 +115,10 @@ fun FuturisticHubSheet(
     activeMission: AgentMission? = null,
     missionHistory: List<AgentMission> = emptyList(),
     onSubmitFridayCommand: (String) -> Unit = {},
+    missionAwaitingApproval: Boolean = false,
+    onContinueMission: () -> Unit = {},
+    onSkipMissionStep: () -> Unit = {},
+    onCancelMission: () -> Unit = {},
     workerBaseUrl: String = com.jarvis.assistant.config.JarvisConfig.DEFAULT_WORKER_URL
 ) {
     val context = LocalContext.current
@@ -338,7 +342,11 @@ fun FuturisticHubSheet(
                     FuturisticModule.FRIDAY -> FridayModuleScreen(
                         activeMission = activeMission,
                         missionHistory = missionHistory,
-                        onSubmitCommand = onSubmitFridayCommand
+                        missionAwaitingApproval = missionAwaitingApproval,
+                        onSubmitCommand = onSubmitFridayCommand,
+                        onContinueMission = onContinueMission,
+                        onSkipMissionStep = onSkipMissionStep,
+                        onCancelMission = onCancelMission
                     )
 
                     FuturisticModule.SURVEILLANCE -> SurveillanceModuleScreen()

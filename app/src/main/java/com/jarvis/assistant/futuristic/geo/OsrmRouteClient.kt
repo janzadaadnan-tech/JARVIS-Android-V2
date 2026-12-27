@@ -58,17 +58,34 @@ class OsrmRouteClient(private val baseUrl: String = DEFAULT_BASE_URL) {
         const val DEFAULT_BASE_URL = "https://router.project-osrm.org"
         private const val TIMEOUT_MS = 10_000
 
-        fun parse(json: String): RouteResult = runCatching {
-            val root = JSONObject(json)
-            val code = root.optString("code")
-            if (code != "Ok") return RouteResult.Failure("No route found ($code)")
-            val route = root.getJSONArray("routes").getJSONObject(0)
-            RouteResult.Success(
-                RouteSummary(
-                    distanceMeters = route.getDouble("distance"),
-                    durationSeconds = route.getDouble("duration")
-                )
-            )
-        }.getOrElse { RouteResult.Failure("Unexpected routing response") }
+        fun parse(json: String): RouteResult {
+            return try {
+                val root = JSONObject(json)
+                val code = root.optString("code")
+                if (code != "Ok") {
+                    RouteResult.Failure("No route found ($code)")
+                } else {
+                    val route = root.getJSONArray("routes").getJSONObject(0)
+                    RouteResult.Success(
+                        RouteSummary(
+                            distanceMeters = route.getDouble("distance"),
+                            durationSeconds = route.getDouble("duration")
+                        )
+                    )
+                }
+            } catch (error: Exception) {
+                RouteResult.Failure("Unexpected routing response")
+            }
+        }
+
+        /** Rounds to the nearest minute, so 40 seconds reads as "1 min", not "0 min". */
+        fun formatDuration(seconds: Double): String {
+            val minutes = Math.round(seconds / 60.0)
+            return when {
+                seconds < 30.0 -> "under 1 min"
+                minutes < 60 -> "$minutes min"
+                else -> "${minutes / 60} h ${minutes % 60} min"
+            }
+        }
     }
 }

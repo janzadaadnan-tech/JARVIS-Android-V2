@@ -7,6 +7,8 @@ import androidx.lifecycle.viewModelScope
 import com.jarvis.assistant.agent.AgentMission
 import com.jarvis.assistant.agent.MissionControlEngine
 import com.jarvis.assistant.agent.MissionStepStatus
+import com.jarvis.assistant.friday.MissionCommandParser
+import com.jarvis.assistant.friday.MissionFollowUp
 import com.jarvis.assistant.config.JarvisConfig
 import com.jarvis.assistant.control.PhoneControlEngine
 import com.jarvis.assistant.data.model.AppSettings
@@ -130,7 +132,10 @@ import com.jarvis.assistant.creator.VidIqSessionStatus
 import com.jarvis.assistant.creator.VidIqTokenStore
 import com.jarvis.assistant.creator.YouTubeCreatorSnapshot
 import org.json.JSONObject
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -215,6 +220,7 @@ data class JarvisUiState(
     val autoToneEnabled: Boolean = true,
     val activeMission: AgentMission? = null,
     val missionHistory: List<AgentMission> = emptyList(),
+    val missionAwaitingApproval: Boolean = false,
     val diagnosticReport: DiagnosticReport? = null,
     val isRunningDiagnostics: Boolean = false,
     val securityReport: SecurityScanReport? = null,
@@ -877,6 +883,17 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
             it.copy(neuralStage = NeuralStage.PARSING, neuralRouteLabel = "Local parser & intent router", neuralLastError = null)
         }
 
+        // Follow-ups for an active mission ("Continue", "Skip this step", "Cancel mission") are mission
+        // control, not new commands, so they are routed before the planner sees them.
+        if (isMissionRunning()) {
+            when (MissionCommandParser.parse(text)) {
+                MissionFollowUp.CONTINUE -> { continueMission(); return }
+                MissionFollowUp.SKIP_STEP -> { skipCurrentMissionStep(); return }
+                MissionFollowUp.CANCEL -> { cancelActiveMission(); return }
+                null -> Unit
+            }
+        }
+
         // Several actions in one sentence: run them as an ordered plan with one honest report.
         val plan = CommandPlanner.plan(text)
         if (plan != null) {
@@ -913,13 +930,106 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     /** While a plan step runs, its reply is collected here instead of being posted separately. */
     private var replyCollector: MutableList<Pair<String, Boolean>>? = null
 
+    // ---- Mission control (FRIDAY): follow-ups, approval pauses and cancellation ----
+    // These reuse the existing executePlan steps. No second executor is created.
+    private val missionSkipRequests = mutableSetOf<Int>()
+    private var missionCurrentIndex = -1
+    private var missionDecision: CompletableDeferred<MissionFollowUp>? = null
+    private var missionJob: Job? = null
+
+    fun isMissionRunning(): Boolean = missionJob?.isActive == true
+
+    /** Approves a sensitive step that is waiting for approval. Otherwise reports the real state. */
+    fun continueMission() {
+        val waiting = missionDecision
+        when {
+            waiting != null && waiting.isActive -> {
+                waiting.complete(MissionFollowUp.CONTINUE)
+                appendAssistantReply("Continuing the mission.")
+            }
+            isMissionRunning() -> appendAssistantReply("Nothing is waiting for approval. The mission is already running.")
+            else -> appendAssistantReply("There is no active mission to continue.")
+        }
+    }
+
+    /**
+     * Skips the step that is waiting for approval. If a step is already running it cannot be
+     * interrupted safely, so the next pending step is skipped instead, and the reply says so.
+     */
+    fun skipCurrentMissionStep() {
+        val waiting = missionDecision
+        if (waiting != null && waiting.isActive) {
+            waiting.complete(MissionFollowUp.SKIP_STEP)
+            appendAssistantReply("Skipping this step.")
+            return
+        }
+        if (!isMissionRunning()) {
+            appendAssistantReply("There is no active mission.")
+            return
+        }
+        val nextIndex = missionCurrentIndex + 1
+        val next = _uiState.value.activeMission?.steps?.getOrNull(nextIndex)
+        if (next == null) {
+            appendAssistantReply("The current step is already running and cannot be interrupted safely. It will finish.")
+            return
+        }
+        missionSkipRequests += nextIndex
+        appendAssistantReply("The current step will finish. The next step, \"${next.title}\", will be skipped.")
+    }
+
+    /** Cancels the active mission. Steps that have not started will not run. */
+    fun cancelActiveMission() {
+        if (!isMissionRunning()) {
+            appendAssistantReply("There is no active mission to cancel.")
+            return
+        }
+        missionJob?.cancel()
+        appendAssistantReply("Cancelling the mission. A step that is already in progress may still finish.")
+    }
+
+    private fun finishCancelledMission() {
+        missionDecision = null
+        val current = _uiState.value.activeMission ?: return
+        var mission = current
+        current.steps.forEachIndexed { idx, step ->
+            if (step.status == MissionStepStatus.PENDING ||
+                step.status == MissionStepStatus.RUNNING ||
+                step.status == MissionStepStatus.AWAITING_CONFIRMATION
+            ) {
+                mission = MissionControlEngine.updateStep(mission, idx, MissionStepStatus.SKIPPED, "cancelled by you")
+            }
+        }
+        val done = mission.steps.count { it.status == MissionStepStatus.COMPLETED }
+        val failed = mission.steps.count { it.status == MissionStepStatus.FAILED }
+        _uiState.update {
+            it.copy(
+                activeMission = mission,
+                missionAwaitingApproval = false,
+                missionHistory = (listOf(mission) + it.missionHistory).take(10)
+            )
+        }
+        appendAssistantReply("Mission cancelled: $done done, $failed failed, ${mission.steps.size - done - failed} not run.")
+    }
+
     /**
      * Runs on-screen actions first, then app launches, then the one action that needs a confirmation
      * dialog. Android only lets a background app open another app with "Display over other apps",
      * so without it only the first launch runs and the rest are reported as not done.
      */
     private fun executePlan(rawCommand: String, plan: List<PlannedStep>) {
-        viewModelScope.launch {
+        missionSkipRequests.clear()
+        missionCurrentIndex = -1
+        missionJob = viewModelScope.launch {
+            try {
+                runMissionSteps(rawCommand, plan)
+            } catch (cancelled: CancellationException) {
+                finishCancelledMission()
+                throw cancelled
+            }
+        }
+    }
+
+    private suspend fun runMissionSteps(rawCommand: String, plan: List<PlannedStep>) {
             val canLaunchFromBackground = android.provider.Settings.canDrawOverlays(getApplication<Application>())
             val orderedPlan = plan.sortedBy { stepOrder(it.command) }
             var mission = MissionControlEngine.createMission(rawCommand, orderedPlan)
@@ -930,6 +1040,30 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
             var confirmationUsed = false
 
             orderedPlan.forEachIndexed { idx, step ->
+                if (idx in missionSkipRequests) {
+                    mission = MissionControlEngine.updateStep(mission, idx, MissionStepStatus.SKIPPED, "skipped by you")
+                    _uiState.update { it.copy(activeMission = mission) }
+                    return@forEachIndexed
+                }
+                missionCurrentIndex = idx
+                // Sensitive steps (message, call, calendar, memory) pause for Continue / Skip / Cancel first.
+                // Their own confirmation dialog still runs before anything is sent or called.
+                val needsApproval = step.command !is ParsedCommand.None &&
+                    stepOrder(step.command) == ORDER_CONFIRM && !confirmationUsed
+                if (needsApproval) {
+                    mission = MissionControlEngine.updateStep(
+                        mission, idx, MissionStepStatus.AWAITING_CONFIRMATION, "waiting for Continue, Skip or Cancel"
+                    )
+                    _uiState.update { it.copy(activeMission = mission, missionAwaitingApproval = true) }
+                    val decision = CompletableDeferred<MissionFollowUp>().also { missionDecision = it }.await()
+                    missionDecision = null
+                    _uiState.update { it.copy(missionAwaitingApproval = false) }
+                    if (decision == MissionFollowUp.SKIP_STEP) {
+                        mission = MissionControlEngine.updateStep(mission, idx, MissionStepStatus.SKIPPED, "skipped by you")
+                        _uiState.update { it.copy(activeMission = mission) }
+                        return@forEachIndexed
+                    }
+                }
                 mission = MissionControlEngine.updateStep(mission, idx, MissionStepStatus.RUNNING)
                 _uiState.update { it.copy(activeMission = mission) }
                 val order = stepOrder(step.command)
@@ -1003,8 +1137,11 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                     missionHistory = (listOf(finishedMission) + it.missionHistory).take(10)
                 )
             }
+            val done = finishedMission.steps.count { it.status == MissionStepStatus.COMPLETED }
+            val failed = finishedMission.steps.count { it.status == MissionStepStatus.FAILED }
+            val skipped = finishedMission.steps.count { it.status == MissionStepStatus.SKIPPED }
+            report += "Mission summary: $done done, $failed failed, $skipped skipped."
             appendAssistantReply(report.joinToString("\n"))
-        }
     }
 
     private fun stepOrder(command: ParsedCommand): Int = when (command) {
