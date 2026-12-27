@@ -2992,19 +2992,23 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         _uiState.update { it.copy(takeOverSession = session.copy(phase = TakeOverPhase.EXECUTION, steps = runningSteps)) }
 
         viewModelScope.launch {
-            val outputAndOk: Pair<Boolean, String> = when (step.toolName) {
+            // success means the operation actually ran; verified means its outcome was independently confirmed.
+            val outcome: Triple<Boolean, String, Boolean> = when (step.toolName) {
                 "universal-voice-parser" -> {
                     val parsed = NaturalCommandParser.parse(session.goal)
-                    if (parsed !is ParsedCommand.None) true to "Recognized ${parsed::class.simpleName}"
-                    else false to "Could not match a direct Android intent"
+                    if (parsed !is ParsedCommand.None) {
+                        Triple(true, "Recognized ${parsed::class.simpleName}", true)
+                    } else {
+                        Triple(false, "Could not match a direct Android intent", false)
+                    }
                 }
                 "phone-control" -> {
                     val parsed = NaturalCommandParser.parse(session.goal)
                     if (parsed !is ParsedCommand.None) {
                         handleParsedCommand(parsed)
-                        true to "Dispatched ${parsed::class.simpleName}"
+                        Triple(true, "Dispatched ${parsed::class.simpleName}; Android result is not independently verified here.", false)
                     } else {
-                        false to "No matching phone control action"
+                        Triple(false, "No matching phone control action", false)
                     }
                 }
                 "reasoning-planner", "model-router" -> {
@@ -3014,11 +3018,11 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                         language = "auto"
                     )
                     when (res) {
-                        is ApiResult.Success -> true to res.reply.take(180)
-                        is ApiResult.Error -> true to "Local plan ready (backend offline: ${res.message})"
+                        is ApiResult.Success -> Triple(true, "Plan generated; this does not mean the requested task was executed: ${res.reply.take(150)}", false)
+                        is ApiResult.Error -> Triple(false, "Planning unavailable: ${res.message}", false)
                     }
                 }
-                else -> true to "Step prepared (${step.toolName})"
+                else -> Triple(false, "No executable integration is connected for '${step.toolName}'. This step was not run.", false)
             }
 
             val latest = _uiState.value.takeOverSession ?: return@launch
@@ -3026,9 +3030,9 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
             val finalSteps = latest.steps.toMutableList()
             if (index in finalSteps.indices) {
                 finalSteps[index] = finalSteps[index].copy(
-                    status = if (outputAndOk.first) TaskStepStatus.DONE else TaskStepStatus.FAILED,
-                    output = outputAndOk.second,
-                    verified = outputAndOk.first
+                    status = if (outcome.first) TaskStepStatus.DONE else TaskStepStatus.FAILED,
+                    output = outcome.second,
+                    verified = outcome.third
                 )
             }
             val updated = latest.copy(steps = finalSteps, updatedAtMillis = System.currentTimeMillis())
