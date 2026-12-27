@@ -79,6 +79,14 @@ object TakeOverTaskEngine {
         )
     }
 
+    fun completionPhase(session: TakeOverSession): TakeOverPhase {
+        val hasFailureOrUnverifiedWork = session.steps.any { step ->
+            step.status == TaskStepStatus.FAILED ||
+                (step.status == TaskStepStatus.DONE && !step.verified)
+        }
+        return if (hasFailureOrUnverifiedWork) TakeOverPhase.PARTIAL else TakeOverPhase.COMPLETED
+    }
+
     fun buildCompletionReport(session: TakeOverSession): String {
         val done = session.steps.count { it.status == TaskStepStatus.DONE && it.verified }
         val failed = session.steps.count { it.status == TaskStepStatus.FAILED }
