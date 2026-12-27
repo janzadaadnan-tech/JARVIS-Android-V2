@@ -2965,8 +2965,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         if (session.phase == TakeOverPhase.PAUSED || session.phase == TakeOverPhase.CANCELLED) return
         val nextIndex = session.steps.indexOfFirst { it.status == TaskStepStatus.PENDING || it.status == TaskStepStatus.WAITING_APPROVAL }
         if (nextIndex == -1) {
-            val anyFailed = session.steps.any { it.status == TaskStepStatus.FAILED }
-            val finishedPhase = if (anyFailed) TakeOverPhase.PARTIAL else TakeOverPhase.COMPLETED
+            val finishedPhase = TakeOverTaskEngine.completionPhase(session)
             val doneSession = session.copy(phase = finishedPhase, updatedAtMillis = System.currentTimeMillis())
             _uiState.update { it.copy(takeOverSession = doneSession.copy(report = TakeOverTaskEngine.buildCompletionReport(doneSession))) }
             return
