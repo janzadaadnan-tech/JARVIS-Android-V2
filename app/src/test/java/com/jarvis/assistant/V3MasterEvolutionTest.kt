@@ -112,6 +112,29 @@ class V3MasterEvolutionTest {
     }
 
     @Test
+    fun takeOverDoesNotCallUnverifiedOrFailedWorkCompleted() {
+        val unverifiedDispatch = TakeOverTaskEngine.buildExecutionPlan("open YouTube").copy(
+            steps = listOf(
+                TakeOverTaskEngine.buildExecutionPlan("open YouTube").steps.first().copy(
+                    status = TaskStepStatus.DONE,
+                    verified = false
+                )
+            )
+        )
+        assertEquals(TakeOverPhase.PARTIAL, TakeOverTaskEngine.completionPhase(unverifiedDispatch))
+
+        val verified = unverifiedDispatch.copy(
+            steps = unverifiedDispatch.steps.map { it.copy(verified = true) }
+        )
+        assertEquals(TakeOverPhase.COMPLETED, TakeOverTaskEngine.completionPhase(verified))
+
+        val failed = verified.copy(
+            steps = verified.steps.map { it.copy(status = TaskStepStatus.FAILED, verified = false) }
+        )
+        assertEquals(TakeOverPhase.PARTIAL, TakeOverTaskEngine.completionPhase(failed))
+    }
+
+    @Test
     fun digitalTwinEngineComputesRealisticPowerAndThermalRisks() {
         val safe = DigitalTwinEngine.simulate(
             DigitalTwinParams(TwinTemplate.BATTERY_PACK, 160f, 100f, 70f, 12f, 1.0f, 25f)
