@@ -46,6 +46,7 @@ import androidx.core.content.ContextCompat
 import com.jarvis.assistant.data.model.AssistantStatus
 import com.jarvis.assistant.network.IntelSource
 import com.jarvis.assistant.diagnostics.ExtendedHardwareSnapshot
+import com.jarvis.assistant.agent.AgentMission
 import com.jarvis.assistant.ui.components.HolographicCoreModuleScreen
 import com.jarvis.assistant.ui.theme.JarvisCyan
 import com.jarvis.assistant.ui.theme.JarvisPureBlack
@@ -111,6 +112,9 @@ fun FuturisticHubSheet(
     onAcknowledgeAlert: (String) -> Unit,
     onClearAcknowledgedAlerts: () -> Unit,
     onTriggerTestAlert: () -> Unit,
+    activeMission: AgentMission? = null,
+    missionHistory: List<AgentMission> = emptyList(),
+    onSubmitFridayCommand: (String) -> Unit = {},
     workerBaseUrl: String = com.jarvis.assistant.config.JarvisConfig.DEFAULT_WORKER_URL
 ) {
     val context = LocalContext.current
@@ -176,7 +180,7 @@ fun FuturisticHubSheet(
                     )
                     Text(
                         text = if (redAlertActive) "RED ALERT • ${activeModule.label}"
-                        else "Module ${activeModule.featureNumber}/12 • ${activeModule.label}",
+                        else "Module ${activeModule.featureNumber}/${FuturisticModule.entries.size} • ${activeModule.label}",
                         style = MaterialTheme.typography.labelSmall,
                         color = JarvisTextSecondary
                     )
@@ -329,6 +333,12 @@ fun FuturisticHubSheet(
                         lastScan = lastScanResult,
                         onRequestCameraPermission = { cameraLauncher.launch(Manifest.permission.CAMERA) },
                         onAnalyzeFrame = onScanObjectBitmap
+                    )
+
+                    FuturisticModule.FRIDAY -> FridayModuleScreen(
+                        activeMission = activeMission,
+                        missionHistory = missionHistory,
+                        onSubmitCommand = onSubmitFridayCommand
                     )
 
                     FuturisticModule.ALERTS -> TacticalAlertsScreen(
