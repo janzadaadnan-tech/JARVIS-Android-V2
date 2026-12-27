@@ -3010,6 +3010,52 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                         Triple(false, "No matching phone control action", false)
                     }
                 }
+                "intel-search" -> {
+                    when (val res = apiClient.runLiveSearch(_uiState.value.settings.workerUrl, session.goal)) {
+                        is IntelResult.Search -> {
+                            val sources = res.sources.take(5).joinToString("\n") { "- ${it.title}: ${it.url}" }
+                            Triple(true, (res.answer.take(900) + if (sources.isNotBlank()) "\nSources:\n$sources" else ""), false)
+                        }
+                        is IntelResult.Error -> Triple(false, "Live intelligence search failed: ${res.message}", false)
+                        else -> Triple(false, "Live intelligence returned no searchable result.", false)
+                    }
+                }
+                "ai-council" -> {
+                    val council = IntelligenceCouncilEngine.runCouncil(
+                        apiClient = apiClient,
+                        workerBaseUrl = _uiState.value.settings.workerUrl,
+                        query = session.goal,
+                        selectedRoles = listOf(CouncilRole.RESEARCH, CouncilRole.REASONING, CouncilRole.ENGINEERING, CouncilRole.VERIFICATION)
+                    )
+                    _uiState.update { it.copy(councilResult = council) }
+                    if (council.opinions.any { it.ok }) {
+                        Triple(true, council.finalAnswer.take(1100), false)
+                    } else {
+                        Triple(false, "AI Council could not complete: ${council.finalAnswer.take(250)}", false)
+                    }
+                }
+                "science-engine" -> {
+                    val prompt = "Analyze this scientific/technical question: \"${session.goal}\". Separate established evidence from hypotheses, give a testable experiment plan, and never invent sources."
+                    when (val res = apiClient.sendChat(_uiState.value.settings.workerUrl, listOf(ChatMessage(role = ChatRole.USER, content = prompt)), "auto")) {
+                        is ApiResult.Success -> {
+                            val report = IntelligenceCouncilEngine.parseScienceReport(session.goal, res.reply)
+                            _uiState.update { it.copy(scienceReport = report) }
+                            Triple(true, report.evidenceSummary.take(700) + "\nExperiment: " + report.experimentPlan.take(350), false)
+                        }
+                        is ApiResult.Error -> Triple(false, "Science analysis failed: ${res.message}", false)
+                    }
+                }
+                "what-if-engine" -> {
+                    val prompt = "Compare realistic what-if options for: \"${session.goal}\". Return JSON options with benefits, risks and estimated_cost; explicitly state assumptions and uncertainty."
+                    when (val res = apiClient.sendChat(_uiState.value.settings.workerUrl, listOf(ChatMessage(role = ChatRole.USER, content = prompt)), "auto")) {
+                        is ApiResult.Success -> {
+                            val report = IntelligenceCouncilEngine.parseWhatIfReport(session.goal, res.reply)
+                            _uiState.update { it.copy(whatIfReport = report) }
+                            Triple(true, report.options.joinToString("\n") { "${it.name}: ${it.outcome}; risks: ${it.risks}; estimated cost: ${it.estimatedCost}" }.take(1000), false)
+                        }
+                        is ApiResult.Error -> Triple(false, "What-if analysis failed: ${res.message}", false)
+                    }
+                }
                 "reasoning-planner", "model-router" -> {
                     val res = apiClient.sendChat(
                         workerBaseUrl = _uiState.value.settings.workerUrl,
