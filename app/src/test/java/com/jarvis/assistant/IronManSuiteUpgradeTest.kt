@@ -31,10 +31,14 @@ import org.robolectric.annotation.Config
 class IronManSuiteUpgradeTest {
 
     @Test
-    fun allTwelveFuturisticModulesAndNeuralStagesAreDefined() {
-        assertEquals(12, FuturisticModule.entries.size)
+    fun allFifteenFuturisticModulesAndNeuralStagesAreDefined() {
+        // 12 original modules + FRIDAY (13), SURVEILLANCE (14), PLACES (15).
+        assertEquals(15, FuturisticModule.entries.size)
         val nums = FuturisticModule.entries.map { it.featureNumber }.toSet()
-        assertEquals((1..12).toSet(), nums)
+        assertEquals((1..15).toSet(), nums)
+        assertTrue(FuturisticModule.entries.contains(FuturisticModule.FRIDAY))
+        assertTrue(FuturisticModule.entries.contains(FuturisticModule.SURVEILLANCE))
+        assertTrue(FuturisticModule.entries.contains(FuturisticModule.PLACES))
         assertTrue(NeuralStage.entries.contains(NeuralStage.IDLE))
         assertTrue(NeuralStage.entries.contains(NeuralStage.VISION))
         assertTrue(NeuralStage.entries.contains(NeuralStage.ERROR))
