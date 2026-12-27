@@ -25,7 +25,9 @@ enum class FuturisticModule(val label: String, val shortTitle: String, val featu
     INVENTION("Invention Lab", "LAB", 10),
     AR_VISION("AR Vision", "AR", 11),
     ALERTS("Alerts", "ALERT", 12),
-    FRIDAY("FRIDAY", "FRIDAY", 13)
+    FRIDAY("FRIDAY", "FRIDAY", 13),
+    SURVEILLANCE("Surveillance", "CAM", 14),
+    PLACES("Places & Route", "PLACE", 15)
 }
 
 /**

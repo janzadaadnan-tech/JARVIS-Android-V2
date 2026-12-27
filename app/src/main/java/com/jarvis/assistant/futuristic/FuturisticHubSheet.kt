@@ -341,6 +341,10 @@ fun FuturisticHubSheet(
                         onSubmitCommand = onSubmitFridayCommand
                     )
 
+                    FuturisticModule.SURVEILLANCE -> SurveillanceModuleScreen()
+
+                    FuturisticModule.PLACES -> PlacesModuleScreen()
+
                     FuturisticModule.ALERTS -> TacticalAlertsScreen(
                         alerts = tacticalAlerts,
                         prefs = alertPrefs,

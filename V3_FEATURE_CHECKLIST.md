@@ -19,8 +19,8 @@ Status meanings:
 | Item | Status | Notes |
 |---|---|---|
 | FRIDAY multi-step planning | In Progress | `friday/FridayPlanFactory`, `FridayExecutor`, `FridayPlan`, `FridayPresentation` written. Unverified. FRIDAY hub module (`FridayModuleScreen`) added; it submits commands through existing `submitUserMessage` and shows real `activeMission`/`missionHistory`. `FridayExecutor` is not used (it duplicates `executePlan`). Not compiled. Confirmation UI is the existing one. |
-| Map and GeoFencing (World Explorer merged) | In Progress | `SavedLocationStore`, `OsrmRouteClient`, `GeoMath`, `GeofenceTracker` written. Unverified. No map screen, GPS flow or ViewModel wiring yet. |
-| Surveillance Center | In Progress | `PhoneCameraMotionMonitor`, `MotionDetector`, `SecurityEventLog`, `CameraConfig` written. Unverified. No preview or screen. RTSP needs Media3 (approval pending). |
+| Map and GeoFencing (World Explorer merged) | In Progress | Hub module `PLACES` (`PlacesModuleScreen`): GPS fix with permission flow, save/remove places, geofence ENTER/EXIT log, OSRM driving estimate, "LIVE TRAFFIC UNAVAILABLE". Unverified. Not merged into the RADAR map. GPS and geofence run only while the screen is open. No background geofence (Play Services Geofencing not added). |
+| Surveillance Center | In Progress | Hub module `SURVEILLANCE` (`SurveillanceModuleScreen`): phone camera motion detection, status incl. "NO CAMERA CONNECTED", motion history. Camera runs only while the screen is open. Unverified. No live preview, no recording, history is in memory only. RTSP not added (Media3 not added). |
 | Device Diagnostics Center (#9) | Future | Starts after Stage 1 is verified. |
 
 ## 60 selected features
