@@ -94,6 +94,8 @@ import com.jarvis.assistant.intelligence.DailyIntelligenceEngine
 import com.jarvis.assistant.intelligence.DailyIntelligenceReport
 import com.jarvis.assistant.intelligence.LiveIntelDetector
 import com.jarvis.assistant.network.ApiResult
+import com.jarvis.assistant.network.TtsResult
+import com.jarvis.assistant.visual.*
 import com.jarvis.assistant.network.HealthStatus
 import com.jarvis.assistant.network.IntelResult
 import com.jarvis.assistant.network.IntelSource
@@ -279,6 +281,7 @@ data class JarvisUiState(
     val robotDevices: List<RobotDevice> = emptyList(),
     val activeMesh: Mesh3D? = null,
     val generatedImage: GeneratedImageResult? = null,
+    val visualStory: VisualStory? = null,
     val videoProject: VideoProjectResult? = null,
     val websiteProject: GeneratedWebsiteProject? = null,
     val codeProject: CodeLabProject? = null,
@@ -936,6 +939,12 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     fun submitUserMessage(rawText: String, skipUserEcho: Boolean = false) {
         val text = rawText.trim()
         if (text.isEmpty()) return
+
+        // Visual Intelligence: "visual story <topic>" builds scene cards instead of a normal reply.
+        SceneScriptParser.topicFrom(text)?.let { topic ->
+            startVisualStory(topic)
+            return
+        }
 
         val selectedLang = _uiState.value.settings.voiceLanguage
         val resolvedLang = LanguageDetector.resolveConversationLanguage(
@@ -4231,7 +4240,234 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     }
     // endregion
 
+    // ---- Visual Intelligence (Phase 1): scene engine, real image generation, ElevenLabs narration ----
+    private var visualJob: Job? = null
+    private var narrationJob: Job? = null
+    private var narrationWatch: Job? = null
+    private var sceneNarrator: SceneNarrator? = null
+
+    private fun narrator(): SceneNarrator =
+        sceneNarrator ?: SceneNarrator(getApplication()).also { sceneNarrator = it }
+
+    private fun updateCurrentStory(transform: (VisualStory) -> VisualStory) {
+        _uiState.update { state ->
+            state.visualStory?.let { state.copy(visualStory = transform(it)) } ?: state
+        }
+    }
+
+    private fun updateStory(storyId: String, transform: (VisualStory) -> VisualStory) {
+        _uiState.update { state ->
+            val story = state.visualStory
+            if (story == null || story.id != storyId) state else state.copy(visualStory = transform(story))
+        }
+    }
+
+    private fun updateScene(storyId: String, sceneId: String, transform: (StoryScene) -> StoryScene) {
+        updateStory(storyId) { story ->
+            story.copy(scenes = story.scenes.map { if (it.id == sceneId) transform(it) else it })
+        }
+    }
+
+    /** Writes a scene script with the AI, then creates one real image per scene, in order. */
+    fun startVisualStory(topic: String) {
+        val cleanTopic = topic.trim()
+        if (cleanTopic.isBlank()) return
+        if (visualJob?.isActive == true) {
+            appendAssistantReply("A visual story is already being created. Say stop story to cancel it.", isError = true)
+            return
+        }
+        val storyId = java.util.UUID.randomUUID().toString()
+        val workerUrl = _uiState.value.settings.workerUrl
+        _uiState.update {
+            it.copy(visualStory = VisualStory(id = storyId, topic = cleanTopic, visualStyle = SceneScriptParser.DEFAULT_STYLE))
+        }
+        appendAssistantReply("Creating a visual story about \"$cleanTopic\". Scenes will appear below as each image is ready.", speak = false)
+
+        visualJob = viewModelScope.launch {
+            val reply = withContext(Dispatchers.IO) {
+                apiClient.sendChat(
+                    workerUrl,
+                    listOf(ChatMessage(role = ChatRole.USER, content = SceneScriptParser.buildPrompt(cleanTopic)))
+                )
+            }
+            val text = when (reply) {
+                is ApiResult.Success -> reply.reply
+                is ApiResult.Error -> {
+                    failStory(storyId, reply.message)
+                    return@launch
+                }
+            }
+            val script = SceneScriptParser.parse(text)
+            if (script.scenes.isEmpty()) {
+                failStory(storyId, "The AI did not return a usable scene script. Try again.")
+                return@launch
+            }
+            val scenes = script.scenes.mapIndexed { index, draft ->
+                StoryScene(
+                    id = java.util.UUID.randomUUID().toString(),
+                    number = index + 1,
+                    title = draft.title,
+                    kind = draft.kind,
+                    explanation = draft.explanation,
+                    narrative = draft.narrative,
+                    imagePrompt = draft.image
+                )
+            }
+            updateStory(storyId) { it.copy(visualStyle = script.style, scenes = scenes, phase = StoryPhase.IMAGES) }
+            for (scene in scenes) generateSceneImage(storyId, scene.id)
+            updateStory(storyId) { it.copy(phase = StoryPhase.READY) }
+        }
+    }
+
+    private fun failStory(storyId: String, message: String) {
+        updateStory(storyId) { it.copy(phase = StoryPhase.FAILED, error = message) }
+        appendAssistantReply("Visual story failed: $message", isError = true)
+    }
+
+    /** One real request to the existing /v3/image route. Stores the bytes, or the honest error. */
+    private suspend fun generateSceneImage(storyId: String, sceneId: String) {
+        val workerUrl = _uiState.value.settings.workerUrl
+        val story = _uiState.value.visualStory?.takeIf { it.id == storyId } ?: return
+        val scene = story.scenes.firstOrNull { it.id == sceneId } ?: return
+        if (scene.imageStatus == AssetStatus.LOADING) return
+        updateScene(storyId, sceneId) { it.copy(imageStatus = AssetStatus.LOADING, imageError = null) }
+        val result = withContext(Dispatchers.IO) {
+            v3ApiClient.generateImage(
+                workerUrl,
+                SceneScriptParser.imagePromptFor(scene, story.visualStyle),
+                "Cinematic",
+                "16:9"
+            )
+        }
+        val bytes = result.imageBytes
+        if (result.error == null && bytes != null && bytes.isNotEmpty()) {
+            updateScene(storyId, sceneId) { it.copy(imageStatus = AssetStatus.READY, imageBytes = bytes, imageError = null) }
+        } else {
+            updateScene(storyId, sceneId) {
+                it.copy(
+                    imageStatus = AssetStatus.FAILED,
+                    imageBytes = null,
+                    imageError = result.error ?: "The image backend returned no image."
+                )
+            }
+        }
+    }
+
+    private fun retrySceneImage(sceneId: String) {
+        val storyId = _uiState.value.visualStory?.id ?: return
+        viewModelScope.launch { generateSceneImage(storyId, sceneId) }
+    }
+
+    private fun ensureNarrationWatch() {
+        if (narrationWatch?.isActive == true) return
+        narrationWatch = viewModelScope.launch {
+            narrator().state.collect { playback ->
+                updateCurrentStory { it.copy(narration = playback) }
+            }
+        }
+    }
+
+    /** Play resumes a paused scene. Otherwise the scene's narration is loaded (cached on disk) and played. */
+    private fun playCurrentScene(restart: Boolean) {
+        val story = _uiState.value.visualStory ?: return
+        val scene = story.currentScene ?: return
+        ensureNarrationWatch()
+        if (!restart && story.narratingSceneId == scene.id && story.narration == NarrationState.PAUSED) {
+            narrator().resume()
+            return
+        }
+        narrationJob?.cancel()
+        narrator().stop()
+        updateCurrentStory { it.copy(narratingSceneId = scene.id) }
+        if (narrator().hasClip(scene.id) && narrator().replayClip(scene.id) {}) return
+
+        narrationJob = viewModelScope.launch {
+            updateCurrentStory { it.copy(narration = NarrationState.LOADING) }
+            val tts = withContext(Dispatchers.IO) {
+                apiClient.synthesizeSpeech(
+                    workerBaseUrl = _uiState.value.settings.workerUrl,
+                    text = scene.narrative,
+                    languageCode = "en",
+                    voiceStyle = _uiState.value.activeVoiceStyle.apiValue
+                )
+            }
+            when (tts) {
+                is TtsResult.Success -> {
+                    val started = narrator().playClip(scene.id, tts.audioBytes) {}
+                    if (!started) {
+                        updateCurrentStory { it.copy(narration = NarrationState.FAILED) }
+                        appendAssistantReply("Narration could not start because audio focus was not granted.", isError = true)
+                    }
+                }
+                is TtsResult.Error -> {
+                    updateCurrentStory { it.copy(narration = NarrationState.FAILED) }
+                    appendAssistantReply("Narration failed: ${tts.message}", isError = true)
+                }
+            }
+        }
+    }
+
+    private fun stopNarration() {
+        narrationJob?.cancel()
+        narrationJob = null
+        narrator().stop()
+        updateCurrentStory { it.copy(narration = NarrationState.IDLE, narratingSceneId = null) }
+    }
+
+    private fun moveScene(delta: Int) {
+        val story = _uiState.value.visualStory ?: return
+        val last = (story.scenes.size - 1).coerceAtLeast(0)
+        val next = (story.currentIndex + delta).coerceIn(0, last)
+        if (next == story.currentIndex) return
+        stopNarration()
+        updateCurrentStory { it.copy(currentIndex = next) }
+    }
+
+    private fun stopStory() {
+        visualJob?.cancel()
+        visualJob = null
+        stopNarration()
+        // Images still loading when the story is stopped are marked failed, so their retry button shows.
+        updateCurrentStory { story ->
+            story.copy(
+                phase = StoryPhase.FAILED,
+                error = "Stopped by you.",
+                scenes = story.scenes.map {
+                    if (it.imageStatus == AssetStatus.LOADING) {
+                        it.copy(imageStatus = AssetStatus.FAILED, imageError = "Stopped before this image was ready.")
+                    } else {
+                        it
+                    }
+                }
+            )
+        }
+        appendAssistantReply("Visual story stopped.", speak = false)
+    }
+
+    /** Entry point for the scene cards. Every action does its real operation. */
+    fun onVisualAction(action: VisualAction) {
+        when (action) {
+            VisualAction.NextScene -> moveScene(+1)
+            VisualAction.PreviousScene -> moveScene(-1)
+            VisualAction.PlayScene -> playCurrentScene(restart = false)
+            VisualAction.ReplayScene -> playCurrentScene(restart = true)
+            VisualAction.PauseNarration -> narrator().pause()
+            VisualAction.ResumeNarration -> narrator().resume()
+            VisualAction.StopNarration -> stopNarration()
+            VisualAction.RestartStory -> {
+                stopNarration()
+                updateCurrentStory { it.copy(currentIndex = 0) }
+            }
+            VisualAction.StopStory -> stopStory()
+            is VisualAction.RetryImage -> retrySceneImage(action.sceneId)
+        }
+    }
+
     override fun onCleared() {
+        visualJob?.cancel()
+        narrationJob?.cancel()
+        narrationWatch?.cancel()
+        sceneNarrator?.close()
         voiceManager.destroy()
         super.onCleared()
     }

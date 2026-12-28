@@ -461,6 +461,7 @@ private fun JarvisRootApp(
             when (state.selectedTab) {
                 JarvisTab.CHAT -> ChatScreen(
                     state = state,
+                    onVisualAction = vm::onVisualAction,
                     onMicClick = handleMicClick,
                     onStopSpeaking = vm::stopSpeaking,
                     onPlayVoiceClip = vm::playPrimaryVoiceClip,
