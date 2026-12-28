@@ -49,7 +49,8 @@ data class VisualStory(
     val phase: StoryPhase = StoryPhase.WRITING,
     val error: String? = null,
     val narration: NarrationState = NarrationState.IDLE,
-    val narratingSceneId: String? = null
+    val narratingSceneId: String? = null,
+    val narrationError: String? = null
 ) {
     val currentScene: StoryScene? get() = scenes.getOrNull(currentIndex)
 }
@@ -110,7 +111,7 @@ object SceneScriptParser {
         appendLine("KIND: fact | fiction | hypothetical")
         appendLine("TITLE: short scene title")
         appendLine("EXPLANATION: 2 to 3 sentences explaining the scene")
-        appendLine("NARRATION: 2 to 4 spoken sentences, in the same language as the topic")
+        appendLine("NARRATION: 2 to 4 spoken sentences in natural, everyday Pakistani Roman Urdu (Latin script, not Urdu script). Keep the facts of the EXPLANATION. Do not read the English text word for word.")
         appendLine("IMAGE: one original image description. Name recurring characters and places the same way in every scene. No text, logos or watermarks.")
         appendLine("Repeat the SCENE block for each scene.")
     }

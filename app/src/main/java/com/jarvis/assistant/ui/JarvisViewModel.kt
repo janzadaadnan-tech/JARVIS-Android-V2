@@ -4362,7 +4362,12 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         if (narrationWatch?.isActive == true) return
         narrationWatch = viewModelScope.launch {
             narrator().state.collect { playback ->
-                updateCurrentStory { it.copy(narration = playback) }
+                updateCurrentStory {
+                    it.copy(
+                        narration = playback,
+                        narrationError = if (playback == NarrationState.FAILED) narrator().lastError else null
+                    )
+                }
             }
         }
     }
@@ -4378,40 +4383,86 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         }
         narrationJob?.cancel()
         narrator().stop()
-        updateCurrentStory { it.copy(narratingSceneId = scene.id) }
-        if (narrator().hasClip(scene.id) && narrator().replayClip(scene.id) {}) return
+        updateCurrentStory {
+            it.copy(
+                narratingSceneId = scene.id,
+                narration = NarrationState.LOADING,
+                narrationError = null
+            )
+        }
 
         narrationJob = viewModelScope.launch {
-            updateCurrentStory { it.copy(narration = NarrationState.LOADING) }
+            val spoken = spokenNarrationFor(scene) ?: return@launch
+            val key = NarrationSupport.cacheKey(scene.id, spoken)
+            if (narrator().hasClip(key)) {
+                if (narrator().replayClip(key) {}) return@launch
+                // A saved clip that failed was removed by the narrator; the error is already on the card.
+                if (narrator().state.value == NarrationState.FAILED) return@launch
+            }
+
             val tts = withContext(Dispatchers.IO) {
                 apiClient.synthesizeSpeech(
                     workerBaseUrl = _uiState.value.settings.workerUrl,
-                    text = scene.narrative,
-                    languageCode = "en",
+                    text = spoken,
+                    languageCode = "ur",
                     voiceStyle = _uiState.value.activeVoiceStyle.apiValue
                 )
             }
             when (tts) {
                 is TtsResult.Success -> {
-                    val started = narrator().playClip(scene.id, tts.audioBytes) {}
-                    if (!started) {
-                        updateCurrentStory { it.copy(narration = NarrationState.FAILED) }
-                        appendAssistantReply("Narration could not start because audio focus was not granted.", isError = true)
+                    // Only the ElevenLabs Adam voice may play. Any other source is blocked, never swapped in silently.
+                    if (!NarrationSupport.isAdamVoice(tts.voiceSource)) {
+                        failNarration(NarrationSupport.wrongVoiceMessage(tts.voiceSource))
+                        return@launch
+                    }
+                    if (!narrator().playClip(key, tts.audioBytes) {}) {
+                        failNarration(narrator().lastError ?: "Narration could not start.")
                     }
                 }
-                is TtsResult.Error -> {
-                    updateCurrentStory { it.copy(narration = NarrationState.FAILED) }
-                    appendAssistantReply("Narration failed: ${tts.message}", isError = true)
-                }
+                is TtsResult.Error -> failNarration(NarrationSupport.describeTtsError(tts.message))
             }
         }
+    }
+
+    /**
+     * Roman Urdu text to speak for [scene]. Uses the script's narration when it already is Roman Urdu.
+     * Otherwise the chat model rewrites it once, and the rewrite is stored on the scene. Null means it failed (already reported).
+     */
+    private suspend fun spokenNarrationFor(scene: StoryScene): String? {
+        if (NarrationSupport.isRomanUrdu(scene.narrative)) return scene.narrative
+        val reply = withContext(Dispatchers.IO) {
+            apiClient.sendChat(
+                _uiState.value.settings.workerUrl,
+                listOf(ChatMessage(role = ChatRole.USER, content = NarrationSupport.romanUrduRewritePrompt(scene.narrative)))
+            )
+        }
+        val rewritten = when (reply) {
+            is ApiResult.Success -> reply.reply.trim().trim('"')
+            is ApiResult.Error -> {
+                failNarration("Roman Urdu narration could not be prepared: ${reply.message}")
+                return null
+            }
+        }
+        if (!NarrationSupport.isRomanUrdu(rewritten)) {
+            failNarration("Roman Urdu narration could not be prepared, so nothing was played in English. Press Play scene to try again.")
+            return null
+        }
+        updateCurrentStory { story ->
+            story.copy(scenes = story.scenes.map { if (it.id == scene.id) it.copy(narrative = rewritten) else it })
+        }
+        return rewritten
+    }
+
+    private fun failNarration(message: String) {
+        updateCurrentStory { it.copy(narration = NarrationState.FAILED, narrationError = message) }
+        appendAssistantReply("Narration failed: $message", isError = true)
     }
 
     private fun stopNarration() {
         narrationJob?.cancel()
         narrationJob = null
         narrator().stop()
-        updateCurrentStory { it.copy(narration = NarrationState.IDLE, narratingSceneId = null) }
+        updateCurrentStory { it.copy(narration = NarrationState.IDLE, narratingSceneId = null, narrationError = null) }
     }
 
     private fun moveScene(delta: Int) {

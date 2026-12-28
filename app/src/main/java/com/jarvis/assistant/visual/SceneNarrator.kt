@@ -13,8 +13,9 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
 /**
- * Plays scene narration that was synthesized by the existing ElevenLabs /tts route.
- * One clip plays at a time, audio focus is requested before playback, and focus loss pauses playback.
+ * Plays scene narration synthesized by the Worker's ElevenLabs /tts route.
+ * One clip plays at a time. Audio focus is requested first, and focus loss pauses playback.
+ * Every failure sets [lastError] with a readable reason, and a clip that cannot be played is deleted from the cache.
  */
 class SceneNarrator(context: Context) {
     private val appContext = context.applicationContext
@@ -27,6 +28,10 @@ class SceneNarrator(context: Context) {
     private val _state = MutableStateFlow(NarrationState.IDLE)
     val state: StateFlow<NarrationState> = _state.asStateFlow()
 
+    /** Readable reason for the last failure, or null when there is none. */
+    var lastError: String? = null
+        private set
+
     private val focusListener = AudioManager.OnAudioFocusChangeListener { change ->
         when (change) {
             AudioManager.AUDIOFOCUS_LOSS,
@@ -35,27 +40,29 @@ class SceneNarrator(context: Context) {
         }
     }
 
-    /** Saves the clip for [key] and starts it. Returns false when audio focus or the file could not be used. */
+    /**
+     * Saves the clip under [key] and starts it.
+     * Returns true only when the clip is prepared and playing. Otherwise [lastError] says why.
+     */
     fun playClip(key: String, mp3: ByteArray, onFinished: () -> Unit): Boolean {
-        val file = File(appContext.cacheDir, "scene_narration_${key.filter { it.isLetterOrDigit() || it == '-' }}.mp3")
+        val file = fileFor(key)
         return try {
             file.writeBytes(mp3)
             startFile(file, onFinished)
         } catch (e: IOException) {
-            fail()
+            fail("Narration audio could not be saved to the phone cache (${e.message ?: "I/O error"}).")
             false
         }
     }
 
-    /** Replays a clip saved earlier by [playClip]. Returns false if it is no longer on disk. */
+    /** Replays a clip saved earlier. Returns false when it is missing or cannot be played. */
     fun replayClip(key: String, onFinished: () -> Unit): Boolean {
-        val file = File(appContext.cacheDir, "scene_narration_${key.filter { it.isLetterOrDigit() || it == '-' }}.mp3")
+        val file = fileFor(key)
         if (!file.exists()) return false
         return startFile(file, onFinished)
     }
 
-    fun hasClip(key: String): Boolean =
-        File(appContext.cacheDir, "scene_narration_${key.filter { it.isLetterOrDigit() || it == '-' }}.mp3").exists()
+    fun hasClip(key: String): Boolean = fileFor(key).exists()
 
     fun pause() {
         val p = player ?: return
@@ -67,32 +74,46 @@ class SceneNarrator(context: Context) {
     fun resume(): Boolean {
         val p = player ?: return false
         if (_state.value != NarrationState.PAUSED) return false
-        if (!requestFocus()) return false
-        runCatching { p.start() }.onFailure { fail(); return false }
-        _state.value = NarrationState.PLAYING
-        return true
+        if (!requestFocus()) {
+            fail("Audio focus is held by another app, so narration cannot resume. Press Resume again when the other audio stops.")
+            return false
+        }
+        return try {
+            p.start()
+            _state.value = NarrationState.PLAYING
+            true
+        } catch (e: IllegalStateException) {
+            fail("Narration could not resume on this phone.")
+            false
+        }
     }
 
     fun stop() {
         releasePlayer()
         abandonFocus()
         onClipFinished = null
+        lastError = null
         _state.value = NarrationState.IDLE
     }
 
     /** Frees the player and focus. Call when the owning ViewModel is cleared. */
     fun close() = stop()
 
+    private fun fileFor(key: String): File =
+        File(appContext.cacheDir, "scene_narration_${key.filter { it.isLetterOrDigit() || it == '-' }}.mp3")
+
+    /** Prepares the local file synchronously (it is a small cached clip), then starts it. */
     private fun startFile(file: File, onFinished: () -> Unit): Boolean {
         releasePlayer()
+        lastError = null
         if (!requestFocus()) {
-            _state.value = NarrationState.FAILED
+            fail("Audio focus is held by another app, so narration cannot start. Stop the other audio and press Play scene again.")
             return false
         }
         currentFile = file
         onClipFinished = onFinished
+        val mp = MediaPlayer()
         return try {
-            val mp = MediaPlayer()
             mp.setAudioAttributes(
                 AudioAttributes.Builder()
                     .setUsage(AudioAttributes.USAGE_MEDIA)
@@ -100,43 +121,52 @@ class SceneNarrator(context: Context) {
                     .build()
             )
             mp.setDataSource(file.absolutePath)
-            mp.setOnPreparedListener { prepared ->
-                prepared.start()
-                _state.value = NarrationState.PLAYING
-            }
             mp.setOnCompletionListener {
                 val done = onClipFinished
                 releasePlayer()
                 abandonFocus()
+                onClipFinished = null
                 _state.value = NarrationState.IDLE
                 done?.invoke()
             }
-            mp.setOnErrorListener { _, _, _ ->
-                fail()
+            mp.setOnErrorListener { _, what, extra ->
+                fail(
+                    "Android could not play the narration (error $what/$extra). " +
+                        "The saved clip was removed, so press Play scene again to fetch it.",
+                    badFile = file
+                )
                 true
             }
-            player = mp
             _state.value = NarrationState.LOADING
-            mp.prepareAsync()
+            mp.prepare()
+            player = mp
+            mp.start()
+            _state.value = NarrationState.PLAYING
             true
         } catch (e: IOException) {
-            fail()
+            runCatching { mp.release() }
+            fail("The saved narration file is unreadable. It was removed, so press Play scene again to fetch it.", badFile = file)
             false
         } catch (e: IllegalStateException) {
-            fail()
+            runCatching { mp.release() }
+            fail("The saved narration file could not be played. It was removed, so press Play scene again to fetch it.", badFile = file)
             false
         }
     }
 
-    private fun fail() {
+    private fun fail(reason: String, badFile: File? = null) {
         releasePlayer()
         abandonFocus()
+        onClipFinished = null
+        badFile?.let { runCatching { it.delete() } }
+        lastError = reason
         _state.value = NarrationState.FAILED
     }
 
     private fun releasePlayer() {
         player?.let { p ->
             runCatching { p.setOnCompletionListener(null) }
+            runCatching { p.setOnErrorListener(null) }
             runCatching { if (p.isPlaying) p.stop() }
             runCatching { p.release() }
         }
@@ -144,7 +174,7 @@ class SceneNarrator(context: Context) {
     }
 
     private fun requestFocus(): Boolean {
-        val granted = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val request = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
                 .setAudioAttributes(
                     AudioAttributes.Builder()
@@ -164,7 +194,6 @@ class SceneNarrator(context: Context) {
                 AudioManager.AUDIOFOCUS_GAIN_TRANSIENT
             ) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
         }
-        return granted
     }
 
     private fun abandonFocus() {

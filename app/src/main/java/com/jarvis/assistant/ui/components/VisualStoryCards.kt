@@ -89,6 +89,9 @@ fun VisualStorySection(story: VisualStory, onAction: (VisualAction) -> Unit) {
             }
         }
         Text(text = narrationText(story), style = MaterialTheme.typography.bodySmall)
+        story.narrationError?.let { message ->
+            Text(text = message, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+        }
 
         Row(
             modifier = Modifier.horizontalScroll(rememberScrollState()),
@@ -164,5 +167,5 @@ private fun narrationText(story: VisualStory): String = when (story.narration) {
     NarrationState.LOADING -> "Narration: loading the voice…"
     NarrationState.PLAYING -> "Narration: playing"
     NarrationState.PAUSED -> "Narration: paused"
-    NarrationState.FAILED -> "Narration: failed. Try Play scene again."
+    NarrationState.FAILED -> "Narration: failed. Read the reason below, then press Play scene to try again."
 }
