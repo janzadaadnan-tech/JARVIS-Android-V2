@@ -11,6 +11,8 @@ import com.jarvis.assistant.friday.MissionCommandParser
 import com.jarvis.assistant.friday.MissionFollowUp
 import com.jarvis.assistant.config.JarvisConfig
 import com.jarvis.assistant.control.ActionOutcome
+import com.jarvis.assistant.control.AgentAction
+import com.jarvis.assistant.control.ScreenAgentPlanner
 import com.jarvis.assistant.control.MediaTransport
 import com.jarvis.assistant.control.PhoneControlEngine
 import com.jarvis.assistant.control.JarvisControlService
@@ -954,6 +956,8 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         if (text.equals("jarvis stop", true) || text.equals("stop automation", true) || isMissionStop) {
             val wasRunning = isMissionRunning()
             if (wasRunning) cancelActiveMission()
+            screenAgentJob?.cancel()
+            screenAgentJob = null
             stopSpeaking()
             if (isMissionStop && !wasRunning) {
                 appendAssistantReply("No mission is running right now.", speak = false)
@@ -1003,8 +1007,99 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
             return
         }
 
+        // Nothing local matched and Accessibility is on: let the screen agent try to operate the phone.
+        // If the AI says it is only a conversation, the normal chat path below answers it.
+        if (JarvisControlService.isEnabled && looksLikePhoneAction(text)) {
+            _uiState.update { it.copy(neuralStage = NeuralStage.REASONING, neuralRouteLabel = "Screen agent") }
+            screenAgentJob = viewModelScope.launch {
+                val handled = runScreenAgent(text)
+                if (!handled) sendToAiBackend(text)
+            }
+            return
+        }
+
         // Otherwise forward to Cloudflare Worker AI backend (Groq primary / Gemini fallback) with approved memory
         sendToAiBackend(text)
+    }
+
+    /** Cheap gate so that plain conversation does not trigger a screen-agent AI call. */
+    private fun looksLikePhoneAction(text: String): Boolean =
+        Regex(
+            "\\b(kholo|khol|open|tap|click|dabao|press|type|likho|scroll|search|dhoondo|play|chalao|" +
+                "band|close|back|wapas|select|choose|turn|on|off|set|enable|disable|go)\\b",
+            RegexOption.IGNORE_CASE
+        ).containsMatchIn(text)
+
+    private fun PhoneActionResult.toOutcome(): ActionOutcome = when (this) {
+        is PhoneActionResult.Success -> ActionOutcome.Verified(message)
+        is PhoneActionResult.Failed -> ActionOutcome.Failed(message)
+        is PhoneActionResult.NeedsPermission -> ActionOutcome.Failed(message)
+        is PhoneActionResult.RequiresConfirmation -> ActionOutcome.Failed("This needs your confirmation first.")
+    }
+
+    /**
+     * Reads the screen, asks the AI for one step, runs it, checks the result, and repeats.
+     * Returns false when the AI says the message is only conversation. Stops at a sensitive step,
+     * after repeated failures, at [ScreenAgentPlanner.MAX_STEPS], or when the user says "jarvis stop".
+     */
+    private suspend fun runScreenAgent(goal: String): Boolean {
+        val workerUrl = _uiState.value.settings.workerUrl
+        var lastResult: String? = null
+        var failures = 0
+        for (step in 1..ScreenAgentPlanner.MAX_STEPS) {
+            val screen = JarvisControlService.readVisibleScreen()
+            val prompt = ScreenAgentPlanner.prompt(goal, screen, lastResult, step)
+            val reply = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                apiClient.sendChat(workerUrl, listOf(ChatMessage(role = ChatRole.USER, content = prompt)))
+            }
+            val text = when (reply) {
+                is ApiResult.Success -> reply.reply
+                is ApiResult.Error -> {
+                    appendAssistantReply(reply.message, isError = true)
+                    return true
+                }
+            }
+            val action = ScreenAgentPlanner.parse(text)
+            if (action is AgentAction.Chat) {
+                // Only a first-step "chat" means conversation; later it means the task is finished.
+                if (step == 1) return false
+                appendAssistantReply("Done.")
+                return true
+            }
+            ScreenAgentPlanner.sensitiveReason(action)?.let { reason ->
+                appendAssistantReply(
+                    "I stopped before this step because $reason. Please do that step yourself.",
+                    isError = true
+                )
+                return true
+            }
+            val outcome: ActionOutcome = when (action) {
+                is AgentAction.Tap -> JarvisControlService.verifiedClick(action.label)
+                is AgentAction.Type -> JarvisControlService.verifiedType(action.text)
+                is AgentAction.Navigate -> JarvisControlService.verifiedNavigate(action.action)
+                is AgentAction.OpenApp -> phoneControl.launchAppByQuery(action.name).toOutcome()
+                is AgentAction.Done -> {
+                    appendAssistantReply(action.message)
+                    return true
+                }
+                is AgentAction.Chat -> return false
+                is AgentAction.Unknown -> {
+                    appendAssistantReply("I couldn't read the next step from the AI. Stopping here.", isError = true)
+                    return true
+                }
+            }
+            when (outcome) {
+                is ActionOutcome.Verified -> { lastResult = "OK: ${outcome.message}"; failures = 0 }
+                is ActionOutcome.Unverified -> { lastResult = "UNCLEAR: ${outcome.message}"; failures++ }
+                is ActionOutcome.Failed -> { lastResult = "FAILED: ${outcome.message}"; failures++ }
+            }
+            if (failures >= ScreenAgentPlanner.MAX_CONSECUTIVE_FAILURES) {
+                appendAssistantReply("I couldn't finish this. Last result: ${lastResult.orEmpty()}", isError = true)
+                return true
+            }
+        }
+        appendAssistantReply("I stopped after ${ScreenAgentPlanner.MAX_STEPS} steps without finishing.", isError = true)
+        return true
     }
 
     /** While a plan step runs, its reply is collected here instead of being posted separately. */
@@ -1019,6 +1114,8 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
 
     // ---- Ghost Operator v2: last search for "repeat", and exact media transport ----
     private var lastSearchQuery: String? = null
+    private var lastYouTubeQuery: String? = null
+    private var screenAgentJob: Job? = null
     private val mediaTransport by lazy { MediaTransport(getApplication<Application>()) }
 
     fun isMissionRunning(): Boolean = missionJob?.isActive == true
@@ -1327,10 +1424,9 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                 handleActionResult(phoneControl.launchAppByQuery(command.appQuery))
             }
             is ParsedCommand.PlayOnYouTube -> {
-                val resolvedVideoId = command.videoId ?: if (
-                    command.mode == com.jarvis.assistant.domain.YouTubeActionMode.PLAY_VIDEO &&
-                    command.query.isBlank()
-                ) {
+                val isDeicticPlay = command.mode == com.jarvis.assistant.domain.YouTubeActionMode.PLAY_VIDEO &&
+                    command.query.isBlank() && command.videoId == null
+                val chatVideoId = command.videoId ?: if (isDeicticPlay) {
                     _uiState.value.messages
                         .asReversed()
                         .take(6)
@@ -1338,19 +1434,27 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                 } else {
                     null
                 }
+                // "is song ko play karo" after "YouTube pe X search karo": play X, using the last search.
+                val request = if (isDeicticPlay && chatVideoId == null && !lastYouTubeQuery.isNullOrBlank()) {
+                    command.copy(query = lastYouTubeQuery.orEmpty())
+                } else {
+                    command
+                }
+                if (request.query.isNotBlank()) lastYouTubeQuery = request.query
+                val resolvedVideoId = chatVideoId
                 val needsLookup = resolvedVideoId == null &&
-                    command.mode == com.jarvis.assistant.domain.YouTubeActionMode.PLAY_VIDEO &&
-                    command.query.isNotBlank()
+                    request.mode == com.jarvis.assistant.domain.YouTubeActionMode.PLAY_VIDEO &&
+                    request.query.isNotBlank()
                 if (needsLookup) {
                     // Resolve the exact video off the main thread, then open it (search is the fallback).
                     viewModelScope.launch {
                         val foundId = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                            phoneControl.resolveFirstYouTubeVideoId(command.query)
+                            phoneControl.resolveFirstYouTubeVideoId(request.query)
                         }
-                        handleActionResult(phoneControl.openYouTube(command.query, command.mode, foundId))
+                        handleActionResult(phoneControl.openYouTube(request.query, request.mode, foundId))
                     }
                 } else {
-                    handleActionResult(phoneControl.openYouTube(command.query, command.mode, resolvedVideoId))
+                    handleActionResult(phoneControl.openYouTube(request.query, request.mode, resolvedVideoId))
                 }
             }
             is ParsedCommand.OpenCamera -> handleActionResult(phoneControl.openCamera())

@@ -178,7 +178,7 @@ object NaturalCommandParser {
     }
 
     private val navigationPhrases = mapOf(
-        NavigationAction.BACK to """(?:go\s+)?back(?:\s+(?:karo|kar\s+do|jao|chalo))?|(?:isko|is\s+ko)\s+(?:back|band)\s+(?:karo|kar\s+do)|p(?:ee|i)chh?[ey]\s+(?:jao|karo|chalo|hato)|wapas\s+(?:jao|chalo)|بیک(?:\s+کرو)?|پیچھے\s+(?:جاؤ|کرو|چلو)|واپس\s+(?:جاؤ|چلو)|बैक(?:\s+करो)?|पीछे\s+(?:जाओ|करो|चलो)|वापस\s+(?:जाओ|चलो)""",
+        NavigationAction.BACK to """(?:go\s+)?back(?:\s+(?:karo|kar\s+do|jao|chalo|aao|ao|aa\s+jao))?|(?:isko|is\s+ko)\s+(?:back|band)\s+(?:karo|kar\s+do)|p(?:ee|i)chh?[ey]\s+(?:jao|karo|chalo|hato)|wapas\s+(?:jao|chalo|aao|ao)|بیک(?:\s+کرو)?|پیچھے\s+(?:جاؤ|کرو|چلو)|واپس\s+(?:جاؤ|چلو)|बैक(?:\s+करो)?|पीछे\s+(?:जाओ|करो|चलो)|वापस\s+(?:जाओ|चलो)""",
         NavigationAction.HOME to """(?:go\s+(?:to\s+)?)?home(?:\s+screen)?(?:\s+(?:par|pe|per))?(?:\s+(?:jao|karo|chalo))?|ہوم(?:\s+(?:پر|سکرین))?(?:\s+(?:جاؤ|کرو))?|होम(?:\s+(?:पर|स्क्रीन))?(?:\s+(?:जाओ|करो))?""",
         NavigationAction.RECENTS to """(?:show\s+|open\s+)?recent\s+apps?(?:\s+(?:dikhao|kholo))?|ریسنٹ\s+ایپس(?:\s+دکھاؤ)?|रीसेंट\s+ऐप्स?(?:\s+दिखाओ)?""",
         NavigationAction.SCROLL_DOWN to """(?:scroll|skroll|skrol)(?:\s+(?:down|neeche))?(?:\s+(?:karo|kar\s+do|karein))?|go\s+down|move\s+down|niche\s+(?:jao|karo)|neeche\s+(?:aao|jao|karo)|(?:n(?:ee|i|e)ch(?:e|ay|ey|y))\s+(?:scroll\s+)?(?:karo|jao)|نیچے\s+(?:کرو|جاؤ|سکرول\s+کرو)|नीचे\s+(?:करो|जाओ|स्क्रॉल\s+करो)""",
@@ -205,6 +205,10 @@ object NaturalCommandParser {
 
     private val musicPlayRegex = Regex(
         """^(?:(?:mujhe|mere\s+liye|ek|koi|ye|yeh|wo|woh)\s+)*(?:gaana|gana|song|music|गाना|गाने|گانا|میوزک)\s*(.*?)\s*(?:lagao|laga\s+do|chalao|chala\s+do|bajao|baja\s+do|play\s+karo|play|lagaw|लगाओ|चलाओ|बजाओ|प्ले\s+करो|لگاؤ|چلاؤ|بجاؤ)\s*$""",
+        RegexOption.IGNORE_CASE
+    )
+    private val deicticYouTubePlayRegex = Regex(
+        """^(?:is|ye|yeh|ise|iss|wo|woh)\s+(?:song|gaana|gana|gaane|video|music)\s*(?:ko\s+)?(?:play|chalao|chala\s+do|lagao|laga\s+do|bajao|baja\s+do)(?:\s+(?:karo|kar\s*do))?$""",
         RegexOption.IGNORE_CASE
     )
     private val replayRegex = Regex(
@@ -265,6 +269,10 @@ object NaturalCommandParser {
                 val direction = match.groupValues[2].lowercase()
                 return ParsedCommand.SeekMedia(match.groupValues[1].toInt().coerceIn(1, 120), direction in setOf("forward", "ahead", "aage", "آگے", "आगे"))
             }
+        // "is song ko play karo" right after a YouTube search: play the result of that search
+        if (deicticYouTubePlayRegex.containsMatchIn(cleaned)) {
+            return ParsedCommand.PlayOnYouTube(query = "", mode = YouTubeActionMode.PLAY_VIDEO)
+        }
         // Replay from the start: "song dobara play karo", "replay", "shuru se chalao"
         if (replayRegex.containsMatchIn(cleaned)) return ParsedCommand.ReplayMedia
         // Repeat the last search: "wahi search karo", "phir se search karo"

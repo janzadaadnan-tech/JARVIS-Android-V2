@@ -120,4 +120,28 @@ class GhostOperatorV2Test {
         assertEquals(MissionFollowUp.CANCEL, MissionCommandParser.parse("stop mission karo"))
         assertEquals(MissionFollowUp.CANCEL, MissionCommandParser.parse("mission stop karo"))
     }
+
+    // ---- YouTube follow-ups and back navigation ----
+
+    @Test fun playThisSongAfterSearchIsDeicticYouTubePlay() {
+        val parsed = NaturalCommandParser.parse("is song ko play karo")
+        assertEquals(
+            ParsedCommand.PlayOnYouTube(query = "", mode = com.jarvis.assistant.domain.YouTubeActionMode.PLAY_VIDEO),
+            parsed
+        )
+    }
+
+    @Test fun youTubeBackAaoGoesBack() {
+        assertEquals(
+            ParsedCommand.Navigate(com.jarvis.assistant.domain.NavigationAction.BACK),
+            NaturalCommandParser.parse("YouTube se back aao")
+        )
+    }
+
+    @Test fun wapasAaoGoesBack() {
+        assertEquals(
+            ParsedCommand.Navigate(com.jarvis.assistant.domain.NavigationAction.BACK),
+            NaturalCommandParser.parse("wapas aao")
+        )
+    }
 }
