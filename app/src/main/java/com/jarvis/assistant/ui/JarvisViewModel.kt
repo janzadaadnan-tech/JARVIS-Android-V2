@@ -10,6 +10,8 @@ import com.jarvis.assistant.agent.MissionStepStatus
 import com.jarvis.assistant.friday.MissionCommandParser
 import com.jarvis.assistant.friday.MissionFollowUp
 import com.jarvis.assistant.config.JarvisConfig
+import com.jarvis.assistant.control.ActionOutcome
+import com.jarvis.assistant.control.MediaTransport
 import com.jarvis.assistant.control.PhoneControlEngine
 import com.jarvis.assistant.control.JarvisControlService
 import com.jarvis.assistant.data.model.AppSettings
@@ -638,13 +640,74 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     /** Message text is spoken only; it is not stored in chat history or sent to the AI. */
-    private fun navigatePhone(action: NavigationAction) {
-        if (JarvisControlService.perform(action)) return
-        if (JarvisControlService.isEnabled) {
-            appendAssistantReply("Phone ne ye action nahi kiya.", isError = true)
-        } else {
-            appendAssistantReply("Pehle Accessibility mein JARVIS ko on karein, phir dobara kahein.")
-            JarvisControlService.openSettings(getApplication())
+    private suspend fun navigatePhone(action: NavigationAction) {
+        when (val outcome = JarvisControlService.verifiedNavigate(action)) {
+            is ActionOutcome.Verified -> appendAssistantReply(outcome.message)
+            is ActionOutcome.Unverified -> appendAssistantReply(outcome.message)
+            is ActionOutcome.Failed -> if (JarvisControlService.isEnabled) {
+                appendAssistantReply(outcome.message, isError = true)
+            } else {
+                appendAssistantReply("Pehle Accessibility mein JARVIS ko on karein, phir dobara kahein.")
+                JarvisControlService.openSettings(getApplication())
+            }
+        }
+    }
+
+    private fun appendActionOutcome(outcome: ActionOutcome) {
+        when (outcome) {
+            is ActionOutcome.Verified -> appendAssistantReply(outcome.message)
+            is ActionOutcome.Unverified -> appendAssistantReply(outcome.message)
+            is ActionOutcome.Failed -> appendAssistantReply(outcome.message, isError = true)
+        }
+    }
+
+    /** Commands that wait on the screen or the media player, so they must finish before the next step. */
+    private fun isAsyncCommand(command: ParsedCommand): Boolean = when (command) {
+        is ParsedCommand.MediaControl,
+        is ParsedCommand.SeekMedia,
+        is ParsedCommand.ReplayMedia,
+        is ParsedCommand.Navigate,
+        is ParsedCommand.TapOnScreen,
+        is ParsedCommand.TypeOnScreen,
+        is ParsedCommand.SearchInCurrentApp -> true
+        else -> false
+    }
+
+    /** Runs a verified screen or media action. Each result is checked, and the reply says what was confirmed. */
+    private suspend fun handleAsyncCommand(command: ParsedCommand) {
+        when (command) {
+            is ParsedCommand.MediaControl -> {
+                val outcome = mediaTransport.control(command.action)
+                if (outcome.fallbackToKeys) {
+                    handleActionResult(phoneControl.dispatchMediaAction(command.action))
+                } else {
+                    appendAssistantReply(outcome.message, isError = !outcome.succeeded)
+                }
+            }
+            is ParsedCommand.SeekMedia -> {
+                val outcome = mediaTransport.seekRelative(command.seconds, command.forward)
+                if (outcome.fallbackToKeys) {
+                    handleActionResult(phoneControl.seekMedia(command.seconds, command.forward))
+                } else {
+                    appendAssistantReply(outcome.message, isError = !outcome.succeeded)
+                }
+            }
+            is ParsedCommand.ReplayMedia -> {
+                val outcome = mediaTransport.replay()
+                if (outcome.fallbackToKeys) {
+                    appendAssistantReply(
+                        "Replay needs JARVIS notification access so I can reach the music player. Enable it in settings and try again.",
+                        isError = true
+                    )
+                } else {
+                    appendAssistantReply(outcome.message, isError = !outcome.succeeded)
+                }
+            }
+            is ParsedCommand.Navigate -> navigatePhone(command.action)
+            is ParsedCommand.TapOnScreen -> appendActionOutcome(JarvisControlService.verifiedClick(command.label))
+            is ParsedCommand.TypeOnScreen -> appendActionOutcome(JarvisControlService.verifiedType(command.text))
+            is ParsedCommand.SearchInCurrentApp -> appendActionOutcome(JarvisControlService.verifiedType(command.query))
+            else -> handleParsedCommand(command)
         }
     }
 
@@ -886,9 +949,16 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         }
 
         // Voice stop cancels queued mission steps before a new command can be planned.
-        if (text.equals("jarvis stop", true) || text.equals("stop automation", true) || text.equals("cancel mission", true)) {
-            if (isMissionRunning()) cancelActiveMission()
+        val isMissionStop = text.contains("mission", true) &&
+            MissionCommandParser.parse(text) == MissionFollowUp.CANCEL
+        if (text.equals("jarvis stop", true) || text.equals("stop automation", true) || isMissionStop) {
+            val wasRunning = isMissionRunning()
+            if (wasRunning) cancelActiveMission()
             stopSpeaking()
+            if (isMissionStop && !wasRunning) {
+                appendAssistantReply("No mission is running right now.", speak = false)
+                return
+            }
             appendAssistantReply("Stop command received. Active automation is being cancelled; an action already handed to another app may finish.", speak = false)
             return
         }
@@ -946,6 +1016,10 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     private var missionCurrentIndex = -1
     private var missionDecision: CompletableDeferred<MissionFollowUp>? = null
     private var missionJob: Job? = null
+
+    // ---- Ghost Operator v2: last search for "repeat", and exact media transport ----
+    private var lastSearchQuery: String? = null
+    private val mediaTransport by lazy { MediaTransport(getApplication<Application>()) }
 
     fun isMissionRunning(): Boolean = missionJob?.isActive == true
 
@@ -1120,6 +1194,9 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                                 handleActionResult(
                                     phoneControl.openYouTube(command.query, command.mode, command.videoId ?: foundVideoId)
                                 )
+                            } else if (isAsyncCommand(command)) {
+                                // Awaited here so the next step only starts after this one is verified.
+                                handleAsyncCommand(command)
                             } else {
                                 handleParsedCommand(command)
                             }
@@ -1172,6 +1249,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         is ParsedCommand.SetRingerMode,
         is ParsedCommand.MediaControl,
         is ParsedCommand.SeekMedia,
+        is ParsedCommand.ReplayMedia,
         is ParsedCommand.TapOnScreen,
         is ParsedCommand.TypeOnScreen,
         is ParsedCommand.SearchInCurrentApp,
@@ -1208,13 +1286,16 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     private fun handleParsedCommand(command: ParsedCommand) {
+        if (isAsyncCommand(command)) {
+            viewModelScope.launch { handleAsyncCommand(command) }
+            return
+        }
         when (command) {
             is ParsedCommand.StopSpeaking -> {
                 stopSpeaking()
                 appendAssistantReply("Stopped speaking.", speak = false)
             }
             is ParsedCommand.ReadNotifications -> readNotificationsAloud(command.app)
-            is ParsedCommand.Navigate -> navigatePhone(command.action)
             is ParsedCommand.StartGestureMode -> {
                 updateGestureConfig(
                     _uiState.value.gestureConfig.copy(enabled = true, requireConfirmForSensitive = false)
@@ -1338,22 +1419,25 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                     )
                 }
             }
-            is ParsedCommand.MediaControl -> handleActionResult(phoneControl.dispatchMediaAction(command.action))
-            is ParsedCommand.SeekMedia -> handleActionResult(phoneControl.seekMedia(command.seconds, command.forward))
-            is ParsedCommand.TapOnScreen -> {
-                val tapped = JarvisControlService.clickText(command.label)
-                if (tapped) appendAssistantReply("Tapped the visible control: " + command.label + ".")
-                else appendAssistantReply("I couldn't find an accessible tappable control named " + command.label + " on the current screen.", isError = true)
+            // Handled by handleAsyncCommand (routed above); listed so this when stays exhaustive.
+            is ParsedCommand.Navigate,
+            is ParsedCommand.MediaControl,
+            is ParsedCommand.SeekMedia,
+            is ParsedCommand.ReplayMedia,
+            is ParsedCommand.TapOnScreen,
+            is ParsedCommand.TypeOnScreen,
+            is ParsedCommand.SearchInCurrentApp -> Unit
+            is ParsedCommand.ChromeSearch -> {
+                lastSearchQuery = command.query
+                handleActionResult(phoneControl.openChromeSearch(command.query))
             }
-            is ParsedCommand.TypeOnScreen -> {
-                val typed = JarvisControlService.typeText(command.text)
-                if (typed) appendAssistantReply("Entered the requested text into the current editable field.")
-                else appendAssistantReply("I couldn't find an accessible text field on the current screen.", isError = true)
-            }
-            is ParsedCommand.SearchInCurrentApp -> {
-                val searched = JarvisControlService.searchCurrentApp(command.query)
-                if (searched) appendAssistantReply("Entered the search text in the current app. The app may require you to submit it.")
-                else appendAssistantReply("I couldn't find an accessible search field in the current app.", isError = true)
+            is ParsedCommand.RepeatLastSearch -> {
+                val previous = lastSearchQuery
+                if (previous.isNullOrBlank()) {
+                    appendAssistantReply("There is no earlier search to repeat yet.", isError = true)
+                } else {
+                    handleActionResult(phoneControl.webSearch(previous))
+                }
             }
             is ParsedCommand.ReadCurrentScreen -> {
                 val visible = JarvisControlService.readVisibleScreen()
@@ -1401,6 +1485,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                 handleActionResult(phoneControl.openMaps(command.query))
             }
             is ParsedCommand.WebSearch -> {
+                lastSearchQuery = command.query
                 handleActionResult(phoneControl.webSearch(command.query))
             }
             is ParsedCommand.OpenCalculator -> {

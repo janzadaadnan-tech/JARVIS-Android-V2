@@ -25,7 +25,11 @@ object MissionCommandParser {
         "cancel karo",
         "mission cancel karo",
         "mission band karo",
-        "mission khatam karo"
+        "mission khatam karo",
+        "mission roko",
+        "mission stop",
+        "stop mission karo",
+        "mission stop karo"
     )
 
     private val skipPhrases = setOf(

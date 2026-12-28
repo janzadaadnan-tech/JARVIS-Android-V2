@@ -54,6 +54,9 @@ sealed class ParsedCommand {
     data object ShowDeviceInfo : ParsedCommand()
     data class MediaControl(val action: MediaAction) : ParsedCommand()
     data class SeekMedia(val seconds: Int, val forward: Boolean) : ParsedCommand()
+    data object ReplayMedia : ParsedCommand()
+    data class ChromeSearch(val query: String) : ParsedCommand()
+    data object RepeatLastSearch : ParsedCommand()
     data class TapOnScreen(val label: String) : ParsedCommand()
     data class TypeOnScreen(val text: String) : ParsedCommand()
     data class SearchInCurrentApp(val query: String) : ParsedCommand()
@@ -204,6 +207,18 @@ object NaturalCommandParser {
         """^(?:(?:mujhe|mere\s+liye|ek|koi|ye|yeh|wo|woh)\s+)*(?:gaana|gana|song|music|गाना|गाने|گانا|میوزک)\s*(.*?)\s*(?:lagao|laga\s+do|chalao|chala\s+do|bajao|baja\s+do|play\s+karo|play|lagaw|लगाओ|चलाओ|बजाओ|प्ले\s+करो|لگاؤ|چلاؤ|بجاؤ)\s*$""",
         RegexOption.IGNORE_CASE
     )
+    private val replayRegex = Regex(
+        """^(?:(?:song|music|gaana|gana)\s+)?(?:dobara|dobaara|phir\s+se|replay|repeat|shuru\s+se|start\s+over)(?:\s+(?:song|music|gaana|gana))?(?:\s+(?:play|chalao|lagao|laga\s+do|bajao|baja\s+do))?(?:\s*(?:karo|kar\s*do))?$""",
+        RegexOption.IGNORE_CASE
+    )
+    private val repeatSearchRegex = Regex(
+        """^(?:wahi|same|phir\s+se|dobara|dobaara)\s+(?:search|dhoondo|dhundo)(?:\s*(?:karo|kar\s*do))?$""",
+        RegexOption.IGNORE_CASE
+    )
+    private val chromeSearchRegexes = listOf(
+        Regex("""^(?:chrome|crome)\s+(?:kholo|khol\s+do|open\s+karo|open)\s+(?:aur|and)\s+(?:google\s+)?search\s+karo\s+(.+)$""", RegexOption.IGNORE_CASE),
+        Regex("""^(?:chrome|crome)\s+(?:par|pe|mein|me|pr)\s+(.+?)\s+(?:search|dhoondo|dhundo)(?:\s*(?:karo|kar\s*do))?$""", RegexOption.IGNORE_CASE)
+    )
     private val musicPauseRegex = Regex(
         """(?:gaana|gana|song|music|गाना|گانا)\s*(?:band|roko|rok\s+do|pause|बंद|روکو|بند)(?:\s+karo|\s+kar\s+do)?""",
         RegexOption.IGNORE_CASE
@@ -250,6 +265,17 @@ object NaturalCommandParser {
                 val direction = match.groupValues[2].lowercase()
                 return ParsedCommand.SeekMedia(match.groupValues[1].toInt().coerceIn(1, 120), direction in setOf("forward", "ahead", "aage", "آگے", "आगे"))
             }
+        // Replay from the start: "song dobara play karo", "replay", "shuru se chalao"
+        if (replayRegex.containsMatchIn(cleaned)) return ParsedCommand.ReplayMedia
+        // Repeat the last search: "wahi search karo", "phir se search karo"
+        if (repeatSearchRegex.containsMatchIn(cleaned)) return ParsedCommand.RepeatLastSearch
+        // Chrome with an explicit query: "Chrome kholo aur Google search karo X", "chrome par X search karo"
+        chromeSearchRegexes.forEach { regex ->
+            regex.find(cleaned)?.let { match ->
+                val query = match.groupValues[1].trim().trimEnd('?', '.', '!')
+                if (query.isNotEmpty()) return ParsedCommand.ChromeSearch(query)
+            }
+        }
         Regex("""^(?:tap|click|press|select)\s+(.+)$""", RegexOption.IGNORE_CASE)
             .find(cleaned)?.let { return ParsedCommand.TapOnScreen(it.groupValues[1].trim()) }
         Regex("""^(?:type|enter|likho|لکھو)\s+(.+)$""", RegexOption.IGNORE_CASE)

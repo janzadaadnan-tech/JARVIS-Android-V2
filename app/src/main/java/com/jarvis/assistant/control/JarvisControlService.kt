@@ -11,6 +11,7 @@ import android.provider.Settings
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityEvent
 import com.jarvis.assistant.domain.NavigationAction
+import kotlinx.coroutines.delay
 import java.util.Locale
 
 /** User-enabled UI operator. Screen content is inspected only after an explicit command. */
@@ -99,7 +100,21 @@ class JarvisControlService : AccessibilityService() {
         for (i in 0 until node.childCount) node.getChild(i)?.let { visibleText(it, output) }
     }
 
+    /** Visible text plus the foreground package, used to check whether an action changed the screen. */
+    private fun snapshot(): List<String> {
+        val root = rootInActiveWindow ?: return emptyList()
+        val texts = mutableListOf<String>().also { visibleText(root, it) }.distinct()
+        return listOf("pkg:" + (activePackage.orEmpty())) + texts
+    }
+
+    private fun editableText(): String? {
+        val root = rootInActiveWindow ?: return null
+        return findEditable(root)?.text?.toString()
+    }
+
     companion object {
+        private const val NOT_ENABLED = "Accessibility is not enabled for JARVIS. Turn it on in Accessibility settings, then try again."
+
         @Volatile private var instance: JarvisControlService? = null
         @Volatile private var activePackage: String? = null
         val isEnabled: Boolean get() = instance != null
@@ -108,6 +123,70 @@ class JarvisControlService : AccessibilityService() {
         fun clickText(label: String): Boolean = instance?.clickLabel(label) == true
         fun typeText(text: String): Boolean = instance?.enterText(text) == true
         fun searchCurrentApp(query: String): Boolean = instance?.enterText(query) == true
+
+        /** Clicks a visible control, then checks whether the screen changed. */
+        suspend fun verifiedClick(label: String): ActionOutcome {
+            val service = instance ?: return ActionOutcome.Failed(NOT_ENABLED)
+            val before = service.snapshot()
+            val performed = service.clickLabel(label)
+            return verifyScreenChange(
+                service, performed, before,
+                verified = "Tapped \"$label\". The screen changed.",
+                unverified = "Tapped \"$label\", but the screen did not visibly change, so I can't confirm it worked.",
+                notPerformed = "I couldn't find an accessible tappable control named \"$label\" on the current screen."
+            )
+        }
+
+        /** Types into the focused or first editable field, then reads the field back to confirm. */
+        suspend fun verifiedType(text: String): ActionOutcome {
+            val service = instance ?: return ActionOutcome.Failed(NOT_ENABLED)
+            if (!service.enterText(text)) {
+                return ActionOutcome.Failed("I couldn't find an accessible text field on the current screen.")
+            }
+            delay(ActionVerification.READBACK_DELAY_MS)
+            return if (ActionVerification.typedMatches(text, service.editableText())) {
+                ActionOutcome.Verified("Entered the text and read it back from the field.")
+            } else {
+                ActionOutcome.Unverified("I entered the text, but could not read it back from the field to confirm.")
+            }
+        }
+
+        /** Navigation (back, home, recents) or scroll, each checked against the visible screen. */
+        suspend fun verifiedNavigate(action: NavigationAction): ActionOutcome {
+            val service = instance ?: return ActionOutcome.Failed(NOT_ENABLED)
+            val before = service.snapshot()
+            val performed = service.run(action)
+            val label = when (action) {
+                NavigationAction.BACK -> "Went back"
+                NavigationAction.HOME -> "Went to the home screen"
+                NavigationAction.RECENTS -> "Opened recent apps"
+                NavigationAction.SCROLL_DOWN -> "Scrolled down"
+                NavigationAction.SCROLL_UP -> "Scrolled up"
+            }
+            return verifyScreenChange(
+                service, performed, before,
+                verified = "$label. The screen changed.",
+                unverified = "$label was requested, but the screen did not visibly change, so I can't confirm it.",
+                notPerformed = if (action == NavigationAction.SCROLL_DOWN || action == NavigationAction.SCROLL_UP) {
+                    "I couldn't scroll here. No scrollable area or gesture was available."
+                } else {
+                    "Android did not accept the $label request."
+                }
+            )
+        }
+
+        private suspend fun verifyScreenChange(
+            service: JarvisControlService,
+            performed: Boolean,
+            before: List<String>,
+            verified: String,
+            unverified: String,
+            notPerformed: String
+        ): ActionOutcome {
+            if (!performed) return ActionOutcome.Failed(notPerformed)
+            val after = ActionVerification.awaitChange(before) { service.snapshot() }
+            return ActionVerification.decide(true, before, after, verified, unverified, notPerformed)
+        }
         /** Explicitly invoked only by a user screen-reading command. */
         fun readVisibleScreen(): List<String> {
             val service = instance ?: return emptyList()

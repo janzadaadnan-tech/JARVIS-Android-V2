@@ -56,7 +56,9 @@ object CommandPlanner {
         is ParsedCommand.RecallMemory,
         is ParsedCommand.CopyToClipboard,
         is ParsedCommand.ShareText,
-        is ParsedCommand.Calculate -> true
+        is ParsedCommand.Calculate,
+        is ParsedCommand.ChromeSearch,
+        is ParsedCommand.RepeatLastSearch -> true
         is ParsedCommand.CreateReminder -> !command.isAlarm
         else -> false
     }

@@ -176,9 +176,36 @@ class PhoneControlEngine(private val context: Context) {
         }
     }
 
+    /**
+     * Wi-Fi and Bluetooth: Android 10 and later do not let apps switch these on or off, so JARVIS
+     * opens the system panel (or the settings page on older devices) and says so.
+     */
+    private fun openRadioPanel(type: SystemSettingType): PhoneActionResult {
+        val (intent, label) = if (type == SystemSettingType.WIFI) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                Intent(Settings.Panel.ACTION_WIFI) to "Wi-Fi panel"
+            } else {
+                Intent(Settings.ACTION_WIFI_SETTINGS) to "Wi-Fi settings"
+            }
+        } else {
+            Intent(Settings.ACTION_BLUETOOTH_SETTINGS) to "Bluetooth settings"
+        }
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        val opened = startActivitySafe(intent) || tryStartDirect(intent)
+        val limitation = " Android 10 and later do not let apps turn Wi-Fi or Bluetooth on or off, so switch it there."
+        return if (opened) {
+            PhoneActionResult.Success("Opened $label.$limitation")
+        } else {
+            PhoneActionResult.Failed("Could not open $label on this device.$limitation")
+        }
+    }
+
     fun openSetting(type: SystemSettingType): PhoneActionResult {
         if (type == SystemSettingType.APP_INFO) {
             return openAppSettings()
+        }
+        if (type == SystemSettingType.WIFI || type == SystemSettingType.BLUETOOTH) {
+            return openRadioPanel(type)
         }
         val (action, label) = when (type) {
             SystemSettingType.WIFI -> Settings.ACTION_WIFI_SETTINGS to "Wi-Fi settings"
@@ -448,6 +475,30 @@ class PhoneControlEngine(private val context: Context) {
             PhoneActionResult.Success("Opened Google search results for \"$clean\".")
         } else {
             PhoneActionResult.Failed("No browser or search app available.")
+        }
+    }
+
+    /**
+     * Opens Google Chrome directly on a Google results page for [query]. If Chrome is not installed,
+     * falls back to the normal web search. Opening the page is checked; the results themselves are not.
+     */
+    fun openChromeSearch(query: String): PhoneActionResult {
+        val clean = query.trim()
+        if (clean.isEmpty()) return PhoneActionResult.Failed("Tell me what to search for in Chrome.")
+        val chromeIntent = Intent(
+            Intent.ACTION_VIEW,
+            Uri.parse("https://www.google.com/search?q=${Uri.encode(clean)}")
+        ).apply {
+            setPackage(CHROME_PACKAGE)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        if (startActivitySafe(chromeIntent)) {
+            return PhoneActionResult.Success("Opened Chrome and searched Google for \"$clean\". The results page is not checked.")
+        }
+        return when (val fallback = webSearch(clean)) {
+            is PhoneActionResult.Success ->
+                PhoneActionResult.Success("Chrome is not available on this phone, so ${fallback.message.replaceFirstChar { it.lowercase() }}")
+            else -> fallback
         }
     }
 
