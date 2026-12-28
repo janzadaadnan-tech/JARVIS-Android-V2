@@ -58,6 +58,8 @@ sealed class ParsedCommand {
     data class ChromeSearch(val query: String) : ParsedCommand()
     data object RepeatLastSearch : ParsedCommand()
     data class TapOnScreen(val label: String) : ParsedCommand()
+    data class LongPressOnScreen(val label: String) : ParsedCommand()
+    data class DragOnScreen(val fromX: Int, val fromY: Int, val toX: Int, val toY: Int) : ParsedCommand()
     data class TypeOnScreen(val text: String) : ParsedCommand()
     data class SearchInCurrentApp(val query: String) : ParsedCommand()
     data object ReadCurrentScreen : ParsedCommand()
@@ -284,6 +286,13 @@ object NaturalCommandParser {
                 if (query.isNotEmpty()) return ParsedCommand.ChromeSearch(query)
             }
         }
+        Regex("""^(?:long\\s*press|long\\s*click|hold|press\\s*and\\s*hold)\\s+(.+)$""", RegexOption.IGNORE_CASE)
+            .find(cleaned)?.let { return ParsedCommand.LongPressOnScreen(it.groupValues[1].trim()) }
+        Regex("""^drag\\s+(?:from\\s+)?(\\d{1,3})\\s*,\\s*(\\d{1,3})\\s+(?:to|se)\\s+(\\d{1,3})\\s*,\\s*(\\d{1,3})$""", RegexOption.IGNORE_CASE)
+            .find(cleaned)?.let { m ->
+                val points = (1..4).map { m.groupValues[it].toInt() }
+                if (points.all { it in 0..100 }) return ParsedCommand.DragOnScreen(points[0], points[1], points[2], points[3])
+            }
         Regex("""^(?:tap|click|press|select)\s+(.+)$""", RegexOption.IGNORE_CASE)
             .find(cleaned)?.let { return ParsedCommand.TapOnScreen(it.groupValues[1].trim()) }
         Regex("""^(?:type|enter|likho|لکھو)\s+(.+)$""", RegexOption.IGNORE_CASE)
