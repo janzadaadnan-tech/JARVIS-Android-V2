@@ -40,7 +40,6 @@ import com.jarvis.assistant.domain.MediaAction
 import com.jarvis.assistant.domain.MemorySelector
 import com.jarvis.assistant.domain.NaturalCommandParser
 import com.jarvis.assistant.domain.NavigationAction
-import com.jarvis.assistant.control.JarvisControlService
 import com.jarvis.assistant.domain.OfflineAssistantEngine
 import com.jarvis.assistant.domain.ParsedCommand
 import com.jarvis.assistant.domain.PlannedStep
@@ -1042,7 +1041,8 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
 
     private suspend fun runMissionSteps(rawCommand: String, plan: List<PlannedStep>) {
             val canLaunchFromBackground = android.provider.Settings.canDrawOverlays(getApplication<Application>())
-            // Preserve the order spoken by the user; do not reorder app launches and UI operations.\n            val orderedPlan = plan
+            // Preserve the order spoken by the user; do not reorder app launches and UI operations.
+            val orderedPlan = plan
             var mission = MissionControlEngine.createMission(rawCommand, orderedPlan)
             _uiState.update { it.copy(activeMission = mission) }
 
