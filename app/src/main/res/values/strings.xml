@@ -46,5 +46,5 @@
     <string name="widget_action_speak">Speak</string>
     <string name="widget_action_brief">Brief</string>
     <string name="widget_action_controls">Controls</string>
-    <string name="control_service_description">Lets JARVIS press Back, Home and Recents and scroll when you ask by voice. JARVIS does not read your screen with this.</string>
+    <string name="control_service_description">Lets JARVIS navigate, scroll, and interact with visible controls only when you explicitly ask. Screen text is accessed only for an explicit command or requested UI action.</string>
 </resources>

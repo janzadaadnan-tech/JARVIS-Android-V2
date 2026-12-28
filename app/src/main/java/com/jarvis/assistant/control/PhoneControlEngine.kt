@@ -951,6 +951,19 @@ class PhoneControlEngine(private val context: Context) {
         }
     }
 
+    fun seekMedia(seconds: Int, forward: Boolean): PhoneActionResult {
+        val manager = audioManager ?: return PhoneActionResult.Failed("Media controls are unavailable.")
+        val keyCode = if (forward) KeyEvent.KEYCODE_MEDIA_FAST_FORWARD else KeyEvent.KEYCODE_MEDIA_REWIND
+        return try {
+            manager.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, keyCode))
+            manager.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, keyCode))
+            val direction = if (forward) "forward" else "backward"
+            PhoneActionResult.Success("Sent the requested $seconds-second $direction seek to the active media session. The exact jump length depends on the player; 10 seconds cannot be guaranteed.")
+        } catch (_: Exception) {
+            PhoneActionResult.Failed("The active player does not expose a seek command. Try its on-screen seek controls.")
+        }
+    }
+
     fun dispatchMediaAction(action: MediaAction): PhoneActionResult {
         val manager = audioManager ?: return PhoneActionResult.Failed("Audio service unavailable.")
         val keyCode = when (action) {

@@ -11,6 +11,7 @@ import com.jarvis.assistant.friday.MissionCommandParser
 import com.jarvis.assistant.friday.MissionFollowUp
 import com.jarvis.assistant.config.JarvisConfig
 import com.jarvis.assistant.control.PhoneControlEngine
+import com.jarvis.assistant.control.JarvisControlService
 import com.jarvis.assistant.data.model.AppSettings
 import com.jarvis.assistant.data.model.AssistantStatus
 import com.jarvis.assistant.data.model.ChatMessage
@@ -885,6 +886,14 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
             it.copy(neuralStage = NeuralStage.PARSING, neuralRouteLabel = "Local parser & intent router", neuralLastError = null)
         }
 
+        // Voice stop cancels queued mission steps before a new command can be planned.
+        if (text.equals("jarvis stop", true) || text.equals("stop automation", true) || text.equals("cancel mission", true)) {
+            if (isMissionRunning()) cancelActiveMission()
+            stopSpeaking()
+            appendAssistantReply("Stop command received. Active automation is being cancelled; an action already handed to another app may finish.", speak = false)
+            return
+        }
+
         // Follow-ups for an active mission ("Continue", "Skip this step", "Cancel mission") are mission
         // control, not new commands, so they are routed before the planner sees them.
         if (isMissionRunning()) {
@@ -1033,7 +1042,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
 
     private suspend fun runMissionSteps(rawCommand: String, plan: List<PlannedStep>) {
             val canLaunchFromBackground = android.provider.Settings.canDrawOverlays(getApplication<Application>())
-            val orderedPlan = plan.sortedBy { stepOrder(it.command) }
+            // Preserve the order spoken by the user; do not reorder app launches and UI operations.\n            val orderedPlan = plan
             var mission = MissionControlEngine.createMission(rawCommand, orderedPlan)
             _uiState.update { it.copy(activeMission = mission) }
 
@@ -1162,6 +1171,11 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         is ParsedCommand.ReadClipboard,
         is ParsedCommand.SetRingerMode,
         is ParsedCommand.MediaControl,
+        is ParsedCommand.SeekMedia,
+        is ParsedCommand.TapOnScreen,
+        is ParsedCommand.TypeOnScreen,
+        is ParsedCommand.SearchInCurrentApp,
+        is ParsedCommand.ReadCurrentScreen,
         is ParsedCommand.MorningBriefing,
         is ParsedCommand.None -> ORDER_QUIET
         is ParsedCommand.CallContact,
@@ -1325,6 +1339,27 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                 }
             }
             is ParsedCommand.MediaControl -> handleActionResult(phoneControl.dispatchMediaAction(command.action))
+            is ParsedCommand.SeekMedia -> handleActionResult(phoneControl.seekMedia(command.seconds, command.forward))
+            is ParsedCommand.TapOnScreen -> {
+                val tapped = JarvisControlService.clickText(command.label)
+                if (tapped) appendAssistantReply("Tapped the visible control: " + command.label + ".")
+                else appendAssistantReply("I couldn't find an accessible tappable control named " + command.label + " on the current screen.", isError = true)
+            }
+            is ParsedCommand.TypeOnScreen -> {
+                val typed = JarvisControlService.typeText(command.text)
+                if (typed) appendAssistantReply("Entered the requested text into the current editable field.")
+                else appendAssistantReply("I couldn't find an accessible text field on the current screen.", isError = true)
+            }
+            is ParsedCommand.SearchInCurrentApp -> {
+                val searched = JarvisControlService.searchCurrentApp(command.query)
+                if (searched) appendAssistantReply("Entered the search text in the current app. The app may require you to submit it.")
+                else appendAssistantReply("I couldn't find an accessible search field in the current app.", isError = true)
+            }
+            is ParsedCommand.ReadCurrentScreen -> {
+                val visible = JarvisControlService.readVisibleScreen()
+                if (visible.isEmpty()) appendAssistantReply("Screen content isn't available. Enable JARVIS Accessibility and keep the app unlocked.", isError = true)
+                else appendAssistantReply("Visible screen text:\\n" + visible.take(40).joinToString("\\n"))
+            }
             is ParsedCommand.ShareText -> handleActionResult(phoneControl.shareText(command.text))
             is ParsedCommand.SaveMemory -> {
                 _uiState.update {

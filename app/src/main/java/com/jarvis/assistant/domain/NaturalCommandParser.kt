@@ -53,6 +53,11 @@ sealed class ParsedCommand {
     data object CheckBattery : ParsedCommand()
     data object ShowDeviceInfo : ParsedCommand()
     data class MediaControl(val action: MediaAction) : ParsedCommand()
+    data class SeekMedia(val seconds: Int, val forward: Boolean) : ParsedCommand()
+    data class TapOnScreen(val label: String) : ParsedCommand()
+    data class TypeOnScreen(val text: String) : ParsedCommand()
+    data class SearchInCurrentApp(val query: String) : ParsedCommand()
+    data object ReadCurrentScreen : ParsedCommand()
     data class ShareText(val text: String) : ParsedCommand()
     data class SaveMemory(val content: String, val category: MemoryCategory) : ParsedCommand()
     data class RecallMemory(val query: String) : ParsedCommand()
@@ -235,8 +240,24 @@ object NaturalCommandParser {
         if (text.isEmpty()) return ParsedCommand.None
 
         // Stop speaking
-        if (text in setOf("stop", "stop speaking", "chup", "chup ho jao", "bas", "quiet", "silence", "ruko", "رک जाओ", "رک جاؤ", "रुको", "चुप")) {
+        if (text in setOf("stop", "jarvis stop", "stop automation", "cancel mission", "stop speaking", "chup", "chup ho jao", "bas", "quiet", "silence", "ruko", "رک जाओ", "رک جاؤ", "रुको", "चुप")) {
             return ParsedCommand.StopSpeaking
+        }
+
+        // Project Ghost Operator: explicit seek and visible UI interaction commands.
+        Regex("""^(?:(?:song|music|gaana|gana)\s*)?(?:move|go|seek|skip)?\s*(\d{1,2})\s*(?:seconds?|secs?)\s*(forward|ahead|aage|back|backward|peeche|peechay|آگے|پیچھے|आगे|पीछे)(?:\s*(?:karo|kar\s*do))?$""", RegexOption.IGNORE_CASE)
+            .find(cleaned)?.let { match ->
+                val direction = match.groupValues[2].lowercase()
+                return ParsedCommand.SeekMedia(match.groupValues[1].toInt().coerceIn(1, 120), direction in setOf("forward", "ahead", "aage", "آگے", "आगे"))
+            }
+        Regex("""^(?:tap|click|press|select)\s+(.+)$""", RegexOption.IGNORE_CASE)
+            .find(cleaned)?.let { return ParsedCommand.TapOnScreen(it.groupValues[1].trim()) }
+        Regex("""^(?:type|enter|likho|لکھو)\s+(.+)$""", RegexOption.IGNORE_CASE)
+            .find(cleaned)?.let { return ParsedCommand.TypeOnScreen(it.groupValues[1].trim()) }
+        Regex("""^(?:search in this app for|search this app for|is app mein search karo)\s+(.+)$""", RegexOption.IGNORE_CASE)
+            .find(cleaned)?.let { return ParsedCommand.SearchInCurrentApp(it.groupValues[1].trim()) }
+        if (text in setOf("read this screen", "read screen", "screen par kya hai", "yeh screen parho", "اسکرین پڑھو", "स्क्रीन पढ़ो")) {
+            return ParsedCommand.ReadCurrentScreen
         }
 
         // Music words in Roman Urdu / Hindi / English: "gaana lagao", "song chalao X", "music bajao"
