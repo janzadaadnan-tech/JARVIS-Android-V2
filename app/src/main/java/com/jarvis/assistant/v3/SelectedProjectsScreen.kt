@@ -34,10 +34,20 @@ fun SelectedProjectsScreen(result: String?, isBusy: Boolean, onRunProject: (Stri
         ProjectAction("WORLD_DECODER", "Project World Decoder", "Live research and source-backed intelligence."),
         ProjectAction("QUANTUM_LENS", "Project Quantum Lens", "Classical optimization and trade-offs."),
         ProjectAction("GODFORGE", "Project GodForge", "Software architecture and code proposals requiring approval."),
-        ProjectAction("UNIVERSAL_PHONE_COMMAND", "Project Universal Phone Command", "Prioritized phone workflows and confirmation gates.")
+        ProjectAction("UNIVERSAL_PHONE_COMMAND", "Project Universal Phone Command", "Prioritized phone workflows and confirmation gates."),
+        ProjectAction("MIRROR_MIND", "Project Mirror Mind", "Decision digital twins and multi-future outcome simulations."),
+        ProjectAction("NEURAL_UNIVERSE", "Project Neural Universe", "Connected knowledge maps, relationships and discoveries."),
+        ProjectAction("REALITY_SCANNER", "Project Reality Scanner", "Analyze described scenes and objects; request an image when needed."),
+        ProjectAction("TIMEWEAVER", "Project Timeweaver", "Timeline simulations, milestones and early-warning indicators."),
+        ProjectAction("SHADOW_SENTINEL", "Project Shadow Sentinel", "Independent adversarial security and safety review."),
+        ProjectAction("LIVING_INTERFACE", "Project Living Interface", "Adaptive JARVIS screen and interaction design specifications."),
+        ProjectAction("DISCOVERY_ENGINE", "Project Discovery Engine", "Uncover patterns, hypotheses and testable experiments."),
+        ProjectAction("TRUTH_ENGINE", "Project Truth Engine", "Evidence audit, confidence, uncertainty and source checks."),
+        ProjectAction("MEMORY_PALACE", "Project Memory Palace", "Structured maps of supplied knowledge, decisions and links."),
+        ProjectAction("COUNCIL_OF_MINDS", "Project Council of Minds", "Five-role AI council with independent verification.")
     )
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Text("NINE SELECTED AI PROJECTS")
+        Text("NINETEEN INTELLIGENCE PROJECTS")
         Text("Gemini-powered workflows and live research. Plans and proposals are not reported as executed actions.")
         OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth(), label = { Text("Enter goal, problem or command") }, minLines = 2)
         projects.forEach { project ->
