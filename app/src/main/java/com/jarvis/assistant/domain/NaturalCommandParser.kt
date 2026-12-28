@@ -22,6 +22,7 @@ enum class NavigationAction { BACK, HOME, RECENTS, SCROLL_DOWN, SCROLL_UP }
 
 sealed class ParsedCommand {
     data class ReadNotifications(val app: String? = null) : ParsedCommand()
+    data class ReplyToNotification(val text: String) : ParsedCommand()
     data class Navigate(val action: NavigationAction) : ParsedCommand()
     data object StartGestureMode : ParsedCommand()
     data class ToggleFlashlight(val enabled: Boolean, val brightnessPercent: Int? = null) : ParsedCommand()
@@ -286,6 +287,8 @@ object NaturalCommandParser {
                 if (query.isNotEmpty()) return ParsedCommand.ChromeSearch(query)
             }
         }
+        Regex("""^(?:reply\\s+to\\s+(?:the\\s+)?(?:latest|last)\\s+notification|notification\\s+ka\\s+reply|latest\\s+notification\\s+ko\\s+reply)\\s*[:,-]?\\s*(.+)$""", RegexOption.IGNORE_CASE)
+            .find(cleaned)?.let { return ParsedCommand.ReplyToNotification(it.groupValues[1].trim()) }
         Regex("""^(?:long\\s*press|long\\s*click|hold|press\\s*and\\s*hold)\\s+(.+)$""", RegexOption.IGNORE_CASE)
             .find(cleaned)?.let { return ParsedCommand.LongPressOnScreen(it.groupValues[1].trim()) }
         Regex("""^drag\\s+(?:from\\s+)?(\\d{1,3})\\s*,\\s*(\\d{1,3})\\s+(?:to|se)\\s+(\\d{1,3})\\s*,\\s*(\\d{1,3})$""", RegexOption.IGNORE_CASE)
