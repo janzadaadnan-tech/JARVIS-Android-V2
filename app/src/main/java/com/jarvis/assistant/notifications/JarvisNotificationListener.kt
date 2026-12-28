@@ -1,6 +1,8 @@
 package com.jarvis.assistant.notifications
 
 import android.app.Notification
+import android.app.RemoteInput
+import android.os.Bundle
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -57,6 +59,39 @@ class JarvisNotificationListener : NotificationListenerService() {
                 .mapNotNull { describe(context, it) }
                 .distinct()
                 .take(limit)
+        }
+
+        /** Sends text only through an app-provided notification RemoteInput action. */
+        fun replyToLatest(context: Context, replyText: String, appName: String? = null): String {
+            val service = instance ?: return "Notification access is not connected. Enable it in Android Settings first."
+            if (!hasAccess(context)) return "JARVIS does not have notification access."
+            if (replyText.isBlank()) return "Reply text is empty."
+            val notifications = runCatching { service.activeNotifications }.getOrNull()
+                ?: return "Android did not provide active notifications."
+            val target = notifications
+                .filter { it.packageName != context.packageName && !it.isOngoing }
+                .filter { it.notification.flags and Notification.FLAG_GROUP_SUMMARY == 0 }
+                .filter { appName == null || it.packageName in packagesFor(appName) }
+                .sortedByDescending(StatusBarNotification::getPostTime)
+                .firstNotNullOfOrNull { sbn ->
+                    sbn.notification.actions.orEmpty().firstNotNullOfOrNull { action ->
+                        val inputs = action.remoteInputs?.filter { it.allowFreeFormInput }.orEmpty()
+                        if (inputs.isNotEmpty()) Triple(sbn, action, inputs) else null
+                    }
+                } ?: return "No active notification with a supported reply field was found."
+            return try {
+                val fillIn = Intent()
+                val results = Bundle().apply {
+                    target.third.forEach { input -> putCharSequence(input.resultKey, replyText) }
+                }
+                RemoteInput.addResultsToIntent(target.third.toTypedArray(), fillIn, results)
+                target.second.actionIntent.send(context, 0, fillIn)
+                "Reply submitted through the notification action. The receiving app has not confirmed delivery."
+            } catch (_: android.app.PendingIntent.CanceledException) {
+                "The notification reply action expired. Open the app and try again."
+            } catch (e: Exception) {
+                "Could not submit the notification reply: ${e.message ?: "unknown error"}"
+            }
         }
 
         private fun packagesFor(appName: String): Set<String> = when (appName) {
