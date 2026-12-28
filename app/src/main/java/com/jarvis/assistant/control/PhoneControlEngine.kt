@@ -1319,6 +1319,8 @@ class PhoneControlEngine(private val context: Context) {
     }
 
     companion object {
+        private const val CHROME_PACKAGE = "com.android.chrome"
+
         private val WEB_APP_FALLBACKS: Map<String, String> = mapOf(
             "youtube" to "https://www.youtube.com",
             "yt" to "https://www.youtube.com",
