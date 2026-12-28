@@ -670,6 +670,8 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         is ParsedCommand.ReplayMedia,
         is ParsedCommand.Navigate,
         is ParsedCommand.TapOnScreen,
+        is ParsedCommand.LongPressOnScreen,
+        is ParsedCommand.DragOnScreen,
         is ParsedCommand.TypeOnScreen,
         is ParsedCommand.SearchInCurrentApp -> true
         else -> false
@@ -707,6 +709,8 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
             }
             is ParsedCommand.Navigate -> navigatePhone(command.action)
             is ParsedCommand.TapOnScreen -> appendActionOutcome(JarvisControlService.verifiedClick(command.label))
+            is ParsedCommand.LongPressOnScreen -> appendActionOutcome(JarvisControlService.verifiedLongPress(command.label))
+            is ParsedCommand.DragOnScreen -> appendActionOutcome(JarvisControlService.verifiedDrag(command.fromX, command.fromY, command.toX, command.toY))
             is ParsedCommand.TypeOnScreen -> appendActionOutcome(JarvisControlService.verifiedType(command.text))
             is ParsedCommand.SearchInCurrentApp -> appendActionOutcome(JarvisControlService.verifiedType(command.query))
             else -> handleParsedCommand(command)
@@ -1529,6 +1533,8 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
             is ParsedCommand.SeekMedia,
             is ParsedCommand.ReplayMedia,
             is ParsedCommand.TapOnScreen,
+            is ParsedCommand.LongPressOnScreen,
+            is ParsedCommand.DragOnScreen,
             is ParsedCommand.TypeOnScreen,
             is ParsedCommand.SearchInCurrentApp -> Unit
             is ParsedCommand.ChromeSearch -> {
