@@ -79,6 +79,22 @@ class NaturalCommandParserTest {
     }
 
     @Test
+    fun `parses screen long press drag and notification reply commands`() {
+        assertEquals(
+            ParsedCommand.LongPressOnScreen("Profile photo"),
+            NaturalCommandParser.parse("long press Profile photo")
+        )
+        assertEquals(
+            ParsedCommand.DragOnScreen(10, 20, 80, 90),
+            NaturalCommandParser.parse("drag from 10,20 to 80,90")
+        )
+        assertEquals(
+            ParsedCommand.ReplyToNotification("I will call you"),
+            NaturalCommandParser.parse("reply to latest notification: I will call you")
+        )
+    }
+
+    @Test
     fun `parses alarm and reminder commands`() {
         val alarm = NaturalCommandParser.parse("JARVIS mujhe kal subah alarm laga do")
         assertTrue(alarm is ParsedCommand.SetAlarm)
