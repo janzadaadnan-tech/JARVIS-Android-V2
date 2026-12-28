@@ -94,7 +94,6 @@ import com.jarvis.assistant.intelligence.DailyIntelligenceEngine
 import com.jarvis.assistant.intelligence.DailyIntelligenceReport
 import com.jarvis.assistant.intelligence.LiveIntelDetector
 import com.jarvis.assistant.network.ApiResult
-import com.jarvis.assistant.network.TtsResult
 import com.jarvis.assistant.visual.*
 import com.jarvis.assistant.network.HealthStatus
 import com.jarvis.assistant.network.IntelResult
@@ -4244,10 +4243,10 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     private var visualJob: Job? = null
     private var narrationJob: Job? = null
     private var narrationWatch: Job? = null
-    private var sceneNarrator: SceneNarrator? = null
+    private var sceneSpeaker: SceneSpeaker? = null
 
-    private fun narrator(): SceneNarrator =
-        sceneNarrator ?: SceneNarrator(getApplication()).also { sceneNarrator = it }
+    private fun speaker(): SceneSpeaker =
+        sceneSpeaker ?: SceneSpeaker(getApplication()).also { sceneSpeaker = it }
 
     private fun updateCurrentStory(transform: (VisualStory) -> VisualStory) {
         _uiState.update { state ->
@@ -4361,28 +4360,45 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     private fun ensureNarrationWatch() {
         if (narrationWatch?.isActive == true) return
         narrationWatch = viewModelScope.launch {
-            narrator().state.collect { playback ->
-                updateCurrentStory {
-                    it.copy(
-                        narration = playback,
-                        narrationError = if (playback == NarrationState.FAILED) narrator().lastError else null
-                    )
+            launch {
+                speaker().state.collect { playback ->
+                    updateCurrentStory {
+                        it.copy(
+                            narration = playback,
+                            narrationError = if (playback == NarrationState.FAILED) speaker().lastError else null
+                        )
+                    }
+                }
+            }
+            launch {
+                speaker().voice.collect { info ->
+                    val note = info?.let { listOfNotNull(it.label, it.warning).joinToString("\n") }
+                    updateCurrentStory { it.copy(voiceNote = note) }
+                }
+            }
+            launch {
+                // Leaving the app pauses narration; it does not resume on its own.
+                com.jarvis.assistant.voice.AppForegroundTracker.isForeground.collect { foreground ->
+                    if (!foreground) sceneSpeaker?.pause()
                 }
             }
         }
     }
 
-    /** Play resumes a paused scene. Otherwise the scene's narration is loaded (cached on disk) and played. */
+    /**
+     * Speaks the scene's narration with the phone's free on-device voice. No network and no paid API.
+     * Resume continues a paused scene; anything else starts the current scene from the beginning.
+     */
     private fun playCurrentScene(restart: Boolean) {
         val story = _uiState.value.visualStory ?: return
         val scene = story.currentScene ?: return
         ensureNarrationWatch()
         if (!restart && story.narratingSceneId == scene.id && story.narration == NarrationState.PAUSED) {
-            narrator().resume()
+            speaker().resume()
             return
         }
         narrationJob?.cancel()
-        narrator().stop()
+        speaker().stop()
         updateCurrentStory {
             it.copy(
                 narratingSceneId = scene.id,
@@ -4390,78 +4406,13 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                 narrationError = null
             )
         }
-
-        narrationJob = viewModelScope.launch {
-            val spoken = spokenNarrationFor(scene) ?: return@launch
-            val key = NarrationSupport.cacheKey(scene.id, spoken)
-            if (narrator().hasClip(key)) {
-                if (narrator().replayClip(key) {}) return@launch
-                // A saved clip that failed was removed by the narrator; the error is already on the card.
-                if (narrator().state.value == NarrationState.FAILED) return@launch
-            }
-
-            val tts = withContext(Dispatchers.IO) {
-                apiClient.synthesizeSpeech(
-                    workerBaseUrl = _uiState.value.settings.workerUrl,
-                    text = spoken,
-                    languageCode = "ur",
-                    voiceStyle = _uiState.value.activeVoiceStyle.apiValue
-                )
-            }
-            when (tts) {
-                is TtsResult.Success -> {
-                    // Only the ElevenLabs Adam voice may play. Any other source is blocked, never swapped in silently.
-                    if (!NarrationSupport.isAdamVoice(tts.voiceSource)) {
-                        failNarration(NarrationSupport.wrongVoiceMessage(tts.voiceSource))
-                        return@launch
-                    }
-                    if (!narrator().playClip(key, tts.audioBytes) {}) {
-                        failNarration(narrator().lastError ?: "Narration could not start.")
-                    }
-                }
-                is TtsResult.Error -> failNarration(NarrationSupport.describeTtsError(tts.message))
-            }
-        }
-    }
-
-    /**
-     * Roman Urdu text to speak for [scene]. Uses the script's narration when it already is Roman Urdu.
-     * Otherwise the chat model rewrites it once, and the rewrite is stored on the scene. Null means it failed (already reported).
-     */
-    private suspend fun spokenNarrationFor(scene: StoryScene): String? {
-        if (NarrationSupport.isRomanUrdu(scene.narrative)) return scene.narrative
-        val reply = withContext(Dispatchers.IO) {
-            apiClient.sendChat(
-                _uiState.value.settings.workerUrl,
-                listOf(ChatMessage(role = ChatRole.USER, content = NarrationSupport.romanUrduRewritePrompt(scene.narrative)))
-            )
-        }
-        val rewritten = when (reply) {
-            is ApiResult.Success -> reply.reply.trim().trim('"')
-            is ApiResult.Error -> {
-                failNarration("Roman Urdu narration could not be prepared: ${reply.message}")
-                return null
-            }
-        }
-        if (!NarrationSupport.isRomanUrdu(rewritten)) {
-            failNarration("Roman Urdu narration could not be prepared, so nothing was played in English. Press Play scene to try again.")
-            return null
-        }
-        updateCurrentStory { story ->
-            story.copy(scenes = story.scenes.map { if (it.id == scene.id) it.copy(narrative = rewritten) else it })
-        }
-        return rewritten
-    }
-
-    private fun failNarration(message: String) {
-        updateCurrentStory { it.copy(narration = NarrationState.FAILED, narrationError = message) }
-        appendAssistantReply("Narration failed: $message", isError = true)
+        speaker().speak(scene.narrative) {}
     }
 
     private fun stopNarration() {
         narrationJob?.cancel()
         narrationJob = null
-        narrator().stop()
+        speaker().stop()
         updateCurrentStory { it.copy(narration = NarrationState.IDLE, narratingSceneId = null, narrationError = null) }
     }
 
@@ -4502,8 +4453,8 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
             VisualAction.PreviousScene -> moveScene(-1)
             VisualAction.PlayScene -> playCurrentScene(restart = false)
             VisualAction.ReplayScene -> playCurrentScene(restart = true)
-            VisualAction.PauseNarration -> narrator().pause()
-            VisualAction.ResumeNarration -> narrator().resume()
+            VisualAction.PauseNarration -> speaker().pause()
+            VisualAction.ResumeNarration -> speaker().resume()
             VisualAction.StopNarration -> stopNarration()
             VisualAction.RestartStory -> {
                 stopNarration()
@@ -4518,7 +4469,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         visualJob?.cancel()
         narrationJob?.cancel()
         narrationWatch?.cancel()
-        sceneNarrator?.close()
+        sceneSpeaker?.close()
         voiceManager.destroy()
         super.onCleared()
     }

@@ -89,6 +89,17 @@ fun VisualStorySection(story: VisualStory, onAction: (VisualAction) -> Unit) {
             }
         }
         Text(text = narrationText(story), style = MaterialTheme.typography.bodySmall)
+        story.voiceNote?.let { note ->
+            Text(text = note, style = MaterialTheme.typography.bodySmall)
+        }
+        story.currentScene?.let { scene ->
+            if (!com.jarvis.assistant.visual.NarrationSupport.isRomanUrdu(scene.narrative)) {
+                Text(
+                    text = com.jarvis.assistant.visual.NarrationSupport.NOT_ROMAN_URDU_NOTE,
+                    style = MaterialTheme.typography.bodySmall
+                )
+            }
+        }
         story.narrationError?.let { message ->
             Text(text = message, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
         }
