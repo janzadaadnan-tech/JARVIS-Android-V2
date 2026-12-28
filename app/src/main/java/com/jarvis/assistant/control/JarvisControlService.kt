@@ -78,6 +78,35 @@ class JarvisControlService : AccessibilityService() {
         }
         return false
     }
+    private fun longPressLabel(query: String): Boolean {
+        val root = rootInActiveWindow ?: return false
+        return longPressMatching(root, query.trim().lowercase(Locale.ROOT))
+    }
+
+    private fun longPressMatching(node: AccessibilityNodeInfo, query: String): Boolean {
+        val label = (node.text?.toString().orEmpty() + " " + node.contentDescription?.toString().orEmpty()).lowercase(Locale.ROOT)
+        if (query.isNotBlank() && label.contains(query) && node.isEnabled &&
+            node.performAction(AccessibilityNodeInfo.ACTION_LONG_CLICK)) return true
+        for (i in 0 until node.childCount) {
+            val child = node.getChild(i) ?: continue
+            if (longPressMatching(child, query)) return true
+        }
+        return false
+    }
+
+    private fun dragPercent(fromX: Int, fromY: Int, toX: Int, toY: Int): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return false
+        if (listOf(fromX, fromY, toX, toY).any { it !in 0..100 }) return false
+        val metrics = resources.displayMetrics
+        val path = Path().apply {
+            moveTo(metrics.widthPixels * fromX / 100f, metrics.heightPixels * fromY / 100f)
+            lineTo(metrics.widthPixels * toX / 100f, metrics.heightPixels * toY / 100f)
+        }
+        val gesture = GestureDescription.Builder()
+            .addStroke(GestureDescription.StrokeDescription(path, 0L, 650L)).build()
+        return dispatchGesture(gesture, null, null)
+    }
+
     private fun enterText(value: String): Boolean {
         val root = rootInActiveWindow ?: return false
         val edit = findEditable(root) ?: return false
@@ -135,6 +164,26 @@ class JarvisControlService : AccessibilityService() {
                 unverified = "Tapped \"$label\", but the screen did not visibly change, so I can't confirm it worked.",
                 notPerformed = "I couldn't find an accessible tappable control named \"$label\" on the current screen."
             )
+        }
+
+        suspend fun verifiedLongPress(label: String): ActionOutcome {
+            val service = instance ?: return ActionOutcome.Failed(NOT_ENABLED)
+            val before = service.snapshot()
+            val performed = service.longPressLabel(label)
+            return verifyScreenChange(service, performed, before,
+                "Long-pressed \"$label\"; the screen changed.",
+                "Long-pressed \"$label\", but no visible change confirmed the result.",
+                "I couldn't find an accessible item named \"$label\" that supports long press.")
+        }
+
+        suspend fun verifiedDrag(fromX: Int, fromY: Int, toX: Int, toY: Int): ActionOutcome {
+            val service = instance ?: return ActionOutcome.Failed(NOT_ENABLED)
+            val before = service.snapshot()
+            val performed = service.dragPercent(fromX, fromY, toX, toY)
+            return verifyScreenChange(service, performed, before,
+                "Drag gesture sent; the screen changed.",
+                "Drag gesture was sent, but the screen did not visibly change. Result is unverified.",
+                "Android could not dispatch the drag gesture. Check Accessibility permission.")
         }
 
         /** Types into the focused or first editable field, then reads the field back to confirm. */
