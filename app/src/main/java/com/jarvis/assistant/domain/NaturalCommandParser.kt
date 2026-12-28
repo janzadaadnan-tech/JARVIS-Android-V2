@@ -287,11 +287,11 @@ object NaturalCommandParser {
                 if (query.isNotEmpty()) return ParsedCommand.ChromeSearch(query)
             }
         }
-        Regex("""^(?:reply\\s+to\\s+(?:the\\s+)?(?:latest|last)\\s+notification|notification\\s+ka\\s+reply|latest\\s+notification\\s+ko\\s+reply)\\s*[:,-]?\\s*(.+)$""", RegexOption.IGNORE_CASE)
+        Regex("""^(?:reply\s+to\s+(?:the\s+)?(?:latest|last)\s+notification|notification\s+ka\s+reply|latest\s+notification\s+ko\s+reply)\s*[:,-]?\s*(.+)$""", RegexOption.IGNORE_CASE)
             .find(cleaned)?.let { return ParsedCommand.ReplyToNotification(it.groupValues[1].trim()) }
-        Regex("""^(?:long\\s*press|long\\s*click|hold|press\\s*and\\s*hold)\\s+(.+)$""", RegexOption.IGNORE_CASE)
+        Regex("""^(?:long\s*press|long\s*click|hold|press\s*and\s*hold)\s+(.+)$""", RegexOption.IGNORE_CASE)
             .find(cleaned)?.let { return ParsedCommand.LongPressOnScreen(it.groupValues[1].trim()) }
-        Regex("""^drag\\s+(?:from\\s+)?(\\d{1,3})\\s*,\\s*(\\d{1,3})\\s+(?:to|se)\\s+(\\d{1,3})\\s*,\\s*(\\d{1,3})$""", RegexOption.IGNORE_CASE)
+        Regex("""^drag\s+(?:from\s+)?(\d{1,3})\s*,\s*(\d{1,3})\s+(?:to|se)\s+(\d{1,3})\s*,\s*(\d{1,3})$""", RegexOption.IGNORE_CASE)
             .find(cleaned)?.let { m ->
                 val points = (1..4).map { m.groupValues[it].toInt() }
                 if (points.all { it in 0..100 }) return ParsedCommand.DragOnScreen(points[0], points[1], points[2], points[3])
