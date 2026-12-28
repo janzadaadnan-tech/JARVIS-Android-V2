@@ -95,6 +95,8 @@ import com.jarvis.assistant.data.model.VoicePlaybackSource
 import com.jarvis.assistant.ui.CommandCenterSection
 import com.jarvis.assistant.ui.JarvisUiState
 import com.jarvis.assistant.ui.components.ArcReactorCore
+import com.jarvis.assistant.ui.components.VisualStorySection
+import com.jarvis.assistant.visual.VisualAction
 import com.jarvis.assistant.ui.components.FemaleAvatarVisualizer
 import com.jarvis.assistant.ui.components.HoloBackdrop
 import com.jarvis.assistant.ui.components.HoloCard
@@ -133,6 +135,7 @@ fun ChatScreen(
     onCopied: (String) -> Unit,
     onOpenTab: (JarvisTab) -> Unit = {},
     onOpenCommandCenter: (CommandCenterSection) -> Unit = {},
+    onVisualAction: (VisualAction) -> Unit = {},
     onOpenFuturisticSuite: () -> Unit = {},
     onOpenV3Studio: () -> Unit = {},
     onOpenCreatorCenter: () -> Unit = {},
@@ -620,6 +623,11 @@ fun ChatScreen(
                         onFollowUpPrompt = onSendMessage,
                         onOpenTab = onOpenTab
                     )
+                }
+            }
+            state.visualStory?.let { story ->
+                item(key = "visual-story") {
+                    VisualStorySection(story = story, onAction = onVisualAction)
                 }
             }
         }
