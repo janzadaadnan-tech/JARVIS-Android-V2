@@ -79,6 +79,9 @@ fun V3StudioSheet(
     femaleVoiceEnabled: Boolean,
     isBusy: Boolean,
     v3Error: String?,
+    selectedProjectResult: String?,
+    selectedProjectBusy: Boolean,
+    onRunSelectedProject: (String, String) -> Unit,
     onSelectModule: (V3Module) -> Unit,
     onClose: () -> Unit,
     onStartTakeOver: (String) -> Unit,
@@ -262,6 +265,7 @@ fun V3StudioSheet(
                     onAnalyze = onRunWhatIf
                 )
                 V3Module.AUDIO_INTEL -> EnvironmentalAudioScreen()
+                V3Module.SELECTED_PROJECTS -> SelectedProjectsScreen(result = selectedProjectResult, isBusy = selectedProjectBusy, onRunProject = onRunSelectedProject)
                 V3Module.FEMALE_AVATAR -> FemaleAvatarScreen(
                     femaleVoiceEnabled = femaleVoiceEnabled,
                     isListening = isListening,

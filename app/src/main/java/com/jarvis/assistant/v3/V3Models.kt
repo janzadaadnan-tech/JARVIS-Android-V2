@@ -22,7 +22,8 @@ enum class V3Module(val label: String, val shortTitle: String, val number: Int) 
     SCIENCE("Science Engine", "SCI", 7),
     WHAT_IF("What-If Engine", "WHATIF", 10),
     AUDIO_INTEL("Audio Intel", "AUDIO", 8),
-    FEMALE_AVATAR("Female Avatar", "AVA", 18)
+    FEMALE_AVATAR("Female Avatar", "AVA", 18),
+    SELECTED_PROJECTS("Nine Project Intelligence Suite", "9 PROJECTS", 19)
 }
 
 // --- Module 1: Multi-Agent Intelligence Council ---

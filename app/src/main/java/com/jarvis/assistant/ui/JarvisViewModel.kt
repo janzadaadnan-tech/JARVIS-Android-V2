@@ -281,6 +281,8 @@ data class JarvisUiState(
     val femaleVoiceEnabled: Boolean = false,
     val isV3Busy: Boolean = false,
     val v3Error: String? = null,
+    val selectedProjectResult: String? = null,
+    val selectedProjectBusy: Boolean = false,
     // YouTube Creator Command Center & official vidIQ MCP state
     val showCreatorCenter: Boolean = false,
     val vidIqSession: VidIqSessionStatus = VidIqSessionStatus(),
@@ -3142,6 +3144,67 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
             _uiState.update { it.copy(isV3Busy = false, routerProviders = list) }
         }
     }
+
+
+    fun runSelectedProject(projectKey: String, query: String) {
+        val q = query.trim()
+        if (q.isBlank()) { _uiState.update { it.copy(v3Error = "Enter a goal or question first.") }; return }
+        _uiState.update { it.copy(selectedProjectBusy = true, selectedProjectResult = null, v3Error = null) }
+        viewModelScope.launch {
+            val worker = _uiState.value.settings.workerUrl
+            val output = try {
+                when (projectKey) {
+                    "INFINITY_MIND" -> {
+                        val c = IntelligenceCouncilEngine.runCouncil(apiClient, worker, q, listOf(CouncilRole.RESEARCH, CouncilRole.REASONING, CouncilRole.ENGINEERING, CouncilRole.VERIFICATION))
+                        "INFINITY MIND\n\n${c.finalAnswer}\n\nUncertainties:\n${c.disagreements.joinToString("\n")}"
+                    }
+                    "PHOENIX_PROTOCOL" -> {
+                        runSelfDiagnostics()
+                        val p = "Phoenix Protocol defensive maintenance review for: " + q + ". Diagnostic context: " + (_uiState.value.diagnosticReport?.toString() ?: "Diagnostics requested; report may still be collecting.") + ". Return risks, causes, repair proposal, isolated test plan and rollback. Never claim a patch was applied or tested; require human approval."
+                        when (val r = apiClient.sendChat(worker, listOf(ChatMessage(role = ChatRole.USER, content = p)), "auto")) {
+                            is ApiResult.Success -> "PHOENIX PROTOCOL — PROPOSAL ONLY\n\n${r.reply}\n\nNo files changed; no repair applied."
+                            is ApiResult.Error -> "Phoenix failed: " + r.message
+                        }
+                    }
+                    "MULTIVERSE" -> {
+                        val p = "Compare at least three realistic scenarios for: " + q + ". Return JSON options(name,outcome,benefits,risks,estimated_cost), assumptions and uncertainty. Label estimates."
+                        when (val r = apiClient.sendChat(worker, listOf(ChatMessage(role = ChatRole.USER, content = p)), "auto")) {
+                            is ApiResult.Success -> {
+                                val w = IntelligenceCouncilEngine.parseWhatIfReport(q, r.reply)
+                                w.options.joinToString("\n\n") { it.name + "\nOutcome: " + it.outcome + "\nBenefits: " + it.benefits + "\nRisks: " + it.risks + "\nCost: " + it.estimatedCost } + "\nAssumptions: " + w.assumptions + "\nUncertainty: " + w.uncertaintyNote
+                            }
+                            is ApiResult.Error -> "Multiverse failed: " + r.message
+                        }
+                    }
+                    "INTENT_ZERO" -> {
+                        val parsed = NaturalCommandParser.parse(q)
+                        val p = "Intent Zero: interpret this ambiguous/incomplete request: " + q + ". Return likely intent, confidence, missing information, one clarification question, and side-effect risk. Do not execute."
+                        when (val r = apiClient.sendChat(worker, listOf(ChatMessage(role = ChatRole.USER, content = p)), "auto")) {
+                            is ApiResult.Success -> "INTENT ZERO\nLocal parser: " + (if (parsed is ParsedCommand.None) "no direct command" else parsed::class.simpleName) + "\n\n" + r.reply + "\nNo action executed."
+                            is ApiResult.Error -> "Intent Zero failed: " + r.message
+                        }
+                    }
+                    "ATOMFORGE" -> askSelectedProject(worker, "AtomForge engineering concept for " + q + ": purpose, architecture, components/materials, cost range with currency assumptions, feasibility, risks, prototype steps and tests. Label estimates; never invent supplier quotes.")
+                    "WORLD_DECODER" -> when (val r = apiClient.runLiveSearch(worker, q)) {
+                        is IntelResult.Search -> "WORLD DECODER\n\n" + r.answer + "\n\nSources:\n" + r.sources.joinToString("\n") { "- " + it.title + ": " + it.url }
+                        is IntelResult.Error -> "World Decoder failed: " + r.message
+                        else -> "No usable live-search result."
+                    }
+                    "QUANTUM_LENS" -> askSelectedProject(worker, "Quantum Lens classical optimization (do not claim quantum hardware) for " + q + ": variables, constraints, objective, assumptions, candidates, tradeoffs, sensitivity and recommendation. Label estimates.")
+                    "GODFORGE" -> "GODFORGE — BUILD PROPOSAL\n\n" + askSelectedProject(worker, "GodForge software architecture and code proposal for " + q + ". Include modules, code, tests, security review and integration steps. Do not claim compiled, sandboxed or integrated. Human approval required before integration.") + "\n\nNot written into app or executed."
+                    "UNIVERSAL_PHONE_COMMAND" -> "UNIVERSAL PHONE COMMAND — ACTION PLAN\n\n" + askSelectedProject(worker, "Create prioritized Android phone workflow for " + q + " including tasks, reminder suggestions, required permissions and confirmation gates. Do not claim anything scheduled or execute calls/messages/deletions/settings changes.") + "\n\nPlan only; no phone action executed."
+                    else -> "Unknown project key: " + projectKey
+                }
+            } catch (e: Exception) { "Project failed safely: " + (e.localizedMessage ?: "Unknown error") }
+            _uiState.update { it.copy(selectedProjectBusy = false, selectedProjectResult = output) }
+        }
+    }
+
+    private suspend fun askSelectedProject(worker: String, prompt: String): String =
+        when (val r = apiClient.sendChat(worker, listOf(ChatMessage(role = ChatRole.USER, content = prompt)), "auto")) {
+            is ApiResult.Success -> r.reply
+            is ApiResult.Error -> "AI request failed: " + r.message
+        }
 
     fun runScienceAnalysis(query: String) {
         _uiState.update { it.copy(isV3Busy = true, v3Error = null) }
