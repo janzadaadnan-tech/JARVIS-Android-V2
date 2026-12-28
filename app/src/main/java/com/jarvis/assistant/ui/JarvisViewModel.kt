@@ -1336,6 +1336,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     private fun stepOrder(command: ParsedCommand): Int = when (command) {
         is ParsedCommand.StopSpeaking,
         is ParsedCommand.ReadNotifications,
+        is ParsedCommand.ReplyToNotification,
         is ParsedCommand.Navigate,
         is ParsedCommand.StartGestureMode,
         is ParsedCommand.ToggleFlashlight,
@@ -1397,6 +1398,14 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                 appendAssistantReply("Stopped speaking.", speak = false)
             }
             is ParsedCommand.ReadNotifications -> readNotificationsAloud(command.app)
+            is ParsedCommand.ReplyToNotification -> {
+                val result = JarvisNotificationListener.replyToLatest(
+                    getApplication<Application>(), command.text
+                )
+                appendAssistantReply(result, isError = result.startsWith("No active") ||
+                    result.startsWith("Could not") || result.startsWith("Notification access") ||
+                    result.startsWith("JARVIS does not") || result.startsWith("Android did not"))
+            }
             is ParsedCommand.StartGestureMode -> {
                 updateGestureConfig(
                     _uiState.value.gestureConfig.copy(enabled = true, requireConfirmForSensitive = false)
