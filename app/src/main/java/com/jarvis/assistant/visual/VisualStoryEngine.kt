@@ -50,7 +50,8 @@ data class VisualStory(
     val error: String? = null,
     val narration: NarrationState = NarrationState.IDLE,
     val narratingSceneId: String? = null,
-    val narrationError: String? = null
+    val narrationError: String? = null,
+    val voiceNote: String? = null
 ) {
     val currentScene: StoryScene? get() = scenes.getOrNull(currentIndex)
 }
