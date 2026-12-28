@@ -27,7 +27,8 @@ enum class FuturisticModule(val label: String, val shortTitle: String, val featu
     ALERTS("Alerts", "ALERT", 12),
     FRIDAY("FRIDAY", "FRIDAY", 13),
     SURVEILLANCE("Surveillance", "CAM", 14),
-    PLACES("Places & Route", "PLACE", 15)
+    PLACES("Places & Route", "PLACE", 15),
+    WORLD("World Intel", "WORLD", 16)
 }
 
 /**

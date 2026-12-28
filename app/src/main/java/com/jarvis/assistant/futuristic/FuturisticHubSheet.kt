@@ -353,6 +353,8 @@ fun FuturisticHubSheet(
 
                     FuturisticModule.PLACES -> PlacesModuleScreen()
 
+                    FuturisticModule.WORLD -> com.jarvis.assistant.world.WorldIntelScreen(workerBaseUrl = workerBaseUrl)
+
                     FuturisticModule.ALERTS -> TacticalAlertsScreen(
                         alerts = tacticalAlerts,
                         prefs = alertPrefs,
