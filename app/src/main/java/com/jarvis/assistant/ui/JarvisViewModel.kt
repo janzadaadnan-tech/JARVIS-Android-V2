@@ -96,6 +96,7 @@ import com.jarvis.assistant.intelligence.DailyIntelligenceEngine
 import com.jarvis.assistant.intelligence.DailyIntelligenceReport
 import com.jarvis.assistant.intelligence.LiveIntelDetector
 import com.jarvis.assistant.network.ApiResult
+import com.jarvis.assistant.network.TtsResult
 import com.jarvis.assistant.visual.*
 import com.jarvis.assistant.network.HealthStatus
 import com.jarvis.assistant.network.IntelResult
@@ -779,12 +780,58 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             // Let the first frame and the voice service settle before speaking.
             kotlinx.coroutines.delay(900)
-            if (!_uiState.value.settings.voiceOutputEnabled) return@launch
-            voiceManager.speak(
-                text = LaunchGreetingGate.GREETING_TEXT,
-                notifyFallback = false,
-                allowLocalClipMatch = false
-            )
+            val settings = _uiState.value.settings
+            if (!settings.voiceOutputEnabled) return@launch
+            val text = LaunchGreetingGate.GREETING_TEXT
+            val cached = LaunchGreetingGate.cacheFile(getApplication<Application>())
+
+            // 1. Saved copy from an earlier launch: play it, no cloud call.
+            if (cached.exists() && cached.length() > 0L) {
+                voiceManager.playCachedAudioFile(cached, text)
+                return@launch
+            }
+
+            // 2. Offline or cloud voice not configured: existing Android TTS fallback, no cloud call.
+            val online = phoneControl.getNetworkStatus().second
+            if (!online || _uiState.value.workerTtsConfigured == false) {
+                voiceManager.speak(text = text, notifyFallback = false, allowLocalClipMatch = false)
+                return@launch
+            }
+
+            // 3. First launch: synthesize once through the Worker, save it, then play it.
+            val result = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                apiClient.synthesizeSpeech(
+                    workerBaseUrl = settings.workerUrl,
+                    text = text,
+                    languageCode = com.jarvis.assistant.data.model.VoiceLanguage.EN_US.code
+                )
+            }
+            when (result) {
+                is TtsResult.Success -> {
+                    if (result.voiceSource == "elevenlabs-dynamic") {
+                        // Saved for later launches, so ElevenLabs is called once per install, not per launch.
+                        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                            cached.parentFile?.mkdirs()
+                            val tmp = java.io.File(cached.parentFile, cached.name + ".tmp")
+                            tmp.writeBytes(result.audioBytes)
+                            tmp.renameTo(cached)
+                        }
+                        voiceManager.playCachedAudioFile(cached, text)
+                    } else {
+                        // Worker fallback voice (not ElevenLabs): play it once but do not save it,
+                        // so the next launch tries the approved ElevenLabs voice again.
+                        val temp = java.io.File(getApplication<Application>().cacheDir, "jarvis_tts_greeting_fallback.mp3")
+                        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                            temp.writeBytes(result.audioBytes)
+                        }
+                        voiceManager.playCachedAudioFile(temp, text)
+                    }
+                }
+                is TtsResult.Error -> {
+                    // Nothing was saved, so the next cold launch retries. Speak now through the normal fallback.
+                    voiceManager.speak(text = text, notifyFallback = false, allowLocalClipMatch = false)
+                }
+            }
         }
     }
 

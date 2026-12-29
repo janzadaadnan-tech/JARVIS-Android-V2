@@ -713,6 +713,34 @@ class VoiceAssistantManager(
         )
     }
 
+    /**
+     * Plays an MP3 that is already saved on the device (the cached launch greeting), through the same
+     * player as dynamic replies. A cached file never calls the cloud. A file that cannot be played is deleted
+     * so the next launch can fetch a fresh copy.
+     */
+    fun playCachedAudioFile(file: java.io.File, labelText: String, messageId: String? = null) {
+        if (!file.exists() || file.length() == 0L) return
+        lastMessageId = messageId
+        lastText = labelText
+        lastRawResId = null
+        lastDynamicAudioFile = null
+        lastPlayedSource = VoicePlaybackSource.ELEVENLABS_TTS
+        _hasReplayableAudio.value = true
+        val gen = playbackGeneration.incrementAndGet()
+        _lastVoiceTestResult.value = "Playing cached launch greeting"
+        ioScope.launch {
+            playFileAndAwaitCompletion(
+                file = file,
+                source = VoicePlaybackSource.ELEVENLABS_TTS,
+                messageId = messageId,
+                gen = gen,
+                infoNote = null,
+                finishOnComplete = true,
+                onPlaybackError = { file.delete() }
+            )
+        }
+    }
+
     fun replayLast() {
         val savedResId = lastRawResId
         val savedDynamic = lastDynamicAudioFile
