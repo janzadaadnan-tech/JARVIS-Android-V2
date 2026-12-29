@@ -552,7 +552,7 @@ fun ChatScreen(
                                 }
                             }
                         }
-                    }}
+                    }
                 }
 
                 item(key = "telemetry_strip") {
