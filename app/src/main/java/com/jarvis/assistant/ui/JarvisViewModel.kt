@@ -969,6 +969,8 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         if (text.equals("jarvis stop", true) || text.equals("stop automation", true) || isMissionStop) {
             val wasRunning = isMissionRunning()
             if (wasRunning) cancelActiveMission()
+            routerJob?.cancel()
+            routerJob = null
             screenAgentJob?.cancel()
             screenAgentJob = null
             stopSpeaking()
@@ -1008,7 +1010,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         }
 
         // Phone-like requests go to the AI intent router first, so mixed Urdu / Roman Urdu / English wording is understood.
-        if (looksLikeRouterCandidate(text)) {
+        if (IntentRouter.isCandidate(text)) {
             routeWithIntentAi(text)
             return
         }
@@ -1017,18 +1019,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
 
     /** Everything after local phone commands: live intel, screen agent, then chat. */
     private fun routeAfterLocalCommands(text: String) {
-        // Current events, live news, prices, sports scores, and weather -> real Worker /intel
-        if (LiveIntelDetector.isLiveIntelQuery(text)) {
-            if (LiveIntelDetector.isWeatherQuery(text)) {
-                val city = LiveIntelDetector.extractWeatherCity(text) ?: _uiState.value.weatherCity.trim()
-                if (city.isNotEmpty()) {
-                    fetchLiveWeather(city)
-                    return
-                }
-            }
-            runLiveWebSearch(text)
-            return
-        }
+        if (handleLiveIntent(text)) return
 
         // Nothing local matched and Accessibility is on: let the screen agent try to operate the phone.
         // If the AI says it is only a conversation, the normal chat path below answers it.
@@ -1045,46 +1036,54 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         sendToAiBackend(text)
     }
 
-    /** Only phone-control-like text is sent to the intent router, so ordinary chat makes no extra AI call. */
-    private fun looksLikeRouterCandidate(text: String): Boolean =
-        Regex(
-            "\\b(youtube|play|chalao|chalado|chala|kholo|khol|open|gaana|gana|gane|song|video|movie|" +
-                "band|back|wapas|home|scroll|tap|click|screen|app|whatsapp|chrome|volume|wifi|bluetooth|" +
-                "flashlight|camera|search|dusra|agla|pehla|next|previous|pause|resume|stop)\\b|گانا|چلاؤ|کھولو|واپس|بیک",
-            RegexOption.IGNORE_CASE
-        ).containsMatchIn(text)
+    /** Live news, prices, sports and weather go to the real Worker /intel. Returns true when it handled the text. */
+    private fun handleLiveIntent(text: String): Boolean {
+        if (!LiveIntelDetector.isLiveIntelQuery(text)) return false
+        if (LiveIntelDetector.isWeatherQuery(text)) {
+            val city = LiveIntelDetector.extractWeatherCity(text) ?: _uiState.value.weatherCity.trim()
+            if (city.isNotEmpty()) {
+                fetchLiveWeather(city)
+                return true
+            }
+        }
+        runLiveWebSearch(text)
+        return true
+    }
 
     /**
-     * Asks the AI backend what the user means, then runs the matching existing action.
-     * If the backend is unreachable or the reply is not a usable intent, the older flow runs unchanged.
+     * Asks the AI backend once what the user means, then runs the matching existing action.
+     * A new router request cancels the previous router request, so two messages never run two routes.
+     * If the router fails or gives no usable intent, the request goes to the safe chat fallback.
+     * It never starts the screen agent on its own, so a backend error cannot make the phone act.
      */
     private fun routeWithIntentAi(text: String) {
+        routerJob?.cancel()
         _uiState.update { it.copy(neuralStage = NeuralStage.REASONING, neuralRouteLabel = "Intent router") }
         val workerUrl = _uiState.value.settings.workerUrl
         val screen = if (JarvisControlService.isEnabled) JarvisControlService.readVisibleScreen() else emptyList()
-        viewModelScope.launch {
+        routerJob = viewModelScope.launch {
             val reply = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                 apiClient.sendChat(
                     workerUrl,
                     listOf(ChatMessage(role = ChatRole.USER, content = IntentRouter.prompt(text, screen, lastYouTubeQuery)))
                 )
             }
-            if (reply !is ApiResult.Success) {
-                routeAfterLocalCommands(text)
-                return@launch
-            }
-            val intent = IntentRouter.parse(reply.reply)
+            val intent = (reply as? ApiResult.Success)?.let { IntentRouter.parse(it.reply) }
             if (intent == null) {
-                routeAfterLocalCommands(text)
+                android.util.Log.d(IntentRouter.LOG_TAG, "action=none route=fallback")
+                if (!handleLiveIntent(text)) sendToAiBackend(text)
                 return@launch
             }
-            when (val routed = IntentRouter.route(intent)) {
+            val routed = IntentRouter.route(intent)
+            android.util.Log.d(IntentRouter.LOG_TAG, IntentRouter.logLine(intent, routed))
+            when (routed) {
                 is IntentRouter.Routed.Command -> {
                     _uiState.update { it.copy(neuralStage = NeuralStage.RESPONDING, neuralRouteLabel = "Intent router") }
                     handleParsedCommand(routed.command)
                 }
                 IntentRouter.Routed.ScreenAgent -> {
                     if (JarvisControlService.isEnabled) {
+                        screenAgentJob?.cancel()
                         screenAgentJob = viewModelScope.launch {
                             if (!runScreenAgent(text)) sendToAiBackend(text)
                         }
@@ -1200,6 +1199,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     private var lastSearchQuery: String? = null
     private var lastYouTubeQuery: String? = null
     private var screenAgentJob: Job? = null
+    private var routerJob: Job? = null
     private val mediaTransport by lazy { MediaTransport(getApplication<Application>()) }
 
     fun isMissionRunning(): Boolean = missionJob?.isActive == true

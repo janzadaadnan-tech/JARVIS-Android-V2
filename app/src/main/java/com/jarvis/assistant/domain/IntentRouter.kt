@@ -9,9 +9,33 @@ import org.json.JSONObject
  */
 object IntentRouter {
 
+    const val LOG_TAG = "JarvisRouter"
+
     val ACTIONS = setOf(
         "open_app", "youtube_play", "youtube_search", "back", "home", "screen_action", "chat"
     )
+
+    /**
+     * Only strong phone-control words send a message to the AI router. Ordinary words such as
+     * "app", "screen", "search", "next" or "stop" are left out so normal questions cost no extra AI call.
+     */
+    private val CANDIDATE_WORDS = Regex(
+        "\\b(youtube|play|chalao|chalado|gaana|gana|gane|song|video|kholo|open|back|wapas|home|" +
+            "scroll|tap|click|whatsapp|chrome|flashlight|dusra|agla|pehla)\\b|گانا|چلاؤ|کھولو|واپس|بیک",
+        RegexOption.IGNORE_CASE
+    )
+
+    fun isCandidate(text: String): Boolean = CANDIDATE_WORDS.containsMatchIn(text)
+
+    /** Log line without any user text, screen text or query: only the action and the chosen route. */
+    fun logLine(intent: Intent?, routed: Routed): String {
+        val route = when (routed) {
+            is Routed.Command -> "command"
+            Routed.ScreenAgent -> "screen_agent"
+            Routed.Chat -> "chat"
+        }
+        return "action=${intent?.action ?: "none"} route=$route"
+    }
 
     data class Intent(
         val action: String,

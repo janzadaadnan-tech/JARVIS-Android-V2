@@ -1,6 +1,7 @@
 package com.jarvis.assistant.domain
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -53,6 +54,29 @@ class IntentRouterTest {
         assertTrue(IntentRouter.route(IntentRouter.Intent("screen_action", query = "play the second video")) is IntentRouter.Routed.ScreenAgent)
         assertTrue(IntentRouter.route(IntentRouter.Intent("chat")) is IntentRouter.Routed.Chat)
         assertTrue(IntentRouter.route(null) is IntentRouter.Routed.Chat)
+    }
+
+    @Test fun strongPhoneWordsAreRouterCandidates() {
+        assertTrue(IntentRouter.isCandidate("ye gaana play karo"))
+        assertTrue(IntentRouter.isCandidate("YouTube kholo"))
+        assertTrue(IntentRouter.isCandidate("wapas jao"))
+        assertTrue(IntentRouter.isCandidate("گانا چلاؤ"))
+    }
+
+    @Test fun ordinaryQuestionsAreNotRouterCandidates() {
+        // These words were in the old, broad regex and caused an extra AI call for plain questions.
+        assertFalse(IntentRouter.isCandidate("mujhe ek app ki recommendation do"))
+        assertFalse(IntentRouter.isCandidate("screen ka resolution kya hai"))
+        assertFalse(IntentRouter.isCandidate("next election kab hai"))
+        assertFalse(IntentRouter.isCandidate("mosam kaisa hai"))
+    }
+
+    @Test fun routeLogHasOnlyActionAndRouteNoUserText() {
+        val intent = IntentRouter.Intent("youtube_play", query = "private song name")
+        val line = IntentRouter.logLine(intent, IntentRouter.route(intent))
+        assertEquals("action=youtube_play route=command", line)
+        assertFalse(line.contains("private song name"))
+        assertEquals("action=none route=chat", IntentRouter.logLine(null, IntentRouter.route(null)))
     }
 
     @Test fun promptAsksForAnyLanguageAndJsonOnly() {
