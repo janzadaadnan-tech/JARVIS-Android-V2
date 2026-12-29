@@ -334,13 +334,6 @@ private fun JarvisRootApp(
         vm.selectTab(JarvisTab.CHAT)
     }
 
-    // Back from Chat returns to the face home when "Start with Face" is on (exits the app otherwise).
-    BackHandler(
-        enabled = state.settings.startWithFace && !state.faceHomeVisible && state.selectedTab == JarvisTab.CHAT
-    ) {
-        vm.showFaceHome()
-    }
-
     val handleMicClick: () -> Unit = {
         when {
             state.isListening -> {
