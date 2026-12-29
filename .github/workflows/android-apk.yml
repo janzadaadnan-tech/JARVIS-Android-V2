@@ -185,9 +185,9 @@ jobs:
           cp -r "$RUNNER_TEMP/vosk/vosk-model-small-en-us-0.15/." app/src/main/assets/vosk-model-en/
           test -f app/src/main/assets/vosk-model-en/am/final.mdl
 
+      # A failing unit test now fails the job (no continue-on-error), so no APK is built or released from red tests.
       - name: Run unit tests
         id: unit_tests
-        continue-on-error: true
         run: gradle testDebugUnitTest --no-daemon
 
       - name: Record unit-test result
@@ -199,7 +199,7 @@ jobs:
             echo "### Unit tests: PASSED" >> "$GITHUB_STEP_SUMMARY"
           else
             echo "### Unit tests: FAILED" >> "$GITHUB_STEP_SUMMARY"
-            echo "The test step failed (likely an external Robolectric/Maven artifact download issue). The test report is uploaded separately. Release build and APK signature verification remain mandatory." >> "$GITHUB_STEP_SUMMARY"
+            echo "The job stops here. Open the uploaded JARVIS-unit-test-reports artifact to see which tests failed. No APK was built or released." >> "$GITHUB_STEP_SUMMARY"
           fi
 
       - name: Upload unit-test reports

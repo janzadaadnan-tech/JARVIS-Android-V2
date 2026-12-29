@@ -45,10 +45,11 @@ class GhostOperatorV2Test {
 
     // ---- Planner: these sentences must stay whole, even when they contain "aur" ----
 
-    @Test fun chromeSearchSentenceIsNotSplitByAur() {
-        val steps = CommandPlanner.plan("Chrome kholo aur Google search karo Arijit Singh")
-        assertTrue(steps != null && steps.size == 1)
-        assertTrue(steps!!.single().command is ParsedCommand.ChromeSearch)
+    // The planner keeps this sentence whole: it is a single ChromeSearch (free text),
+    // so plan() returns null and the caller runs the single parsed command instead.
+    @Test fun chromeSearchSentenceIsKeptWholeAndNotSplitByAur() {
+        assertTrue(NaturalCommandParser.parse("Chrome kholo aur Google search karo Arijit Singh") is ParsedCommand.ChromeSearch)
+        assertEquals(null, CommandPlanner.plan("Chrome kholo aur Google search karo Arijit Singh"))
     }
 
     // ---- Media maths (pure, no Android types) ----

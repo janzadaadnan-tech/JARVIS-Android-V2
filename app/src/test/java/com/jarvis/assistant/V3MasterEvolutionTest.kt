@@ -43,11 +43,12 @@ import kotlin.math.sin
 class V3MasterEvolutionTest {
 
     @Test
-    fun v3ModuleCatalogHasAll16Modules() {
-        assertEquals(16, V3Module.entries.size)
+    fun v3ModuleCatalogHasAll17Modules() {
+        assertEquals(17, V3Module.entries.size)
         assertTrue(V3Module.entries.map { it.name }.contains("FEMALE_AVATAR"))
         assertTrue(V3Module.entries.map { it.name }.contains("PHOTO_TO_3D"))
         assertTrue(V3Module.entries.map { it.name }.contains("TAKE_OVER"))
+        assertTrue(V3Module.entries.map { it.name }.contains("SELECTED_PROJECTS"))
     }
 
     @Test
