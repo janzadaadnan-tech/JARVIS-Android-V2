@@ -17,6 +17,7 @@ import com.jarvis.assistant.control.MediaTransport
 import com.jarvis.assistant.control.PhoneControlEngine
 import com.jarvis.assistant.control.JarvisControlService
 import com.jarvis.assistant.data.model.AppSettings
+import com.jarvis.assistant.domain.IntentRouter
 import com.jarvis.assistant.data.model.AssistantStatus
 import com.jarvis.assistant.data.model.ChatMessage
 import com.jarvis.assistant.data.model.ChatRole
@@ -1006,6 +1007,16 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
             return
         }
 
+        // Phone-like requests go to the AI intent router first, so mixed Urdu / Roman Urdu / English wording is understood.
+        if (looksLikeRouterCandidate(text)) {
+            routeWithIntentAi(text)
+            return
+        }
+        routeAfterLocalCommands(text)
+    }
+
+    /** Everything after local phone commands: live intel, screen agent, then chat. */
+    private fun routeAfterLocalCommands(text: String) {
         // Current events, live news, prices, sports scores, and weather -> real Worker /intel
         if (LiveIntelDetector.isLiveIntelQuery(text)) {
             if (LiveIntelDetector.isWeatherQuery(text)) {
@@ -1032,6 +1043,67 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
 
         // Otherwise forward to Cloudflare Worker AI backend (Groq primary / Gemini fallback) with approved memory
         sendToAiBackend(text)
+    }
+
+    /** Only phone-control-like text is sent to the intent router, so ordinary chat makes no extra AI call. */
+    private fun looksLikeRouterCandidate(text: String): Boolean =
+        Regex(
+            "\\b(youtube|play|chalao|chalado|chala|kholo|khol|open|gaana|gana|gane|song|video|movie|" +
+                "band|back|wapas|home|scroll|tap|click|screen|app|whatsapp|chrome|volume|wifi|bluetooth|" +
+                "flashlight|camera|search|dusra|agla|pehla|next|previous|pause|resume|stop)\\b|گانا|چلاؤ|کھولو|واپس|بیک",
+            RegexOption.IGNORE_CASE
+        ).containsMatchIn(text)
+
+    /**
+     * Asks the AI backend what the user means, then runs the matching existing action.
+     * If the backend is unreachable or the reply is not a usable intent, the older flow runs unchanged.
+     */
+    private fun routeWithIntentAi(text: String) {
+        _uiState.update { it.copy(neuralStage = NeuralStage.REASONING, neuralRouteLabel = "Intent router") }
+        val workerUrl = _uiState.value.settings.workerUrl
+        val screen = if (JarvisControlService.isEnabled) JarvisControlService.readVisibleScreen() else emptyList()
+        viewModelScope.launch {
+            val reply = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                apiClient.sendChat(
+                    workerUrl,
+                    listOf(ChatMessage(role = ChatRole.USER, content = IntentRouter.prompt(text, screen, lastYouTubeQuery)))
+                )
+            }
+            if (reply !is ApiResult.Success) {
+                routeAfterLocalCommands(text)
+                return@launch
+            }
+            val intent = IntentRouter.parse(reply.reply)
+            if (intent == null) {
+                routeAfterLocalCommands(text)
+                return@launch
+            }
+            when (val routed = IntentRouter.route(intent)) {
+                is IntentRouter.Routed.Command -> {
+                    _uiState.update { it.copy(neuralStage = NeuralStage.RESPONDING, neuralRouteLabel = "Intent router") }
+                    handleParsedCommand(routed.command)
+                }
+                IntentRouter.Routed.ScreenAgent -> {
+                    if (JarvisControlService.isEnabled) {
+                        screenAgentJob = viewModelScope.launch {
+                            if (!runScreenAgent(text)) sendToAiBackend(text)
+                        }
+                    } else {
+                        sendToAiBackend(text)
+                    }
+                }
+                IntentRouter.Routed.Chat -> sendToAiBackend(text)
+            }
+        }
+    }
+
+    /** True for "ye gaana play karo" with no song named and no video on screen or in the last search. */
+    private fun isBlankDeicticWithoutContext(command: ParsedCommand.PlayOnYouTube): Boolean {
+        if (command.mode != com.jarvis.assistant.domain.YouTubeActionMode.PLAY_VIDEO) return false
+        if (command.query.isNotBlank() || command.videoId != null) return false
+        if (!lastYouTubeQuery.isNullOrBlank()) return false
+        return _uiState.value.messages.asReversed().take(6)
+            .none { NaturalCommandParser.extractYouTubeVideoId(it.content) != null }
     }
 
     /** Cheap gate so that plain conversation does not trigger a screen-agent AI call. */
@@ -1444,7 +1516,19 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
             is ParsedCommand.OpenApp -> {
                 handleActionResult(phoneControl.launchAppByQuery(command.appQuery))
             }
-            is ParsedCommand.PlayOnYouTube -> {
+            is ParsedCommand.PlayOnYouTube -> if (isBlankDeicticWithoutContext(command)) {
+                if (JarvisControlService.isEnabled) {
+                    screenAgentJob = viewModelScope.launch {
+                        val handled = runScreenAgent(
+                            "Play the song or video the user means on the visible YouTube screen. " +
+                                "If several are visible, play the first video result."
+                        )
+                        if (!handled) appendAssistantReply("Konsa gaana chalaun? Naam batayein, jaise \"Tum Hi Ho play karo\".")
+                    }
+                } else {
+                    appendAssistantReply("Konsa gaana chalaun? Naam batayein, jaise \"Tum Hi Ho play karo\".")
+                }
+            } else {
                 val isDeicticPlay = command.mode == com.jarvis.assistant.domain.YouTubeActionMode.PLAY_VIDEO &&
                     command.query.isBlank() && command.videoId == null
                 val chatVideoId = command.videoId ?: if (isDeicticPlay) {
