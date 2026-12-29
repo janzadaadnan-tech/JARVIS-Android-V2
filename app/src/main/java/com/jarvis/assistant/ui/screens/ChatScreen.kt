@@ -7,6 +7,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -385,13 +386,21 @@ fun ChatScreen(
                         contentPadding = 10.dp
                     ) {
                         Column {
-                            Row(
+                            BoxWithConstraints(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(horizontal = 4.dp, vertical = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                    .padding(horizontal = 4.dp, vertical = 4.dp)
                             ) {
+                                val heroSize = when {
+                                    maxWidth < 360.dp -> 136.dp
+                                    maxWidth < 600.dp -> 172.dp
+                                    else -> 190.dp
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
                                 if (showReactor) {
                                     ArcReactorCore(
                                         status = state.status,
@@ -399,7 +408,7 @@ fun ChatScreen(
                                         isThinking = state.isProcessing,
                                         isSpeaking = state.isSpeaking,
                                         audioLevel = state.audioLevel,
-                                        coreSize = 112.dp,
+                                        coreSize = heroSize,
                                         onClick = onMicClick,
                                         modifier = Modifier.testTag("arc_reactor_main_core")
                                     )
@@ -411,7 +420,7 @@ fun ChatScreen(
                                         audioLevel = state.audioLevel,
                                         onClick = onMicClick,
                                         modifier = Modifier
-                                            .size(112.dp)
+                                            .size(heroSize)
                                             .testTag("neutral_ai_avatar_3d")
                                     )
                                 }
@@ -464,6 +473,7 @@ fun ChatScreen(
                                         }
                                     }
                                 }
+                            }
                             }
                             Row(
                                 modifier = Modifier
@@ -685,7 +695,7 @@ fun ChatScreen(
                 shape = CircleShape,
                 color = if (state.isListening) JarvisRose else MaterialTheme.colorScheme.surfaceVariant,
                 modifier = Modifier
-                    .size(48.dp)
+                    .size(56.dp)
                     .clickable {
                         keyboardController?.hide()
                         onMicClick()
