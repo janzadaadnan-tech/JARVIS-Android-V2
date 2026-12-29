@@ -34,16 +34,20 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.jarvis.assistant.data.model.JarvisTab
 import com.jarvis.assistant.ui.JarvisUiState
+import com.jarvis.assistant.ui.components.CinematicAmbientField
+import com.jarvis.assistant.ui.components.CinematicFaceImage
 import com.jarvis.assistant.ui.components.FaceVisualState
-import com.jarvis.assistant.ui.components.FemaleAvatarVisualizer
+import com.jarvis.assistant.ui.components.cinematicFaceHeightDp
 import com.jarvis.assistant.ui.components.faceVisualStateFor
+import com.jarvis.assistant.ui.components.rememberCinematicFaceMotion
 
 /**
  * Full-screen cinematic AI face: the JARVIS home screen.
+ * - The face is the approved static image (see CinematicFaceImage). It is not redrawn with Canvas.
  * - Tapping the face starts the existing voice flow (same handler as the chat mic).
  * - "Assistant" opens the chat in one tap.
  * - "Menu" opens Controls, Memory, Tasks and Settings.
- * Only layout and state are added here. No voice, chat or phone-control logic is changed.
+ * Only layout and state are changed here. No voice, chat or phone-control logic is changed.
  */
 @Composable
 fun FaceHomeScreen(
@@ -61,6 +65,7 @@ fun FaceHomeScreen(
         isSpeaking = state.isSpeaking
     )
     var menuOpen by remember { mutableStateOf(false) }
+    val motion = rememberCinematicFaceMotion(animated = animated)
 
     BoxWithConstraints(
         modifier = modifier
@@ -73,7 +78,9 @@ fun FaceHomeScreen(
                 )
             )
     ) {
-        val faceSize = (minOf(maxWidth, maxHeight) * 0.78f).coerceAtMost(340.dp)
+        val faceHeight = cinematicFaceHeightDp(maxWidth.value, maxHeight.value).dp
+
+        CinematicAmbientField(motion = motion)
 
         Column(
             modifier = Modifier
@@ -85,15 +92,13 @@ fun FaceHomeScreen(
 
             Spacer(modifier = Modifier.weight(1f))
 
-            FemaleAvatarVisualizer(
-                status = state.status,
-                isListening = state.isListening,
-                isThinking = state.isProcessing,
-                isSpeaking = state.isSpeaking,
+            CinematicFaceImage(
+                faceState = faceState,
                 audioLevel = state.audioLevel,
-                onClick = onFaceTap,
-                avatarSize = faceSize,
+                motion = motion,
                 animated = animated,
+                onClick = onFaceTap,
+                faceHeight = faceHeight,
                 modifier = Modifier.testTag("face_home_avatar")
             )
 
