@@ -61,6 +61,7 @@ import com.jarvis.assistant.futuristic.GestureConfig
 import com.jarvis.assistant.futuristic.GestureControlEngine
 import com.jarvis.assistant.notifications.JarvisNotificationListener
 import com.jarvis.assistant.voice.AppForegroundTracker
+import com.jarvis.assistant.voice.LaunchGreetingGate
 import com.jarvis.assistant.voice.VoicePreferences
 import com.jarvis.assistant.futuristic.InventionProject
 import com.jarvis.assistant.futuristic.InventionRepository
@@ -169,6 +170,8 @@ data class PendingEmergencyDraft(
 
 data class JarvisUiState(
     val selectedTab: JarvisTab = JarvisTab.CHAT,
+    /** True while the cinematic AI face home is shown instead of the tabs. Leaving it for any tab sets this false. */
+    val faceHomeVisible: Boolean = true,
     val status: AssistantStatus = AssistantStatus.ONLINE,
     val backendReachable: Boolean = true,
     val workerTtsConfigured: Boolean? = null,
@@ -359,6 +362,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
 
     init {
         ReminderScheduler.ensureNotificationChannel(application)
+        playLaunchGreetingOnce()
         voiceManager.setDynamicUnavailableReasonProvider {
             val s = _uiState.value
             when {
@@ -761,8 +765,31 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         else -> AssistantStatus.ONLINE
     }
 
+    /** Shows the cinematic AI face home (used when returning from Chat or another tab). */
+    fun showFaceHome() {
+        _uiState.update { it.copy(faceHomeVisible = true, selectedTab = JarvisTab.CHAT) }
+    }
+
+    /**
+     * Speaks "Welcome back, Boss." once per cold app start through the existing voice system.
+     * The gate lives in the process, so returning to the home screen never repeats it.
+     */
+    private fun playLaunchGreetingOnce() {
+        if (!LaunchGreetingGate.tryClaim()) return
+        viewModelScope.launch {
+            // Let the first frame and the voice service settle before speaking.
+            kotlinx.coroutines.delay(900)
+            if (!_uiState.value.settings.voiceOutputEnabled) return@launch
+            voiceManager.speak(
+                text = LaunchGreetingGate.GREETING_TEXT,
+                notifyFallback = false,
+                allowLocalClipMatch = false
+            )
+        }
+    }
+
     fun selectTab(tab: JarvisTab) {
-        _uiState.update { it.copy(selectedTab = tab) }
+        _uiState.update { it.copy(selectedTab = tab, faceHomeVisible = false) }
         if (tab == JarvisTab.CONTROLS) {
             refreshDeviceInfo()
             loadInstalledApps()

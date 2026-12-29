@@ -171,7 +171,9 @@ data class AppSettings(
     val bootSequenceEnabled: Boolean = true,
     val soundEffectsEnabled: Boolean = true,
     val soundEffectsVolume: Float = 0.65f,
-    val preferReactorOnDashboard: Boolean = true
+    val preferReactorOnDashboard: Boolean = true,
+    /** Open JARVIS on the cinematic AI face. Chat is one tap away. */
+    val startWithFace: Boolean = true
 )
 
 data class DeviceInfo(

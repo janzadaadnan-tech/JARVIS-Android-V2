@@ -83,6 +83,7 @@ import com.jarvis.assistant.audio.JarvisSoundEngine
 import com.jarvis.assistant.ui.components.ConfirmationDialog
 import com.jarvis.assistant.ui.components.JarvisBootSequence
 import com.jarvis.assistant.ui.screens.ChatScreen
+import com.jarvis.assistant.ui.screens.FaceHomeScreen
 import com.jarvis.assistant.ui.screens.CommandCenterSheet
 import com.jarvis.assistant.ui.screens.ControlsScreen
 import com.jarvis.assistant.ui.screens.EmergencyConfirmDialog
@@ -334,6 +335,13 @@ private fun JarvisRootApp(
         vm.selectTab(JarvisTab.CHAT)
     }
 
+    // Back from Chat returns to the face home when "Start with Face" is on (exits the app otherwise).
+    BackHandler(
+        enabled = state.settings.startWithFace && !state.faceHomeVisible && state.selectedTab == JarvisTab.CHAT
+    ) {
+        vm.showFaceHome()
+    }
+
     val handleMicClick: () -> Unit = {
         when {
             state.isListening -> {
@@ -388,6 +396,8 @@ private fun JarvisRootApp(
 
     val density = LocalDensity.current
     val isImeVisible = WindowInsets.ime.getBottom(density) > 0
+    // Cinematic AI face is the home screen when "Start with Face" is on; any tab or Assistant leaves it.
+    val showFace = state.faceHomeVisible && state.settings.startWithFace
 
     Scaffold(
         modifier = Modifier
@@ -397,7 +407,7 @@ private fun JarvisRootApp(
         containerColor = MaterialTheme.colorScheme.background,
         snackbarHost = { SnackbarHost(snackbarHostState) },
         bottomBar = {
-            if (!isImeVisible) {
+            if (!isImeVisible && !showFace) {
                 Column {
                     Box(
                         modifier = Modifier
@@ -458,7 +468,15 @@ private fun JarvisRootApp(
                 .padding(innerPadding)
                 .imePadding()
         ) {
-            when (state.selectedTab) {
+            if (showFace) {
+                FaceHomeScreen(
+                    state = state,
+                    animated = state.settings.animatedEffectsEnabled && !state.settings.lowPowerMode,
+                    onFaceTap = handleMicClick,
+                    onOpenAssistant = { vm.selectTab(JarvisTab.CHAT) },
+                    onOpenTab = vm::selectTab
+                )
+            } else when (state.selectedTab) {
                 JarvisTab.CHAT -> ChatScreen(
                     state = state,
                     onVisualAction = vm::onVisualAction,

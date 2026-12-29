@@ -415,6 +415,7 @@ fun ChatScreen(
                                         audioLevel = state.audioLevel,
                                         avatarSize = 104.dp,
                                         onClick = onMicClick,
+                                        animated = state.settings.animatedEffectsEnabled && !state.settings.lowPowerMode,
                                         modifier = Modifier.testTag("female_avatar_main_visualizer")
                                     )
                                 }

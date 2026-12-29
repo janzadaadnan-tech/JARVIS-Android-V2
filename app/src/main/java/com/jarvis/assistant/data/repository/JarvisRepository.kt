@@ -57,7 +57,8 @@ class JarvisRepository(context: Context) {
             bootSequenceEnabled = settingsPrefs.getBoolean(KEY_BOOT_SEQUENCE, true),
             soundEffectsEnabled = settingsPrefs.getBoolean(KEY_SOUND_FX_ENABLED, true),
             soundEffectsVolume = settingsPrefs.getFloat(KEY_SOUND_FX_VOLUME, 0.65f).coerceIn(0f, 1f),
-            preferReactorOnDashboard = settingsPrefs.getBoolean(KEY_PREFER_REACTOR, true)
+            preferReactorOnDashboard = settingsPrefs.getBoolean(KEY_PREFER_REACTOR, true),
+            startWithFace = settingsPrefs.getBoolean(KEY_START_WITH_FACE, true)
         )
     }
 
@@ -83,6 +84,7 @@ class JarvisRepository(context: Context) {
             .putBoolean(KEY_SOUND_FX_ENABLED, settings.soundEffectsEnabled)
             .putFloat(KEY_SOUND_FX_VOLUME, settings.soundEffectsVolume.coerceIn(0f, 1f))
             .putBoolean(KEY_PREFER_REACTOR, settings.preferReactorOnDashboard)
+            .putBoolean(KEY_START_WITH_FACE, settings.startWithFace)
             .apply()
     }
     // endregion
@@ -334,6 +336,7 @@ class JarvisRepository(context: Context) {
         private const val KEY_SOUND_FX_ENABLED = "sound_effects_enabled"
         private const val KEY_SOUND_FX_VOLUME = "sound_effects_volume"
         private const val KEY_PREFER_REACTOR = "prefer_reactor_dashboard"
+        private const val KEY_START_WITH_FACE = "start_with_face"
 
         private const val KEY_SESSIONS = "encrypted_sessions"
         private const val KEY_MEMORIES = "encrypted_memories"
