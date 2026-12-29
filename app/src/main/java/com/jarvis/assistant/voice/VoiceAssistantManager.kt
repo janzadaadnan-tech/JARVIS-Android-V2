@@ -31,9 +31,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
@@ -150,6 +152,10 @@ class VoiceAssistantManager(
     private val _audioLevel = MutableStateFlow(0f)
     val audioLevel: StateFlow<Float> = _audioLevel.asStateFlow()
 
+    /** Real-time audio/viseme synchronized lip-sync frame for the talking AI face. */
+    private val _speechLipFrame = MutableStateFlow(SpeechLipFrame.SILENT)
+    val speechLipFrame: StateFlow<SpeechLipFrame> = _speechLipFrame.asStateFlow()
+
     private val _ttsAvailabilityNote = MutableStateFlow<String?>(null)
     val ttsAvailabilityNote: StateFlow<String?> = _ttsAvailabilityNote.asStateFlow()
 
@@ -168,6 +174,19 @@ class VoiceAssistantManager(
     private var activeTtsUtteranceId: String? = null
     private val activeTtsUtteranceIds = mutableSetOf<String>()
     private var lastTtsUtteranceId: String? = null
+    // Lip-sync tracking state (read/written on mainHandler)
+    private val ttsUtteranceTexts = HashMap<String, String>()
+    @Volatile
+    private var activeAudioTrack: SpeechAudioTrack? = null
+    private var activeVisemeTimeline: List<VisemeKeyframe> = emptyList()
+    private var activeLipSyncText: String = ""
+    private var lipSyncJob: Job? = null
+    private var lipSyncDecodeJob: Job? = null
+    private var ttsRangeVisemes: List<VisemeKeyframe> = emptyList()
+    private var ttsRangeStartMs: Long = 0L
+    private var ttsWordRangeActive: Boolean = false
+    private var lipSyncLastTickNanos: Long = 0L
+    private var lipSyncGen: Int = -1
     @Volatile
     private var dynamicTtsCooldownUntilMs: Long = 0L
     private var pendingRecognitionFallbacks: ArrayDeque<String> = ArrayDeque()
@@ -273,6 +292,23 @@ class VoiceAssistantManager(
                         if (utteranceId != null && (utteranceId == activeTtsUtteranceId || utteranceId in activeTtsUtteranceIds)) {
                             _isSpeaking.value = true
                             _activeSource.value = VoicePlaybackSource.SYSTEM_TTS
+                            val text = ttsUtteranceTexts[utteranceId].orEmpty()
+                            startTtsLipSync(text, playbackGeneration.get())
+                        }
+                    }
+                }
+
+                override fun onRangeStart(utteranceId: String?, start: Int, end: Int, frame: Int) {
+                    mainHandler.post {
+                        if (utteranceId != null &&
+                            _activeSource.value == VoicePlaybackSource.SYSTEM_TTS &&
+                            (utteranceId == activeTtsUtteranceId || utteranceId in activeTtsUtteranceIds)
+                        ) {
+                            val fullText = ttsUtteranceTexts[utteranceId].orEmpty()
+                            if (start in 0..fullText.length && end in start..fullText.length) {
+                                val word = fullText.substring(start, end)
+                                onTtsWordRange(word)
+                            }
                         }
                     }
                 }
@@ -713,6 +749,42 @@ class VoiceAssistantManager(
         )
     }
 
+    /**
+     * Speaks with on-device Android TTS only. It makes no cloud call, so it is used when the cloud
+     * voice is skipped (offline, not configured, or recently failed) for the launch greeting.
+     */
+    fun speakWithSystemTtsOnly(text: String, messageId: String? = null) {
+        speakWithTts(text, activeLanguage, messageId)
+    }
+
+    /**
+     * Plays an MP3 that is already saved on the device (the cached launch greeting), through the same
+     * player as dynamic replies. A cached file never calls the cloud. A file that cannot be played is deleted
+     * so the next launch can fetch a fresh copy.
+     */
+    fun playCachedAudioFile(file: java.io.File, labelText: String, messageId: String? = null) {
+        if (!file.exists() || file.length() == 0L) return
+        lastMessageId = messageId
+        lastText = labelText
+        lastRawResId = null
+        lastDynamicAudioFile = null
+        lastPlayedSource = VoicePlaybackSource.ELEVENLABS_TTS
+        _hasReplayableAudio.value = true
+        val gen = playbackGeneration.incrementAndGet()
+        _lastVoiceTestResult.value = "Playing cached launch greeting"
+        ioScope.launch {
+            playFileAndAwaitCompletion(
+                file = file,
+                source = VoicePlaybackSource.ELEVENLABS_TTS,
+                messageId = messageId,
+                gen = gen,
+                infoNote = null,
+                finishOnComplete = true,
+                onPlaybackError = { file.delete() }
+            )
+        }
+    }
+
     fun replayLast() {
         val savedResId = lastRawResId
         val savedDynamic = lastDynamicAudioFile
@@ -881,6 +953,7 @@ class VoiceAssistantManager(
                             messageId = messageId,
                             gen = gen,
                             infoNote = sourceNote,
+                            spokenText = chunkText,
                             finishOnComplete = isLastChunk,
                             onPlaybackError = { errorMsg ->
                                 if (!isSingleChunk) tempFile.delete()
@@ -916,6 +989,7 @@ class VoiceAssistantManager(
         messageId: String?,
         gen: Int,
         infoNote: String?,
+        spokenText: String = "",
         finishOnComplete: Boolean,
         onPlaybackError: (String) -> Unit
     ): Boolean = suspendCancellableCoroutine { cont ->
@@ -926,6 +1000,7 @@ class VoiceAssistantManager(
             }
             stopSpeakingInternal(bumpGeneration = false, cancelDynamicJob = false)
             requestAudioFocus()
+            prepareMediaPlayerEnvelope(file = file, rawResId = null, gen = gen)
             try {
                 val player = MediaPlayer()
                 player.setAudioAttributes(audioAttributes)
@@ -937,6 +1012,7 @@ class VoiceAssistantManager(
                             if (finishOnComplete) {
                                 finishPlayback()
                             } else {
+                                stopLipSync()
                                 releaseMediaPlayer()
                             }
                         }
@@ -946,6 +1022,7 @@ class VoiceAssistantManager(
                 player.setOnErrorListener { _, what, extra ->
                     mainHandler.post {
                         if (playbackGeneration.get() == gen) {
+                            stopLipSync()
                             releaseMediaPlayer()
                             if (source == VoicePlaybackSource.ELEVENLABS_TTS) lastDynamicAudioFile = null
                             onPlaybackError("${source.label} playback error ($what/$extra); using Android TTS fallback.")
@@ -972,6 +1049,7 @@ class VoiceAssistantManager(
                         attachLoudnessBoost(mp)
                         mp.start()
                         applyPlaybackParamsIfSupported(isNaturalCloudVoice = true)
+                        startMediaPlayerLipSync(mp, spokenText, gen)
                         logVoiceDiag("MediaPlayer started (${source.label}, dur=${mp.duration}ms, gain=+${TARGET_LOUDNESS_GAIN_MB}mB)")
                     }
                 }
@@ -980,6 +1058,7 @@ class VoiceAssistantManager(
                 _activeSource.value = source
                 player.prepareAsync()
             } catch (e: Exception) {
+                stopLipSync()
                 releaseMediaPlayer()
                 if (source == VoicePlaybackSource.ELEVENLABS_TTS) lastDynamicAudioFile = null
                 onPlaybackError("${source.label} playback failed (${e.localizedMessage ?: "decoder error"}); using Android TTS fallback.")
@@ -989,6 +1068,7 @@ class VoiceAssistantManager(
         cont.invokeOnCancellation {
             mainHandler.post {
                 if (playbackGeneration.get() == gen) {
+                    stopLipSync()
                     releaseMediaPlayer()
                 }
             }
@@ -1016,6 +1096,7 @@ class VoiceAssistantManager(
                 }
 
                 if (afd != null) {
+                    prepareMediaPlayerEnvelope(file = null, rawResId = rawResId, gen = gen)
                     val player = MediaPlayer()
                     player.setAudioAttributes(audioAttributes)
                     player.setVolume(1.0f, 1.0f)
@@ -1091,6 +1172,7 @@ class VoiceAssistantManager(
                 cancelDynamicJob = (source != VoicePlaybackSource.ELEVENLABS_TTS)
             )
             requestAudioFocus()
+            prepareMediaPlayerEnvelope(file = file, rawResId = null, gen = gen)
             try {
                 val player = MediaPlayer()
                 player.setAudioAttributes(audioAttributes)
@@ -1164,6 +1246,7 @@ class VoiceAssistantManager(
                 attachLoudnessBoost(mp)
                 mp.start()
                 applyPlaybackParamsIfSupported(isNaturalCloudVoice = true)
+                startMediaPlayerLipSync(mp, fallbackText, gen)
                 logVoiceDiag("MediaPlayer started (${source.label}, dur=${mp.duration}ms, gain=+${TARGET_LOUDNESS_GAIN_MB}mB)")
             }
         }
@@ -1201,10 +1284,12 @@ class VoiceAssistantManager(
                 val chunks = chunkTextForTts(cleanText, maxLen)
                 val params = buildTtsAudioParams()
                 activeTtsUtteranceIds.clear()
+                ttsUtteranceTexts.clear()
                 logVoiceDiag("Android TTS speak (rate=${ttsRate}, chunks=${chunks.size})")
                 chunks.forEachIndexed { index, chunk ->
                     val utteranceId = UUID.randomUUID().toString()
                     activeTtsUtteranceIds.add(utteranceId)
+                    ttsUtteranceTexts[utteranceId] = chunk
                     activeTtsUtteranceId = utteranceId
                     if (index == chunks.lastIndex) {
                         lastTtsUtteranceId = utteranceId
@@ -1253,6 +1338,7 @@ class VoiceAssistantManager(
             dynamicTtsJob = null
         }
         _isSynthesizing.value = false
+        stopLipSync()
         releaseMediaPlayer()
         try {
             tts?.stop()
@@ -1262,8 +1348,10 @@ class VoiceAssistantManager(
     }
 
     private fun finishPlayback() {
+        stopLipSync()
         activeTtsUtteranceId = null
         activeTtsUtteranceIds.clear()
+        ttsUtteranceTexts.clear()
         lastTtsUtteranceId = null
         releaseMediaPlayer()
         abandonAudioFocus()
@@ -1271,6 +1359,147 @@ class VoiceAssistantManager(
         _isSpeaking.value = false
         _activeSource.value = VoicePlaybackSource.NONE
         _activeMessageId.value = null
+    }
+
+    // ---- Real-time audio & viseme lip-sync helpers (non-invasive telemetry) ----
+
+    private fun prepareMediaPlayerEnvelope(file: File?, @RawRes rawResId: Int?, gen: Int) {
+        lipSyncDecodeJob?.cancel()
+        activeAudioTrack = null
+        lipSyncDecodeJob = ioScope.launch(Dispatchers.Default) {
+            val decoded = when {
+                file != null -> AudioEnvelopeAnalyzer.analyzeFile(file)
+                rawResId != null -> AudioEnvelopeAnalyzer.analyzeRawResource(context, rawResId)
+                else -> null
+            }
+            if (playbackGeneration.get() == gen && decoded != null) {
+                activeAudioTrack = decoded
+            }
+        }
+    }
+
+    private fun startMediaPlayerLipSync(player: MediaPlayer, spokenText: String, gen: Int) {
+        lipSyncJob?.cancel()
+        lipSyncGen = gen
+        activeLipSyncText = spokenText
+        val durationMs = runCatching { player.duration.toLong() }.getOrDefault(0L).coerceAtLeast(500L)
+        activeVisemeTimeline = if (spokenText.isNotBlank()) {
+            SpeechVisemeEngine.textToVisemeTimeline(spokenText, durationMs)
+        } else {
+            emptyList()
+        }
+        lipSyncLastTickNanos = System.nanoTime()
+
+        lipSyncJob = ioScope.launch(Dispatchers.Main.immediate) {
+            var prev = SpeechLipFrame.SILENT
+            while (isActive && playbackGeneration.get() == gen) {
+                val mp = mediaPlayer ?: break
+                val playing = runCatching { mp.isPlaying }.getOrDefault(false)
+                if (!playing) {
+                    delay(16L)
+                    continue
+                }
+                val nowNanos = System.nanoTime()
+                val dtSec = ((nowNanos - lipSyncLastTickNanos) / 1_000_000_000f).coerceIn(0.008f, 0.06f)
+                lipSyncLastTickNanos = nowNanos
+
+                val posMs = runCatching { mp.currentPosition.toLong() }.getOrDefault(0L)
+                val track = activeAudioTrack
+                val audioSample = track?.sampleAt(posMs)
+                val visemeHint = if (activeVisemeTimeline.isNotEmpty()) {
+                    SpeechVisemeEngine.sampleVisemeAt(activeVisemeTimeline, posMs)
+                } else null
+                val source = if (audioSample != null) LipSyncSource.AUDIO_ENVELOPE else LipSyncSource.PLAYBACK_TIMELINE
+                val next = SpeechVisemeEngine.blendFrame(
+                    active = true,
+                    audioSample = audioSample,
+                    visemeHint = visemeHint,
+                    prev = prev,
+                    dtSec = dtSec,
+                    source = source
+                )
+                prev = next
+                _speechLipFrame.value = next
+                delay(16L)
+            }
+            if (lipSyncGen == gen) {
+                _speechLipFrame.value = SpeechLipFrame.SILENT
+            }
+        }
+    }
+
+    private fun startTtsLipSync(spokenText: String, gen: Int) {
+        lipSyncJob?.cancel()
+        lipSyncDecodeJob?.cancel()
+        activeAudioTrack = null
+        lipSyncGen = gen
+        activeLipSyncText = spokenText
+        ttsWordRangeActive = false
+        ttsRangeVisemes = emptyList()
+        // Estimate fallback duration strictly bounded to onStart..onDone lifecycle (~145ms per word adjusted by rate).
+        val wordCount = spokenText.trim().split(Regex("\\s+")).count { it.isNotBlank() }.coerceAtLeast(1)
+        val estimatedMs = ((wordCount * 360L) / speechRate.coerceIn(0.6f, 1.6f)).toLong().coerceAtLeast(450L)
+        activeVisemeTimeline = SpeechVisemeEngine.textToVisemeTimeline(spokenText, estimatedMs)
+        val chunkStartMs = android.os.SystemClock.elapsedRealtime()
+        lipSyncLastTickNanos = System.nanoTime()
+
+        lipSyncJob = ioScope.launch(Dispatchers.Main.immediate) {
+            var prev = SpeechLipFrame.SILENT
+            while (isActive && playbackGeneration.get() == gen && _isSpeaking.value) {
+                val nowNanos = System.nanoTime()
+                val dtSec = ((nowNanos - lipSyncLastTickNanos) / 1_000_000_000f).coerceIn(0.008f, 0.06f)
+                lipSyncLastTickNanos = nowNanos
+                val nowMs = android.os.SystemClock.elapsedRealtime()
+
+                val visemeHint: Viseme
+                val source: LipSyncSource
+                if (ttsWordRangeActive && ttsRangeVisemes.isNotEmpty()) {
+                    val wordElapsed = (nowMs - ttsRangeStartMs).coerceAtLeast(0L)
+                    visemeHint = SpeechVisemeEngine.sampleVisemeAt(ttsRangeVisemes, wordElapsed)
+                    source = LipSyncSource.TTS_RANGE
+                } else {
+                    val elapsed = (nowMs - chunkStartMs).coerceAtLeast(0L)
+                    visemeHint = SpeechVisemeEngine.sampleVisemeAt(activeVisemeTimeline, elapsed)
+                    source = LipSyncSource.PLAYBACK_TIMELINE
+                }
+                val next = SpeechVisemeEngine.blendFrame(
+                    active = true,
+                    audioSample = null,
+                    visemeHint = visemeHint,
+                    prev = prev,
+                    dtSec = dtSec,
+                    source = source
+                )
+                prev = next
+                _speechLipFrame.value = next
+                delay(16L)
+            }
+            if (lipSyncGen == gen) {
+                _speechLipFrame.value = SpeechLipFrame.SILENT
+            }
+        }
+    }
+
+    private fun onTtsWordRange(word: String) {
+        val clean = word.trim()
+        if (clean.isEmpty()) return
+        ttsWordRangeActive = true
+        ttsRangeStartMs = android.os.SystemClock.elapsedRealtime()
+        val estWordMs = ((clean.length * 68L).coerceIn(130L, 620L) / speechRate.coerceIn(0.6f, 1.6f)).toLong().coerceAtLeast(110L)
+        ttsRangeVisemes = SpeechVisemeEngine.textToVisemeTimeline(clean, estWordMs)
+    }
+
+    private fun stopLipSync() {
+        lipSyncJob?.cancel()
+        lipSyncJob = null
+        lipSyncDecodeJob?.cancel()
+        lipSyncDecodeJob = null
+        activeAudioTrack = null
+        activeVisemeTimeline = emptyList()
+        ttsRangeVisemes = emptyList()
+        ttsWordRangeActive = false
+        lipSyncGen = -1
+        _speechLipFrame.value = SpeechLipFrame.SILENT
     }
 
     private fun releaseMediaPlayer() {
