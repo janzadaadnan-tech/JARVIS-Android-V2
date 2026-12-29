@@ -222,7 +222,8 @@ object SpeechVisemeEngine {
                     weighted += WeightedViseme(v, w)
                 }
             }
-            val lastChar = token.lastOrNull()
+            // tokens are filtered with isNotBlank(), so last() is non-null here.
+            val lastChar = token.last()
             when {
                 lastChar in ".?!۔।" -> weighted += WeightedViseme(Viseme.SIL, 3.0f)
                 lastChar in ",;:" -> weighted += WeightedViseme(Viseme.SIL, 1.7f)
