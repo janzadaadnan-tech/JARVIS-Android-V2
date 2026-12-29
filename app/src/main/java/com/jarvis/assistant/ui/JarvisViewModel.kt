@@ -207,6 +207,8 @@ data class JarvisUiState(
     val isProcessing: Boolean = false,
     val partialTranscript: String = "",
     val audioLevel: Float = 0f,
+    val speechLipFrame: com.jarvis.assistant.voice.SpeechLipFrame = com.jarvis.assistant.voice.SpeechLipFrame.SILENT,
+    val wakePulseAtMillis: Long = 0L,
     val ttsNote: String? = null,
     val lastVoiceTestResult: String? = null,
     val continuousServiceRunning: Boolean = false,
@@ -514,6 +516,11 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
             }
         }
         viewModelScope.launch {
+            voiceManager.speechLipFrame.collect { lipFrame ->
+                _uiState.update { it.copy(speechLipFrame = lipFrame) }
+            }
+        }
+        viewModelScope.launch {
             voiceManager.ttsAvailabilityNote.collect { note ->
                 _uiState.update { it.copy(ttsNote = note) }
             }
@@ -553,7 +560,12 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         }
         viewModelScope.launch {
             ContinuousListeningService.isAwakeForCommand.collect { awake ->
-                _uiState.update { it.copy(wakeWordAwake = awake) }
+                _uiState.update {
+                    it.copy(
+                        wakeWordAwake = awake,
+                        wakePulseAtMillis = if (awake && !it.wakeWordAwake) System.currentTimeMillis() else it.wakePulseAtMillis
+                    )
+                }
             }
         }
         viewModelScope.launch {
@@ -577,6 +589,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             ContinuousListeningService.wakeTriggered.collect {
                 stopSpeaking()
+                _uiState.update { it.copy(wakePulseAtMillis = System.currentTimeMillis()) }
                 showBanner("Wake word \"Jarvis\" detected — listening for your command…")
             }
         }

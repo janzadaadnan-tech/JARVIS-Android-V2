@@ -99,7 +99,18 @@ fun FaceHomeScreen(
                 animated = animated,
                 onClick = onFaceTap,
                 faceHeight = faceHeight,
+                lipFrame = state.speechLipFrame,
+                wakePulseAtMillis = state.wakePulseAtMillis,
                 modifier = Modifier.testTag("face_home_avatar")
+            )
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            FaceActivityBar(
+                faceState = faceState,
+                level = if (faceState == FaceVisualState.SPEAKING) state.speechLipFrame.energy else state.audioLevel,
+                partialTranscript = state.partialTranscript,
+                animated = animated
             )
 
             Spacer(modifier = Modifier.weight(1f))
@@ -175,5 +186,64 @@ private fun StatusRow(faceState: FaceVisualState, wakeWordAwake: Boolean) {
             fontSize = 11.sp,
             modifier = Modifier.height(20.dp)
         )
+    }
+}
+
+@Composable
+private fun FaceActivityBar(
+    faceState: FaceVisualState,
+    level: Float,
+    partialTranscript: String,
+    animated: Boolean
+) {
+    val barColor = when (faceState) {
+        FaceVisualState.LISTENING -> Color(0xFF3DFFB0)
+        FaceVisualState.THINKING -> Color(0xFFFFC857)
+        FaceVisualState.SPEAKING -> Color(0xFFBDEBFF)
+        FaceVisualState.ERROR -> Color(0xFFFF5C7A)
+        FaceVisualState.IDLE -> Color(0xFF2EA8FF)
+    }
+    val clamped = level.coerceIn(0f, 1f)
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(34.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center
+    ) {
+        if (faceState == FaceVisualState.LISTENING || faceState == FaceVisualState.SPEAKING || faceState == FaceVisualState.THINKING) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(3.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.height(14.dp)
+            ) {
+                val weights = floatArrayOf(0.28f, 0.52f, 0.78f, 1.0f, 0.86f, 1.0f, 0.78f, 0.52f, 0.28f)
+                weights.forEachIndexed { idx, w ->
+                    val barHeight = when {
+                        faceState == FaceVisualState.THINKING -> if (animated) 4f + ((idx % 3) * 2f) else 4f
+                        else -> (3f + 11f * clamped * w).coerceIn(3f, 14f)
+                    }
+                    Box(
+                        modifier = Modifier
+                            .size(width = 3.dp, height = barHeight.dp)
+                            .clip(CircleShape)
+                            .background(barColor.copy(alpha = (0.45f + 0.55f * clamped).coerceIn(0.35f, 1f)))
+                    )
+                }
+            }
+        }
+        val caption = when {
+            faceState == FaceVisualState.LISTENING && partialTranscript.isNotBlank() -> partialTranscript.take(64)
+            else -> ""
+        }
+        if (caption.isNotEmpty()) {
+            Spacer(modifier = Modifier.height(2.dp))
+            Text(
+                text = caption,
+                color = Color(0xFFD6EEFF),
+                fontSize = 11.sp,
+                maxLines = 1
+            )
+        }
     }
 }
