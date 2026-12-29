@@ -94,8 +94,10 @@ import com.jarvis.assistant.data.model.VoiceLanguage
 import com.jarvis.assistant.data.model.VoicePlaybackSource
 import com.jarvis.assistant.ui.CommandCenterSection
 import com.jarvis.assistant.ui.JarvisUiState
-import com.jarvis.assistant.ui.components.ArcReactorCore
-import com.jarvis.assistant.ui.components.FemaleAvatarVisualizer
+import com.jarvis.assistant.ui.components.CinematicFaceImage
+import com.jarvis.assistant.ui.components.FaceVisualState
+import com.jarvis.assistant.ui.components.faceVisualStateFor
+import com.jarvis.assistant.ui.components.rememberCinematicFaceMotion
 import com.jarvis.assistant.ui.components.HoloBackdrop
 import com.jarvis.assistant.ui.components.HoloCard
 import com.jarvis.assistant.ui.components.HudTelemetryStrip
@@ -378,91 +380,118 @@ fun ChatScreen(
         ) {
             if (!isImeVisible) {
                 item(key = "hero_orb_card") {
-                    val showReactor = state.settings.preferReactorOnDashboard
+                    val faceState = faceVisualStateFor(
+                        status = state.status,
+                        isListening = state.isListening,
+                        isThinking = state.isProcessing,
+                        isSpeaking = state.isSpeaking
+                    )
+                    val faceMotion = rememberCinematicFaceMotion(
+                        animated = state.settings.animatedEffectsEnabled && !state.settings.lowPowerMode
+                    )
                     HoloCard(
                         cornerLength = 16.dp,
                         cornerRadius = 22.dp,
-                        contentPadding = 10.dp
+                        contentPadding = 12.dp
                     ) {
-                        Column {
-                            Row(
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = "J.A.R.V.I.S  •  CINEMATIC AI",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = hud.primary,
+                                modifier = Modifier.testTag("cinematic_face_panel_title")
+                            )
+                            CinematicFaceImage(
+                                faceState = faceState,
+                                audioLevel = if (state.isSpeaking) state.speechLipFrame.energy else state.audioLevel,
+                                motion = faceMotion,
+                                animated = state.settings.animatedEffectsEnabled && !state.settings.lowPowerMode,
+                                onClick = {},
+                                faceHeight = 280.dp,
+                                modifier = Modifier.testTag("integrated_cinematic_face"),
+                                lipFrame = state.speechLipFrame
+                            )
+                            Surface(
+                                onClick = onMicClick,
+                                shape = CircleShape,
+                                color = if (state.isListening) JarvisEmerald else Color(0xFF087CCB),
+                                contentColor = Color.White,
+                                border = BorderStroke(2.dp, hud.primary.copy(alpha = 0.95f)),
+                                shadowElevation = 10.dp,
                                 modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 4.dp, vertical = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                    .size(84.dp)
+                                    .testTag("primary_voice_mic")
                             ) {
-                                if (showReactor) {
-                                    ArcReactorCore(
-                                        status = state.status,
-                                        isListening = state.isListening,
-                                        isThinking = state.isProcessing,
-                                        isSpeaking = state.isSpeaking,
-                                        audioLevel = state.audioLevel,
-                                        coreSize = 112.dp,
-                                        onClick = onMicClick,
-                                        modifier = Modifier.testTag("arc_reactor_main_core")
-                                    )
-                                } else {
-                                    FemaleAvatarVisualizer(
-                                        status = state.status,
-                                        isListening = state.isListening,
-                                        isThinking = state.isProcessing,
-                                        isSpeaking = state.isSpeaking,
-                                        audioLevel = state.audioLevel,
-                                        avatarSize = 104.dp,
-                                        onClick = onMicClick,
-                                        modifier = Modifier.testTag("female_avatar_main_visualizer")
+                                Box(
+                                    modifier = Modifier.fillMaxSize(),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Mic,
+                                        contentDescription = if (state.isListening) "Stop listening" else "Start JARVIS voice listening",
+                                        modifier = Modifier.size(42.dp),
+                                        tint = Color.White
                                     )
                                 }
-
-                                Column(modifier = Modifier.weight(1f)) {
-                                    VoiceWaveformVisualizer(
-                                        isSpeaking = state.isSpeaking,
-                                        isListening = state.isListening,
-                                        isThinking = state.isProcessing,
-                                        audioLevel = if (state.isSpeaking) 0.72f else if (state.isProcessing) 0.45f else state.audioLevel,
-                                        height = 36.dp
+                            }
+                            Text(
+                                text = when {
+                                    state.isListening -> "LISTENING — SPEAK NOW"
+                                    state.isProcessing -> "JARVIS IS THINKING"
+                                    state.isSpeaking -> "JARVIS IS SPEAKING"
+                                    state.status == AssistantStatus.OFFLINE || state.status == AssistantStatus.ERROR -> "BACKEND OFFLINE"
+                                    else -> "TAP THE MICROPHONE TO SPEAK"
+                                },
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = when (faceState) {
+                                    FaceVisualState.LISTENING -> JarvisEmerald
+                                    FaceVisualState.THINKING -> JarvisAmber
+                                    FaceVisualState.SPEAKING -> hud.primary
+                                    FaceVisualState.ERROR -> JarvisRose
+                                    FaceVisualState.IDLE -> hud.primary
+                                },
+                                modifier = Modifier.testTag("cinematic_face_status")
+                            )
+                            if (state.partialTranscript.isNotBlank()) {
+                                Text(
+                                    text = state.partialTranscript,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            VoiceWaveformVisualizer(
+                                isSpeaking = state.isSpeaking,
+                                isListening = state.isListening,
+                                isThinking = state.isProcessing,
+                                audioLevel = if (state.isSpeaking) state.speechLipFrame.energy else state.audioLevel,
+                                height = 28.dp
+                            )
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState())
+                            ) {
+                                VoiceLanguage.entries.forEach { lang ->
+                                    val selected = state.settings.voiceLanguage == lang
+                                    FilterChip(
+                                        selected = selected,
+                                        onClick = { onLanguageSelected(lang) },
+                                        label = { Text(lang.shortLabel, style = MaterialTheme.typography.labelSmall) },
+                                        colors = FilterChipDefaults.filterChipColors(
+                                            selectedContainerColor = hud.primary.copy(alpha = 0.2f),
+                                            selectedLabelColor = hud.primary
+                                        ),
+                                        modifier = Modifier.testTag("lang_chip_${lang.shortLabel.lowercase()}")
                                     )
-                                    Spacer(modifier = Modifier.height(4.dp))
-                                    val caption = when {
-                                        state.partialTranscript.isNotBlank() -> state.partialTranscript
-                                        state.isListening -> "Listening… speak naturally"
-                                        state.isProcessing -> "Thinking via JARVIS AI…"
-                                        state.isSynthesizingVoice -> "Generating ElevenLabs voice…"
-                                        state.isSpeaking && state.activeVoiceSource != VoicePlaybackSource.NONE ->
-                                            "Speaking • ${state.activeVoiceSource.label}"
-                                        state.isSpeaking -> "Speaking response…"
-                                        else -> "Tap the core to speak"
-                                    }
-                                    Text(
-                                        text = caption,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 2,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    Spacer(modifier = Modifier.height(6.dp))
-                                    Row(
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                        modifier = Modifier.horizontalScroll(rememberScrollState())
-                                    ) {
-                                        VoiceLanguage.entries.forEach { lang ->
-                                            val selected = state.settings.voiceLanguage == lang
-                                            FilterChip(
-                                                selected = selected,
-                                                onClick = { onLanguageSelected(lang) },
-                                                label = {
-                                                    Text(lang.shortLabel, style = MaterialTheme.typography.labelSmall)
-                                                },
-                                                colors = FilterChipDefaults.filterChipColors(
-                                                    selectedContainerColor = hud.primary.copy(alpha = 0.2f),
-                                                    selectedLabelColor = hud.primary
-                                                ),
-                                                modifier = Modifier.testTag("lang_chip_${lang.shortLabel.lowercase()}")
-                                            )
-                                        }
-                                    }
                                 }
                             }
                             Row(
@@ -491,31 +520,12 @@ fun ChatScreen(
                                     ),
                                     modifier = Modifier.testTag("hands_free_chip")
                                 )
-                                FilterChip(
-                                    selected = showReactor,
-                                    onClick = { onToggleCoreVisual(!showReactor) },
-                                    label = {
-                                        Text(
-                                            text = if (showReactor) "ARC" else "AVATAR",
-                                            style = MaterialTheme.typography.labelSmall
-                                        )
-                                    },
-                                    colors = FilterChipDefaults.filterChipColors(
-                                        selectedContainerColor = hud.goldAccent.copy(alpha = 0.22f),
-                                        selectedLabelColor = hud.goldAccent
-                                    ),
-                                    modifier = Modifier.testTag("toggle_core_visual_chip")
-                                )
                                 Spacer(modifier = Modifier.weight(1f))
                                 IconButton(
                                     onClick = onPlayVoiceClip,
                                     modifier = Modifier.testTag("voice_play_button")
                                 ) {
-                                    Icon(
-                                        imageVector = Icons.Filled.PlayArrow,
-                                        contentDescription = "Play JARVIS voice",
-                                        tint = hud.primary
-                                    )
+                                    Icon(Icons.Filled.PlayArrow, contentDescription = "Play JARVIS voice", tint = hud.primary)
                                 }
                                 IconButton(
                                     onClick = onStopSpeaking,
@@ -523,7 +533,7 @@ fun ChatScreen(
                                     modifier = Modifier.testTag("voice_stop_button")
                                 ) {
                                     Icon(
-                                        imageVector = Icons.Filled.Stop,
+                                        Icons.Filled.Stop,
                                         contentDescription = "Stop voice playback",
                                         tint = if (state.isSpeaking) JarvisRose else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
                                     )
@@ -534,7 +544,7 @@ fun ChatScreen(
                                     modifier = Modifier.testTag("voice_replay_button")
                                 ) {
                                     Icon(
-                                        imageVector = Icons.Filled.Replay,
+                                        Icons.Filled.Replay,
                                         contentDescription = "Replay last voice response",
                                         tint = if (state.hasReplayableAudio) hud.primary
                                         else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
@@ -542,7 +552,7 @@ fun ChatScreen(
                                 }
                             }
                         }
-                    }
+                    }}
                 }
 
                 item(key = "telemetry_strip") {
