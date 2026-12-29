@@ -277,12 +277,6 @@ fun SettingsScreen(
                         onCheckedChange = { on -> onUpdateSettings { it.copy(preferReactorOnDashboard = on) } }
                     )
                     ToggleRow(
-                        title = "Start with Face",
-                        subtitle = "Open JARVIS on the holographic AI face. Tap Assistant to reach chat.",
-                        checked = settings.startWithFace,
-                        onCheckedChange = { on -> onUpdateSettings { it.copy(startWithFace = on) } }
-                    )
-                    ToggleRow(
                         title = "Pure OLED Black Mode",
                         subtitle = "Switch deep HUD surface to ultra-dark black",
                         checked = settings.oledBlackTheme,
