@@ -4,7 +4,9 @@ import android.opengl.GLES20
 import android.opengl.GLSurfaceView
 import android.opengl.Matrix
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import androidx.compose.foundation.clickable
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.viewinterop.AndroidView
 import java.nio.ByteBuffer
@@ -25,34 +27,26 @@ fun NeutralAiAvatar3D(
     isThinking: Boolean,
     isSpeaking: Boolean,
     audioLevel: Float,
+    onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val renderer = remember { NeutralFaceRenderer() }
     AndroidView(
-        modifier = modifier,
+        modifier = modifier.clickable(onClick = onClick),
         factory = {
             GLSurfaceView(context).apply {
                 setEGLContextClientVersion(2)
-                setRenderer(NeutralFaceRenderer())
+                setRenderer(renderer)
                 renderMode = GLSurfaceView.RENDERMODE_CONTINUOUSLY
                 setZOrderOnTop(false)
             }
         },
         update = { view ->
-            (view.rendererOrNull() as? NeutralFaceRenderer)?.setState(
-                isListening, isThinking, isSpeaking, audioLevel
-            )
+            renderer.setState(isListening, isThinking, isSpeaking, audioLevel)
         }
     )
 }
-
-/** Kept local so the renderer remains independent from the app's voice engine. */
-private fun GLSurfaceView.rendererOrNull(): GLSurfaceView.Renderer? =
-    runCatching {
-        val field = GLSurfaceView::class.java.getDeclaredField("mRenderer")
-        field.isAccessible = true
-        field.get(this) as? GLSurfaceView.Renderer
-    }.getOrNull()
 
 private class NeutralFaceRenderer : GLSurfaceView.Renderer {
     @Volatile private var listening = false
