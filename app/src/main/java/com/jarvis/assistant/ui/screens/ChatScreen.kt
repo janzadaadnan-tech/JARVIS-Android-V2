@@ -95,7 +95,7 @@ import com.jarvis.assistant.data.model.VoicePlaybackSource
 import com.jarvis.assistant.ui.CommandCenterSection
 import com.jarvis.assistant.ui.JarvisUiState
 import com.jarvis.assistant.ui.components.ArcReactorCore
-import com.jarvis.assistant.ui.components.FemaleAvatarVisualizer
+import com.jarvis.assistant.ui.components.NeutralAiAvatar3D
 import com.jarvis.assistant.ui.components.HoloBackdrop
 import com.jarvis.assistant.ui.components.HoloCard
 import com.jarvis.assistant.ui.components.HudTelemetryStrip
@@ -404,15 +404,13 @@ fun ChatScreen(
                                         modifier = Modifier.testTag("arc_reactor_main_core")
                                     )
                                 } else {
-                                    FemaleAvatarVisualizer(
-                                        status = state.status,
+                                    NeutralAiAvatar3D(
                                         isListening = state.isListening,
                                         isThinking = state.isProcessing,
                                         isSpeaking = state.isSpeaking,
                                         audioLevel = state.audioLevel,
-                                        avatarSize = 104.dp,
                                         onClick = onMicClick,
-                                        modifier = Modifier.testTag("female_avatar_main_visualizer")
+                                        modifier = Modifier.size(112.dp).testTag("neutral_ai_avatar_3d")
                                     )
                                 }
 
