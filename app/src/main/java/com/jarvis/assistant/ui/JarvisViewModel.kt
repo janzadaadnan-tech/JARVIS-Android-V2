@@ -791,10 +791,14 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                 return@launch
             }
 
-            // 2. Offline or cloud voice not configured: existing Android TTS fallback, no cloud call.
+            // 2. Cloud skipped (offline, not configured, or a recent failure is cooling down):
+            //    on-device Android TTS speaks it, with no cloud call.
             val online = phoneControl.getNetworkStatus().second
-            if (!online || _uiState.value.workerTtsConfigured == false) {
-                voiceManager.speak(text = text, notifyFallback = false, allowLocalClipMatch = false)
+            if (!online ||
+                _uiState.value.workerTtsConfigured == false ||
+                !LaunchGreetingGate.cloudRetryAllowed(getApplication<Application>())
+            ) {
+                voiceManager.speakWithSystemTtsOnly(text)
                 return@launch
             }
 
@@ -818,8 +822,10 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                         }
                         voiceManager.playCachedAudioFile(cached, text)
                     } else {
-                        // Worker fallback voice (not ElevenLabs): play it once but do not save it,
-                        // so the next launch tries the approved ElevenLabs voice again.
+                        // The Worker answered with its fallback voice (ElevenLabs failed, usually quota).
+                        // Play it once, do not save it, and start the cooldown so launches do not keep
+                        // calling the cloud for the fallback voice.
+                        LaunchGreetingGate.markCloudFailed(getApplication<Application>(), quotaExceeded = true)
                         val temp = java.io.File(getApplication<Application>().cacheDir, "jarvis_tts_greeting_fallback.mp3")
                         kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                             temp.writeBytes(result.audioBytes)
@@ -828,8 +834,13 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                     }
                 }
                 is TtsResult.Error -> {
-                    // Nothing was saved, so the next cold launch retries. Speak now through the normal fallback.
-                    voiceManager.speak(text = text, notifyFallback = false, allowLocalClipMatch = false)
+                    // Remember the failure so the next launches do not call the paid API again straight away
+                    // (a quota error waits a day). Speak now with on-device Android TTS, one call only.
+                    LaunchGreetingGate.markCloudFailed(
+                        getApplication<Application>(),
+                        quotaExceeded = LaunchGreetingGate.isQuotaError(result.message)
+                    )
+                    voiceManager.speakWithSystemTtsOnly(text)
                 }
             }
         }

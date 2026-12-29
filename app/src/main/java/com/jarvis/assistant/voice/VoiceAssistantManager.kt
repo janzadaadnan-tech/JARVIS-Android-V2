@@ -714,6 +714,14 @@ class VoiceAssistantManager(
     }
 
     /**
+     * Speaks with on-device Android TTS only. It makes no cloud call, so it is used when the cloud
+     * voice is skipped (offline, not configured, or recently failed) for the launch greeting.
+     */
+    fun speakWithSystemTtsOnly(text: String, messageId: String? = null) {
+        speakWithTts(text, activeLanguage, messageId)
+    }
+
+    /**
      * Plays an MP3 that is already saved on the device (the cached launch greeting), through the same
      * player as dynamic replies. A cached file never calls the cloud. A file that cannot be played is deleted
      * so the next launch can fetch a fresh copy.
