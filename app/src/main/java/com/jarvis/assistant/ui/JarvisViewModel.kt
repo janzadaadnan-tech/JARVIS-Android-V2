@@ -201,6 +201,7 @@ data class JarvisUiState(
     val isProcessing: Boolean = false,
     val partialTranscript: String = "",
     val audioLevel: Float = 0f,
+    val speechLipFrame: com.jarvis.assistant.voice.SpeechLipFrame = com.jarvis.assistant.voice.SpeechLipFrame.SILENT,
     val ttsNote: String? = null,
     val lastVoiceTestResult: String? = null,
     val continuousServiceRunning: Boolean = false,
@@ -503,6 +504,11 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             voiceManager.audioLevel.collect { level ->
                 _uiState.update { it.copy(audioLevel = level) }
+            }
+        }
+        viewModelScope.launch {
+            voiceManager.speechLipFrame.collect { lipFrame ->
+                _uiState.update { it.copy(speechLipFrame = lipFrame) }
             }
         }
         viewModelScope.launch {
