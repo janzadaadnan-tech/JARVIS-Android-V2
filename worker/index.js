@@ -268,12 +268,14 @@ export default {
     }
 
     const messages = body?.messages;
-    if (!Array.isArray(messages) || messages.length === 0 || messages.length > MAX_MESSAGES) {
-      return respond({ error: "Messages must be a non-empty array of at most 8 items." }, 400);
+    if (!Array.isArray(messages) || messages.length === 0) {
+      return respond({ error: "Messages must be a non-empty array." }, 400);
     }
 
+    // Accept older clients with longer histories, but send only the latest 8 messages to the LLM.
+    const trimmedMessages = messages.slice(-MAX_MESSAGES);
     const safeMessages = [];
-    for (const message of messages) {
+    for (const message of trimmedMessages) {
       if (
         !message ||
         !["user", "assistant"].includes(message.role) ||
