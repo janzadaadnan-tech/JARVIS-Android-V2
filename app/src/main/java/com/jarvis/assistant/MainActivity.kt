@@ -392,7 +392,7 @@ private fun JarvisRootApp(
         containerColor = MaterialTheme.colorScheme.background,
         snackbarHost = { SnackbarHost(snackbarHostState) },
         bottomBar = {
-            if (!isImeVisible && state.selectedTab != JarvisTab.CHAT) {
+            if (!isImeVisible) {
                 Column {
                     Box(
                         modifier = Modifier
