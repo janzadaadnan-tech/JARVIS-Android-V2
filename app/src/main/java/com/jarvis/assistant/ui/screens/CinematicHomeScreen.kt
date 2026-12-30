@@ -53,6 +53,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.jarvis.assistant.data.model.JarvisTab
@@ -302,7 +303,7 @@ private fun RoundAction(label: String, icon: androidx.compose.ui.graphics.vector
 }
 
 @Composable
-private fun DockItem(label: String, glyph: String, onClick: () -> Unit) {
+private fun androidx.compose.foundation.layout.RowScope.DockItem(label: String, glyph: String, onClick: () -> Unit) {
     Column(Modifier.weight(1f).clickable(onClick=onClick),horizontalAlignment=Alignment.CenterHorizontally) {
         Text(glyph,color=if(label=="WhatsApp") Color(0xFF45E68C) else Color.White,fontSize=23.sp,fontWeight=FontWeight.Bold)
         Text(label,color=Color.White,fontSize=9.sp,maxLines=1)
