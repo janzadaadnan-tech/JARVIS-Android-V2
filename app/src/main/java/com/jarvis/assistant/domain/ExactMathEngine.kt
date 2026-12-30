@@ -112,13 +112,15 @@ object ExactMathEngine {
     private class SafeDecimalParser(private val input: String) {
         private var position = 0
 
-        fun parse(): BigDecimal? = try {
-            val result = parseExpression() ?: return null
-            if (position == input.length) result else null
-        } catch (_: ArithmeticException) {
-            null
-        } catch (_: NumberFormatException) {
-            null
+        fun parse(): BigDecimal? {
+            return try {
+                val result = parseExpression() ?: return null
+                if (position == input.length) result else null
+            } catch (_: ArithmeticException) {
+                null
+            } catch (_: NumberFormatException) {
+                null
+            }
         }
 
         private fun parseExpression(): BigDecimal? {
@@ -150,7 +152,7 @@ object ExactMathEngine {
             val base = parseFactor() ?: return null
             if (position >= input.length || input[position] != '^') return base
             position++
-            val exponent = parseFactor()?.toBigIntegerExact()?.toInt() ?: return null
+            val exponent = parseFactor()?.toBigIntegerExact()?.intValueExact() ?: return null
             if (exponent !in -100..100) return null
             return if (exponent >= 0) {
                 base.pow(exponent, context)
