@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -85,6 +86,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.jarvis.assistant.data.model.AssistantStatus
 import com.jarvis.assistant.data.model.ChatMessage
@@ -136,8 +138,6 @@ fun ChatScreen(
     onOpenFuturisticSuite: () -> Unit = {},
     onOpenV3Studio: () -> Unit = {},
     onOpenCreatorCenter: () -> Unit = {},
-    onOpenMissionControl: () -> Unit = {},
-    onOpenCyberOps: () -> Unit = {},
     onToggleCoreVisual: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
@@ -180,7 +180,7 @@ fun ChatScreen(
 
     HoloBackdrop(modifier = modifier) {
     Column(
-        modifier = Modifier.fillMaxSize()
+        modifier = Modifier.fillMaxSize().statusBarsPadding()
     ) {
         // Row 1: Pinned Horizontal Brand Header (never wraps letter-by-letter even on small 320-360dp phones)
         Row(
@@ -267,40 +267,6 @@ fun ChatScreen(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = hud.primary.copy(alpha = 0.18f),
-                    border = BorderStroke(1.dp, hud.primary),
-                    modifier = Modifier
-                        .clickable(onClick = onOpenMissionControl)
-                        .testTag("open_mission_control_button")
-                ) {
-                    Text(
-                        text = "MISSION CTRL",
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.Bold,
-                        color = hud.primary,
-                        maxLines = 1,
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 14.dp)
-                    )
-                }
-                Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = Color(0xFF00FFCC).copy(alpha = 0.16f),
-                    border = BorderStroke(1.dp, Color(0xFF00FFCC).copy(alpha = 0.8f)),
-                    modifier = Modifier
-                        .clickable(onClick = onOpenCyberOps)
-                        .testTag("open_cyber_ops_button")
-                ) {
-                    Text(
-                        text = "CYBER OPS",
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.Bold,
-                        color = Color(0xFF00FFCC),
-                        maxLines = 1,
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 14.dp)
-                    )
-                }
                 Surface(
                     shape = RoundedCornerShape(10.dp),
                     color = JarvisRose.copy(alpha = 0.16f),
@@ -628,7 +594,7 @@ fun ChatScreen(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(MaterialTheme.colorScheme.background.copy(alpha = 0.94f))
-                .then(if (isImeVisible) Modifier.navigationBarsPadding() else Modifier)
+                .navigationBarsPadding()
                 .padding(horizontal = 12.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -814,6 +780,7 @@ private fun ChatMessageBubble(
                 Text(
                     text = message.content,
                     style = MaterialTheme.typography.bodyMedium,
+                    textAlign = if (message.content.any { it in '\u0600'..'\u06FF' }) TextAlign.End else TextAlign.Start,
                     color = MaterialTheme.colorScheme.onSurface
                 )
 

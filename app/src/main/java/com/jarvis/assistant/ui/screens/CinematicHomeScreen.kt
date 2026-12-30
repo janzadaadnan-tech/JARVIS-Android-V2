@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -92,7 +93,7 @@ fun CinematicHomeScreen(
     BoxWithConstraints(
         modifier = modifier.fillMaxSize().background(
             Brush.verticalGradient(listOf(Color(0xFF061A36), HudNavy, Color(0xFF010611)))
-        ).padding(horizontal = 9.dp, vertical = 7.dp).testTag("cinematic_home_root")
+        ).navigationBarsPadding().padding(horizontal = 9.dp, vertical = 7.dp).testTag("cinematic_home_root")
     ) {
         Canvas(Modifier.fillMaxSize()) {
             val step = 28.dp.toPx()
@@ -128,8 +129,8 @@ fun CinematicHomeScreen(
                     }
                     Spacer(Modifier.height(8.dp))
                     HudPanel(Modifier.fillMaxWidth(), "LIVE STATUS", status) {
-                        listOf("Listening", "Thinking", "Processing").forEachIndexed { index, label ->
-                            val active = when(index) { 0 -> state.isListening; 1 -> state.isProcessing; else -> state.isProcessing || state.isSpeaking }
+                        listOf("Listening", "Thinking", "Speaking").forEachIndexed { index, label ->
+                            val active = when(index) { 0 -> state.isListening; 1 -> state.isProcessing; else -> state.isSpeaking || state.isSynthesizingVoice }
                             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(vertical = 2.dp)) {
                                 Box(Modifier.size(6.dp).clip(CircleShape).background(if(active) HudCyan else Color(0xFF38617A)))
                                 Text(label, color = if(active) Color.White else Color(0xFF9CC5DC), fontSize = 8.sp, maxLines = 1)
@@ -212,7 +213,7 @@ private fun Header(state: JarvisUiState, onSettings: () -> Unit, onApps: () -> U
         }
         Column(horizontalAlignment = Alignment.End) {
             Text(if(state.backendReachable) "● Online" else "● Offline", color = if(state.backendReachable) Color(0xFF52F58D) else Color(0xFFFFA34B), fontWeight = FontWeight.Bold, fontSize = 12.sp)
-            Text("Ready to help", color = Color(0xFFD7ECFA), fontSize = 9.sp)
+            Text("CINEMATIC AI CORE", color = Color(0xFFD7ECFA), fontSize = 9.sp)
         }
         Icon(Icons.Filled.Settings, "Settings", tint = HudCyan, modifier = Modifier.padding(start = 10.dp).size(25.dp).clickable(onClick = onSettings))
         Icon(Icons.Filled.Apps, "Apps", tint = HudCyan, modifier = Modifier.padding(start = 10.dp).size(25.dp).clickable(onClick = onApps))

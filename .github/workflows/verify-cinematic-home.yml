@@ -5,6 +5,7 @@ on:
     branches:
       - feature/cinematic-hologram-home
       - fix/fullscreen-cinematic-home-hud
+      - feature/cinematic-blue-hud-unification
   pull_request:
     branches:
       - main
