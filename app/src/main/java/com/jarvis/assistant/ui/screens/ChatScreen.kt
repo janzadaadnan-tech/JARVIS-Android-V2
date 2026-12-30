@@ -350,7 +350,7 @@ fun ChatScreen(
                         contentPadding = 8.dp
                     ) {
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            // Immersive center stage: all head geometry, particles and HUD rings are rendered live by OpenGL ES.
+                            // Immersive center stage: holographic face with live Compose effects.
                             BoxWithConstraints(
                                 modifier = Modifier
                                     .fillMaxWidth()

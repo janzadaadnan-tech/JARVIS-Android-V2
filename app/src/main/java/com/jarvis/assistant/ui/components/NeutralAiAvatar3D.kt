@@ -1,29 +1,57 @@
 package com.jarvis.assistant.ui.components
 
-import android.graphics.PixelFormat
-import android.opengl.GLES20
-import android.opengl.GLSurfaceView
-import android.opengl.Matrix
+import android.graphics.BitmapFactory
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.graphics.drawscope.withTransform
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.viewinterop.AndroidView
-import java.nio.ByteBuffer
-import java.nio.ByteOrder
-import java.nio.FloatBuffer
-import javax.microedition.khronos.egl.EGLConfig
-import javax.microedition.khronos.opengles.GL10
 import kotlin.math.PI
 import kotlin.math.cos
+import kotlin.math.min
 import kotlin.math.sin
 
+/** Replace this file (same framing, transparent PNG) to change the face. */
+const val JARVIS_FACE_ASSET = "jarvis_face.png"
+
+// Landmarks are expressed in the coordinate space of the 640x840 face artwork.
+private const val ART_W = 640f
+private const val ART_H = 840f
+
+private val Cyan = Color(0xFF16DFFF)
+private val Blue = Color(0xFF087DFF)
+private val Ice = Color(0xFFB8F4FF)
+private val Cavity = Color(0xFF020E28)
+
 /**
- * Procedural, real-time OpenGL ES 2.0 holographic AI head.
- *
- * All geometry is generated in code at runtime: no portrait bitmap, downloaded model,
- * CDN, external asset, or native 3D dependency is required.
+ * Holographic AI face: the bundled portrait with live eyelids, mouth, scanlines,
+ * particles, HUD rings and pedestal. Draws with a transparent background.
  */
 @Composable
 fun NeutralAiAvatar3D(
@@ -35,341 +63,234 @@ fun NeutralAiAvatar3D(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
-    val renderer = remember { HolographicHeadRenderer() }
-    AndroidView(
-        modifier = modifier.clickable(onClick = onClick),
-        factory = {
-            GLSurfaceView(context).apply {
-                setEGLContextClientVersion(2)
-                setEGLConfigChooser(8, 8, 8, 8, 16, 0)
-                holder.setFormat(PixelFormat.TRANSLUCENT)
-                setPreserveEGLContextOnPause(true)
-                setRenderer(renderer)
-                renderMode = GLSurfaceView.RENDERMODE_CONTINUOUSLY
-                setZOrderOnTop(false)
-            }
-        },
-        update = { renderer.setState(isListening, isThinking, isSpeaking, audioLevel) }
+    val face: ImageBitmap? = remember {
+        runCatching {
+            context.assets.open(JARVIS_FACE_ASSET).use { BitmapFactory.decodeStream(it) }?.asImageBitmap()
+        }.getOrNull()
+    }
+    val state by rememberUpdatedState(AvatarMotion.state(isListening, isThinking, isSpeaking))
+    val level by rememberUpdatedState(audioLevel.coerceIn(0f, 1f))
+
+    // Both values are read only while drawing, so frames redraw without recomposing.
+    var time by remember { mutableFloatStateOf(0f) }
+    var ringAngle by remember { mutableFloatStateOf(0f) }
+    LaunchedEffect(Unit) {
+        var last = withFrameNanos { it }
+        while (true) {
+            val now = withFrameNanos { it }
+            val delta = ((now - last) / 1_000_000_000f).coerceIn(0f, 0.1f)
+            last = now
+            time += delta
+            ringAngle = (ringAngle + delta * AvatarMotion.ringSpeed(state)) % 3600f
+        }
+    }
+
+    Box(
+        modifier.clickable(
+            interactionSource = remember { MutableInteractionSource() },
+            indication = null, // a ripple would paint a rectangle behind the hologram
+            onClickLabel = "Talk to JARVIS",
+            onClick = onClick
+        )
+    ) {
+        Canvas(Modifier.fillMaxSize()) {
+            val frame = faceFrame()
+            val pulse = pulseFor(state, time, level)
+            drawAura(frame, pulse)
+            drawRings(frame, ringAngle, pulse)
+            drawPedestal(frame, ringAngle, pulse)
+        }
+        // Offscreen layer so scanlines and tint touch only the face pixels.
+        Canvas(Modifier.fillMaxSize().graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)) {
+            if (face != null) drawFace(face, faceFrame(), time, state, level)
+        }
+        Canvas(Modifier.fillMaxSize()) {
+            drawParticles(faceFrame(), time, state)
+        }
+    }
+}
+
+private fun pulseFor(state: AvatarState, time: Float, level: Float): Float = when (state) {
+    AvatarState.IDLE -> 0.35f + 0.08f * sin(time * 1.6f)
+    AvatarState.LISTENING -> 0.80f + 0.12f * sin(time * 6f) + 0.08f * level
+    AvatarState.THINKING -> 0.55f + 0.15f * sin(time * 4f)
+    AvatarState.SPEAKING -> 0.55f + 0.40f * AvatarMotion.mouthOpen(time, state)
+}
+
+/** Where the artwork sits: aspect preserved, leaving room for the pedestal. */
+private fun DrawScope.faceFrame(): Rect {
+    val width = min(size.width * 0.78f, size.height * 0.88f * ART_W / ART_H)
+    val height = width * ART_H / ART_W
+    val left = (size.width - width) / 2f
+    val top = (size.height * 0.94f - height).coerceAtLeast(0f) / 2f
+    return Rect(left, top, left + width, top + height)
+}
+
+private fun DrawScope.drawAura(frame: Rect, pulse: Float) {
+    val center = Offset(frame.center.x, frame.top + frame.height * 0.45f)
+    val radius = frame.width * 0.72f
+    drawCircle(
+        Brush.radialGradient(
+            listOf(Blue.copy(alpha = 0.34f * pulse), Color.Transparent),
+            center = center,
+            radius = radius
+        ),
+        radius = radius,
+        center = center
     )
 }
 
-private class HolographicHeadRenderer : GLSurfaceView.Renderer {
-    @Volatile private var listening = false
-    @Volatile private var thinking = false
-    @Volatile private var speaking = false
-    @Volatile private var audio = 0f
+private fun DrawScope.drawRings(frame: Rect, angle: Float, pulse: Float) {
+    val center = Offset(frame.center.x, frame.top + frame.height * 0.45f)
+    val base = min(frame.width * 0.62f, size.width * 0.48f)
+    fun arc(radius: Float, start: Float, sweep: Float, stroke: Float, alpha: Float, color: Color = Cyan) {
+        drawArc(
+            color.copy(alpha = alpha.coerceIn(0f, 1f)),
+            start, sweep, false,
+            topLeft = Offset(center.x - radius, center.y - radius),
+            size = Size(radius * 2, radius * 2),
+            style = Stroke(stroke, cap = StrokeCap.Round)
+        )
+    }
+    val unit = frame.width / ART_W
+    arc(base, 0f, 360f, 1.5f * unit, 0.22f)
+    arc(base * 0.90f, 0f, 360f, 1f * unit, 0.16f)
+    repeat(2) { arc(base, angle + it * 180f, 70f, 6f * unit, 0.35f + 0.6f * pulse) }
+    repeat(3) { arc(base * 0.90f, -angle * 1.4f + it * 120f, 38f, 3f * unit, 0.30f + 0.5f * pulse, Blue) }
+    repeat(36) { arc(base * 1.08f, angle * 0.4f + it * 10f, 2f, 7f * unit, 0.18f + 0.3f * pulse) }
+}
 
-    private var program = 0
-    private var projection = FloatArray(16)
-    private var view = FloatArray(16)
-    private val viewProjection = FloatArray(16)
-    private val model = FloatArray(16)
-    private val mvp = FloatArray(16)
-    private val startedAt = System.nanoTime()
+private fun DrawScope.drawPedestal(frame: Rect, angle: Float, pulse: Float) {
+    val center = Offset(frame.center.x, frame.bottom - frame.height * 0.01f)
+    val unit = frame.width / ART_W
+    fun oval(scale: Float) = Rect(
+        center.x - frame.width * 0.46f * scale, center.y - frame.width * 0.075f * scale,
+        center.x + frame.width * 0.46f * scale, center.y + frame.width * 0.075f * scale
+    )
+    val glow = oval(1f)
+    drawOval(
+        Brush.radialGradient(listOf(Cyan.copy(alpha = 0.55f * pulse), Color.Transparent), center, glow.width / 2),
+        glow.topLeft, glow.size
+    )
+    listOf(1f, 0.74f, 0.46f).forEachIndexed { index, scale ->
+        val rect = oval(scale)
+        drawOval(Cyan.copy(alpha = 0.28f), rect.topLeft, rect.size, style = Stroke(1.5f * unit))
+        val direction = if (index % 2 == 0) 1f else -1f
+        drawArc(
+            Ice.copy(alpha = (0.35f + 0.6f * pulse).coerceAtMost(1f)),
+            angle * direction * 1.6f + index * 90f, 80f, false,
+            rect.topLeft, rect.size, style = Stroke(3.5f * unit, cap = StrokeCap.Round)
+        )
+    }
+}
 
-    private val sphere = makeSphere(34, 24)
-    private val sphereCount = 34 * 24 * 6
-    private val faceMesh = makeFaceMesh(72, 56)
-    private val faceVertexCount = 72 * 56 * 6
-    private val orbit = makeCircle(112)
-    private val orbitCount = 112
-    private val particles = makeParticles(96)
-    private val particleCount = 96
+private fun DrawScope.drawFace(face: ImageBitmap, frame: Rect, time: Float, state: AvatarState, level: Float) {
+    val bob = sin(time * 1.25f) * frame.height * 0.008f
+    val breathe = 1f + 0.008f * sin(time * 1.25f + 0.8f)
+    val tilt = if (state == AvatarState.THINKING) sin(time * 1.8f) * 1.8f else sin(time * 0.55f) * 0.7f
+    val scale = frame.width / ART_W
 
-    fun setState(isListening: Boolean, isThinking: Boolean, isSpeaking: Boolean, audioLevel: Float) {
-        listening = isListening
-        thinking = isThinking
-        speaking = isSpeaking
-        audio = audioLevel.coerceIn(0f, 1f)
+    withTransform({
+        translate(0f, bob)
+        rotate(tilt, Offset(frame.center.x, frame.bottom))
+        scale(breathe, breathe, Offset(frame.center.x, frame.bottom))
+        translate(frame.left, frame.top)
+        scale(scale, scale, Offset.Zero)
+    }) {
+        drawArtwork(face)
+        drawMouth(face, AvatarMotion.mouthOpen(time, state))
+        val eyes = AvatarMotion.eyeOpenness(time)
+        drawEye(Offset(221f, 362f), eyes)
+        drawEye(Offset(410f, 361f), eyes)
     }
 
-    override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
-        GLES20.glClearColor(0f, 0f, 0f, 0f)
-        GLES20.glEnable(GLES20.GL_DEPTH_TEST)
-        GLES20.glEnable(GLES20.GL_BLEND)
-        GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA)
-
-        val vertex = """
-            uniform mat4 uMvp;
-            uniform mat4 uModel;
-            attribute vec3 aPosition;
-            attribute vec3 aNormal;
-            uniform float uPointSize;
-            varying vec3 vNormal;
-            varying vec3 vPosition;
-            void main() {
-                vec4 world = uModel * vec4(aPosition, 1.0);
-                vPosition = world.xyz;
-                vNormal = normalize(mat3(uModel) * aNormal);
-                gl_Position = uMvp * vec4(aPosition, 1.0);
-                gl_PointSize = uPointSize;
-            }
-        """.trimIndent()
-        val fragment = """
-            precision mediump float;
-            uniform vec4 uColor;
-            uniform float uGlow;
-            varying vec3 vNormal;
-            varying vec3 vPosition;
-            void main() {
-                vec3 n = normalize(vNormal);
-                vec3 light = normalize(vec3(-0.35, 0.55, 1.0));
-                float diffuse = 0.34 + 0.66 * max(dot(n, light), 0.0);
-                float rim = pow(1.0 - max(dot(n, vec3(0.0, 0.0, 1.0)), 0.0), 2.0);
-                float scan = 0.92 + 0.08 * sin(vPosition.y * 95.0);
-                vec3 lit = uColor.rgb * (diffuse * scan + rim * uGlow);
-                gl_FragColor = vec4(lit, uColor.a);
-            }
-        """.trimIndent()
-        val vs = compileShader(GLES20.GL_VERTEX_SHADER, vertex)
-        val fs = compileShader(GLES20.GL_FRAGMENT_SHADER, fragment)
-        program = GLES20.glCreateProgram().also {
-            GLES20.glAttachShader(it, vs)
-            GLES20.glAttachShader(it, fs)
-            GLES20.glLinkProgram(it)
-        }
+    // Moving scanlines plus a sweep bar, clipped to face pixels by SrcAtop.
+    val spacing = 9f * scale
+    var y = frame.top - spacing + (time * spacing * 1.4f) % spacing
+    while (y < frame.bottom + spacing) {
+        drawLine(Cavity.copy(alpha = 0.22f), Offset(0f, y), Offset(size.width, y), 2f * scale, blendMode = BlendMode.SrcAtop)
+        y += spacing
     }
-
-    override fun onSurfaceChanged(gl: GL10?, width: Int, height: Int) {
-        GLES20.glViewport(0, 0, width, height)
-        Matrix.perspectiveM(projection, 0, 34f, width.toFloat() / height.coerceAtLeast(1), 0.1f, 30f)
-        Matrix.setLookAtM(view, 0, 0f, 0.05f, 5.6f, 0f, -0.05f, 0f, 0f, 1f, 0f)
-        Matrix.multiplyMM(viewProjection, 0, projection, 0, view, 0)
+    val sweepSpeed = if (state == AvatarState.THINKING) 0.85f else 0.22f
+    val sweepY = frame.top + frame.height * ((time * sweepSpeed) % 1f)
+    val band = frame.height * 0.07f
+    drawRect(
+        Brush.verticalGradient(listOf(Color.Transparent, Ice.copy(alpha = 0.35f), Color.Transparent), sweepY - band, sweepY + band),
+        Offset(0f, sweepY - band), Size(size.width, band * 2), blendMode = BlendMode.SrcAtop
+    )
+    if (state == AvatarState.LISTENING) {
+        val flash = 0.10f + 0.07f * sin(time * 6f) + 0.05f * level
+        drawRect(Cyan.copy(alpha = flash.coerceIn(0f, 1f)), blendMode = BlendMode.SrcAtop)
     }
+}
 
-    override fun onDrawFrame(gl: GL10?) {
-        GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT or GLES20.GL_DEPTH_BUFFER_BIT)
-        if (program == 0) return
-        GLES20.glUseProgram(program)
-
-        val t = (System.nanoTime() - startedAt) / 1_000_000_000f
-        val pulse = when {
-            listening -> 0.30f + 0.14f * (0.5f + 0.5f * sin(t * 5.0f))
-            thinking -> 0.70f
-            speaking -> 0.50f + audio * 0.30f
-            else -> 0.22f + 0.06f * sin(t * 1.6f)
-        }
-        val cyan = when {
-            listening -> floatArrayOf(0.12f, 1.0f, 0.72f, 0.96f)
-            thinking -> floatArrayOf(1.0f, 0.62f, 0.12f, 0.96f)
-            else -> floatArrayOf(0.08f, 0.78f, 1.0f, 0.96f)
-        }
-        val ice = when {
-            listening -> floatArrayOf(0.52f, 1.0f, 0.84f, 0.94f)
-            thinking -> floatArrayOf(1.0f, 0.82f, 0.42f, 0.94f)
-            else -> floatArrayOf(0.30f, 0.88f, 1.0f, 0.92f)
-        }
-        val deep = floatArrayOf(0.015f, 0.20f, 0.34f, 0.95f)
-        val bob = sin(t * 1.15f) * 0.035f
-        val yaw = sin(t * if (listening) 0.85f else 0.32f) * if (thinking) 0.13f else 0.045f
-        val pitch = if (thinking) 0.09f * sin(t * 2.2f) else 0.018f * sin(t)
-
-        // Soft, layered holographic aura behind the head.
-        drawSphere(0f, 0.08f, -0.52f, 1.32f, 1.55f, 0.12f, deep, 0.8f)
-        drawSphere(0f, 0.08f, -0.44f, 1.08f, 1.34f, 0.10f, cyan, 0.18f)
-
-        // Floating head assembly: slight state-reactive yaw, pitch and breathing.
-        Matrix.setIdentityM(model, 0)
-        Matrix.translateM(model, 0, 0f, bob, 0f)
-        Matrix.rotateM(model, 0, yaw * 57.2958f, 0f, 1f, 0f)
-        Matrix.rotateM(model, 0, pitch * 57.2958f, 1f, 0f, 0f)
-        drawHead(model, t, pulse, cyan, ice)
-
-        // Three orbital rings, with separate axes and counter-rotation.
-        drawOrbit(0f, 0.08f, -0.02f, 1.42f, 0.015f, 0f, t * 19f, cyan, pulse)
-        drawOrbit(0f, 0.08f, 0.03f, 1.28f, 0.012f, 68f, -t * 27f, ice, pulse)
-        drawOrbit(0f, 0.08f, 0.06f, 1.52f, 0.010f, 112f, t * if (thinking) 72f else 11f, cyan, pulse * 0.8f)
-
-        // Glowing circular pedestal beneath the floating head.
-        drawOrbit(0f, -1.48f, 0f, 0.92f, 0.020f, 0f, t * 24f, cyan, pulse)
-        drawOrbit(0f, -1.53f, 0f, 0.72f, 0.014f, 0f, -t * 35f, ice, pulse)
-        drawSphere(0f, -1.60f, 0f, 0.78f, 0.055f, 0.45f, deep, 0.8f)
-
-        // Deterministic floating particles orbiting the hologram.
-        Matrix.setIdentityM(model, 0)
-        Matrix.translateM(model, 0, 0f, 0.0f, -0.05f)
-        Matrix.rotateM(model, 0, t * if (thinking) 22f else 8f, 0f, 1f, 0f)
-        drawGeometry(particles, particleCount, GLES20.GL_POINTS, model, cyan, pulse, 4.0f)
+private fun DrawScope.drawArtwork(face: ImageBitmap) {
+    // Scales any replacement artwork into the 640x840 landmark space.
+    withTransform({ scale(ART_W / face.width, ART_H / face.height, Offset.Zero) }) {
+        drawImage(face)
     }
+}
 
-    private fun drawHead(parent: FloatArray, t: Float, glow: Float, cyan: FloatArray, ice: FloatArray) {
-        val steel = floatArrayOf(0.08f, 0.34f, 0.49f, 0.72f)
-        val shadow = floatArrayOf(0.008f, 0.045f, 0.085f, 0.88f)
-        val mouth = if (speaking) 0.045f + audio * 0.18f + 0.035f * (0.5f + 0.5f * sin(t * 11f)) else 0.018f
-        // Natural periodic blink: a short close/open envelope, with a longer
-        // pause between blinks so the hologram never looks mechanically frozen.
-        val blinkPhase = (t % 4.7f)
-        val blink = when {
-            blinkPhase < 0.10f -> blinkPhase / 0.10f
-            blinkPhase < 0.20f -> (0.20f - blinkPhase) / 0.10f
-            else -> 0f
-        }.coerceIn(0f, 1f)
-        val eyeOpen = 1f - blink * 0.94f
-        val jawMotion = if (speaking) mouth * 0.72f else 0.004f * sin(t * 1.4f)
-        drawGeometry(faceMesh, faceVertexCount, GLES20.GL_TRIANGLES, parent, steel, glow, 1f)
-
-        fun part(x: Float, y: Float, z: Float, sx: Float, sy: Float, sz: Float, color: FloatArray, shine: Float = 0.55f) {
-            val local = FloatArray(16)
-            Matrix.setIdentityM(local, 0)
-            Matrix.translateM(local, 0, x, y, z)
-            Matrix.multiplyMM(model, 0, parent, 0, local, 0)
-            Matrix.scaleM(model, 0, sx, sy, sz)
-            drawGeometry(sphere, sphereCount, GLES20.GL_TRIANGLES, model, color, shine, 1f)
-        }
-
-        // Facial landmarks layered over a continuous cranium-to-jaw mesh.
-        part(-0.31f, 0.20f, 0.475f, 0.205f, 0.105f * (0.35f + 0.65f * eyeOpen), 0.075f, shadow, 0.3f)
-        part(0.31f, 0.20f, 0.475f, 0.205f, 0.105f * (0.35f + 0.65f * eyeOpen), 0.075f, shadow, 0.3f)
-        part(-0.31f, 0.20f, 0.535f, 0.112f, 0.035f * eyeOpen, 0.030f, ice, glow)
-        part(0.31f, 0.20f, 0.535f, 0.112f, 0.035f * eyeOpen, 0.030f, ice, glow)
-        part(-0.31f, 0.34f, 0.48f, 0.23f, 0.052f, 0.065f, steel)
-        part(0.31f, 0.34f, 0.48f, 0.23f, 0.052f, 0.065f, steel)
-        part(0f, 0.00f, 0.535f, 0.105f, 0.28f, 0.12f, steel)
-        part(0f, -0.19f, 0.585f, 0.14f, 0.075f, 0.095f, ice, 0.38f)
-        part(-0.48f, -0.12f, 0.31f, 0.13f, 0.20f, 0.08f, cyan, 0.25f)
-        part(0.48f, -0.12f, 0.31f, 0.13f, 0.20f, 0.08f, cyan, 0.25f)
-        part(0f, -0.45f, 0.49f, 0.19f, mouth, 0.035f, shadow, 0.2f)
-        part(0f, -0.51f - mouth * 0.32f, 0.515f, 0.17f, 0.025f + (if (speaking) audio * 0.025f else 0f), 0.03f, cyan, glow)
-        // The lower facial plate follows the speech envelope to suggest jaw motion.
-        part(0f, -0.62f - jawMotion, 0.47f, 0.22f, 0.105f + jawMotion, 0.075f, steel, 0.62f)
-        part(0f, -0.88f, -0.02f, 0.34f, 0.27f, 0.34f, steel, 0.65f)
-        part(0f, -1.12f, -0.08f, 0.75f, 0.22f, 0.35f, shadow, 0.4f)
+/** Drops the lower lip and chin, and fills the gap with a dark lens between the lips. */
+private fun DrawScope.drawMouth(face: ImageBitmap, open: Float) {
+    if (open <= 0f) return
+    val drop = open * 14f
+    val jaw = Path().apply {
+        moveTo(254f, 557f + drop)
+        lineTo(318f, 562f + drop)
+        lineTo(384f, 557f + drop)
+        lineTo(418f, 598f + drop)
+        lineTo(392f, 646f + drop)
+        lineTo(318f, 676f + drop)
+        lineTo(244f, 646f + drop)
+        lineTo(218f, 598f + drop)
+        close()
     }
-
-    private fun drawSphere(x: Float, y: Float, z: Float, sx: Float, sy: Float, sz: Float, color: FloatArray, glow: Float) {
-        Matrix.setIdentityM(model, 0)
-        Matrix.translateM(model, 0, x, y, z)
-        Matrix.scaleM(model, 0, sx, sy, sz)
-        drawGeometry(sphere, sphereCount, GLES20.GL_TRIANGLES, model, color, glow, 1f)
+    clipPath(jaw) {
+        withTransform({ translate(0f, drop) }) { drawArtwork(face) }
     }
-
-    private fun drawOrbit(x: Float, y: Float, z: Float, radius: Float, width: Float,
-                          tilt: Float, rotation: Float, color: FloatArray, glow: Float) {
-        Matrix.setIdentityM(model, 0)
-        Matrix.translateM(model, 0, x, y, z)
-        Matrix.rotateM(model, 0, tilt, 1f, 0f, 0f)
-        Matrix.rotateM(model, 0, rotation, 0f, 1f, 0f)
-        Matrix.scaleM(model, 0, radius, radius, radius)
-        drawGeometry(orbit, orbitCount, GLES20.GL_LINE_LOOP, model, color, glow, 1f)
+    val lips = Path().apply {
+        moveTo(256f, 556f)
+        quadraticTo(318f, 556f, 382f, 556f)
+        quadraticTo(318f, 562f + drop * 2f, 256f, 556f)
+        close()
     }
+    drawPath(lips, Cavity.copy(alpha = 0.92f))
+    drawPath(lips, Cyan.copy(alpha = 0.75f), style = Stroke(2.5f))
+}
 
-    private fun drawGeometry(buffer: FloatBuffer, count: Int, mode: Int, transform: FloatArray,
-                             color: FloatArray, glow: Float, pointSize: Float) {
-        Matrix.multiplyMM(mvp, 0, viewProjection, 0, transform, 0)
-        GLES20.glUniformMatrix4fv(GLES20.glGetUniformLocation(program, "uMvp"), 1, false, mvp, 0)
-        GLES20.glUniformMatrix4fv(GLES20.glGetUniformLocation(program, "uModel"), 1, false, transform, 0)
-        GLES20.glUniform4f(GLES20.glGetUniformLocation(program, "uColor"), color[0], color[1], color[2], color[3])
-        GLES20.glUniform1f(GLES20.glGetUniformLocation(program, "uGlow"), glow)
-        GLES20.glUniform1f(GLES20.glGetUniformLocation(program, "uPointSize"), pointSize)
-
-        val position = GLES20.glGetAttribLocation(program, "aPosition")
-        val normal = GLES20.glGetAttribLocation(program, "aNormal")
-        buffer.position(0)
-        GLES20.glEnableVertexAttribArray(position)
-        GLES20.glVertexAttribPointer(position, 3, GLES20.GL_FLOAT, false, 6 * 4, buffer)
-        buffer.position(3)
-        GLES20.glEnableVertexAttribArray(normal)
-        GLES20.glVertexAttribPointer(normal, 3, GLES20.GL_FLOAT, false, 6 * 4, buffer)
-        buffer.position(0)
-        GLES20.glDrawArrays(mode, 0, count)
-        GLES20.glDisableVertexAttribArray(position)
-        GLES20.glDisableVertexAttribArray(normal)
+/** The artwork has closed lids; an open eye is drawn over them and shrinks away to blink. */
+private fun DrawScope.drawEye(center: Offset, open: Float) {
+    if (open < 0.05f) return
+    val halfWidth = 44f
+    val height = 15f * open
+    val corners = center.y + 2f
+    val shape = Path().apply {
+        moveTo(center.x - halfWidth, corners)
+        quadraticTo(center.x, center.y - height * 1.7f, center.x + halfWidth, corners)
+        quadraticTo(center.x, center.y + height * 1.25f, center.x - halfWidth, corners)
+        close()
     }
-
-    private fun compileShader(type: Int, source: String): Int {
-        val shader = GLES20.glCreateShader(type)
-        GLES20.glShaderSource(shader, source)
-        GLES20.glCompileShader(shader)
-        val status = IntArray(1)
-        GLES20.glGetShaderiv(shader, GLES20.GL_COMPILE_STATUS, status, 0)
-        check(status[0] == GLES20.GL_TRUE) { GLES20.glGetShaderInfoLog(shader) }
-        return shader
+    clipPath(shape) {
+        drawPath(shape, Color(0xFF03163A))
+        drawCircle(Color(0xFF0A8CEB), 15f, center)
+        drawCircle(Color(0xFF1ECDFF), 11f, center)
+        drawCircle(Color(0xFF031E46), 5.5f, center)
+        drawCircle(Ice, 2.8f, center + Offset(-3.5f, -4.5f))
     }
+    drawPath(shape, Color(0xFF6EEBFF).copy(alpha = 0.9f), style = Stroke(2.2f))
+}
 
-    companion object {
-        private fun buffer(values: List<Float>): FloatBuffer =
-            ByteBuffer.allocateDirect(values.size * 4).order(ByteOrder.nativeOrder()).asFloatBuffer()
-                .apply { values.forEach { put(it) }; position(0) }
-
-        private fun makeFaceMesh(rings: Int, segments: Int): FloatBuffer {
-            val vertices = ArrayList<Float>(rings * segments * 36)
-            fun profile(y: Float): Pair<Float, Float> {
-                val width = when {
-                    y > 0.35f -> 0.70f - (y - 0.35f) * 0.10f
-                    y > -0.30f -> 0.70f + (y + 0.30f) * 0.035f
-                    else -> 0.72f - ((-0.30f - y) / 0.80f).coerceIn(0f, 1f) * 0.42f
-                }
-                val depth = 0.48f * kotlin.math.sqrt((1f - y * y * 0.72f).coerceAtLeast(0.12f))
-                return width.coerceAtLeast(0.06f) to depth
-            }
-            fun vertex(y: Float, angle: Float): FloatArray {
-                val (rx, rz) = profile(y)
-                val sn = sin(angle); val cs = cos(angle)
-                val nx = sn * 0.72f; val ny = y * 0.68f; val nz = cs
-                val len = kotlin.math.sqrt(nx*nx + ny*ny + nz*nz).coerceAtLeast(0.001f)
-                return floatArrayOf(rx*sn, y, rz*cs, nx/len, ny/len, nz/len)
-            }
-            for (r in 0 until rings) {
-                val y0 = -1.08f + 2.16f * r / rings
-                val y1 = -1.08f + 2.16f * (r + 1) / rings
-                for (s in 0 until segments) {
-                    val a0 = (2f * PI.toFloat() * s) / segments
-                    val a1 = (2f * PI.toFloat() * (s + 1)) / segments
-                    val v00 = vertex(y0, a0); val v01 = vertex(y0, a1)
-                    val v10 = vertex(y1, a0); val v11 = vertex(y1, a1)
-                    vertices.addAll(v00.toList()); vertices.addAll(v10.toList()); vertices.addAll(v01.toList())
-                    vertices.addAll(v01.toList()); vertices.addAll(v10.toList()); vertices.addAll(v11.toList())
-                }
-            }
-            return ByteBuffer.allocateDirect(vertices.size * 4).order(ByteOrder.nativeOrder())
-                .asFloatBuffer().apply { put(vertices.toFloatArray()); position(0) }
-        }
-
-        private fun makeSphere(stacks: Int, slices: Int): FloatBuffer {
-            val out = ArrayList<Float>(stacks * slices * 36)
-            fun vertex(phi: Float, theta: Float): FloatArray {
-                val x = cos(phi) * sin(theta)
-                val y = sin(phi)
-                val z = cos(phi) * cos(theta)
-                return floatArrayOf(x, y, z, x, y, z)
-            }
-            for (i in 0 until stacks) {
-                val p0 = -PI.toFloat() / 2f + PI.toFloat() * i / stacks
-                val p1 = -PI.toFloat() / 2f + PI.toFloat() * (i + 1) / stacks
-                for (j in 0 until slices) {
-                    val t0 = 2f * PI.toFloat() * j / slices
-                    val t1 = 2f * PI.toFloat() * (j + 1) / slices
-                    val a = vertex(p0, t0); val b = vertex(p1, t0)
-                    val c = vertex(p1, t1); val d = vertex(p0, t1)
-                    for (v in arrayOf(a, b, c, a, c, d)) for (f in v) out.add(f)
-                }
-            }
-            return buffer(out)
-        }
-
-        private fun makeCircle(segments: Int): FloatBuffer {
-            val out = ArrayList<Float>(segments * 6)
-            repeat(segments) { i ->
-                val a = 2f * PI.toFloat() * i / segments
-                val x = cos(a); val y = sin(a)
-                out.add(x); out.add(y); out.add(0f)
-                out.add(0f); out.add(0f); out.add(1f)
-            }
-            return buffer(out)
-        }
-
-        private fun makeParticles(count: Int): FloatBuffer {
-            val out = ArrayList<Float>(count * 6)
-            repeat(count) { i ->
-                val a = i * 2.3999632f
-                val y = ((i % 17) / 8.5f - 1f) * 1.55f
-                val radius = 1.05f + (i % 7) * 0.075f
-                val x = cos(a) * radius
-                val z = sin(a) * radius - 0.18f
-                out.add(x); out.add(y); out.add(z)
-                out.add(0f); out.add(0f); out.add(1f)
-            }
-            return buffer(out)
-        }
+private fun DrawScope.drawParticles(frame: Rect, time: Float, state: AvatarState) {
+    val speed = if (state == AvatarState.THINKING) 0.16f else 0.055f
+    val unit = frame.width / ART_W
+    repeat(44) { i ->
+        val rise = (i * 0.6180339f + time * speed * (0.6f + (i % 5) * 0.15f)) % 1f
+        val angle = i * 2.3999632f + time * 0.15f
+        val spread = frame.width * (0.40f + (i % 7) * 0.035f)
+        val x = frame.center.x + cos(angle) * spread
+        val y = frame.bottom - rise * frame.height
+        val fade = sin(rise * PI.toFloat()).coerceIn(0f, 1f)
+        drawCircle(Cyan.copy(alpha = 0.75f * fade), (1.6f + (i % 3)) * unit * 1.4f, Offset(x, y))
     }
 }
