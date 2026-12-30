@@ -30,6 +30,9 @@ class AvatarMotionTest {
         val samples = (0..100).map { AvatarMotion.mouthOpen(it * 0.02f, AvatarState.SPEAKING) }
         assertTrue(samples.all { it in 0f..1f })
         assertTrue(samples.maxOrNull()!! - samples.minOrNull()!! > 0.5f)
+        assertTrue(AvatarMotion.mouthOpen(0.5f, AvatarState.SPEAKING, 1f) >
+            AvatarMotion.mouthOpen(0.5f, AvatarState.SPEAKING, 0f))
+        assertEquals(0f, AvatarMotion.mouthOpen(0.5f, AvatarState.LISTENING, 1f), 0f)
     }
 
     @Test

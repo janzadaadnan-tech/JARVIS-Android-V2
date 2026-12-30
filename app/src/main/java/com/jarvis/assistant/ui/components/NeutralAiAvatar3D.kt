@@ -114,7 +114,7 @@ private fun pulseFor(state: AvatarState, time: Float, level: Float): Float = whe
     AvatarState.IDLE -> 0.35f + 0.08f * sin(time * 1.6f)
     AvatarState.LISTENING -> 0.80f + 0.12f * sin(time * 6f) + 0.08f * level
     AvatarState.THINKING -> 0.55f + 0.15f * sin(time * 4f)
-    AvatarState.SPEAKING -> 0.55f + 0.40f * AvatarMotion.mouthOpen(time, state)
+    AvatarState.SPEAKING -> 0.55f + 0.40f * AvatarMotion.mouthOpen(time, state, level)
 }
 
 /** Where the artwork sits: aspect preserved, leaving room for the pedestal. */
