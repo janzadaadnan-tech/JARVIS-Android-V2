@@ -217,7 +217,7 @@ test("streaming chat reports the actual selected provider and completion metadat
     const streamText = await response.text();
     assert.equal(response.status, 200);
     assert.match(streamText, /"provider":"groq"/);
-    assert.match(streamText, /"routeReason":"fast conversational or routine task"/);
+    assert.match(streamText, /"routeReason":"Groq is the only configured chat provider"/);
     assert.match(streamText, /"done":true/);
     assert.match(streamText, /"reply":"Hello from Groq\."/);
   } finally {
