@@ -41,25 +41,6 @@ class JarvisAgentService : Service() {
 
     override fun onCreate() {
         super.onCreate()
-        createChannel()
-        val open = PendingIntent.getActivity(
-            this, 8201, JarvisQuickAccess.buildLaunchIntent(this, JarvisQuickAccess.ACTION_VOICE_LISTEN),
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-        val stop = PendingIntent.getService(
-            this, 8202, Intent(this, JarvisAgentService::class.java).setAction(ACTION_STOP),
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-        val notification = NotificationCompat.Builder(this, CHANNEL_ID)
-            .setSmallIcon(R.drawable.ic_notification_jarvis)
-            .setContentTitle("JARVIS Agent Active")
-            .setContentText("Floating voice access is ready.")
-            .setOngoing(true)
-            .setSilent(true)
-            .setContentIntent(open)
-            .addAction(0, "Stop orb", stop)
-            .build()
-        startForeground(NOTIFICATION_ID, notification)
         showOrbIfAllowed()
         scope.launch {
             ContinuousListeningService.listeningState.collect { state ->
@@ -82,7 +63,7 @@ class JarvisAgentService : Service() {
             return START_NOT_STICKY
         }
         showOrbIfAllowed()
-        return START_STICKY
+        return START_NOT_STICKY
     }
 
     private fun showOrbIfAllowed() {
@@ -128,18 +109,6 @@ class JarvisAgentService : Service() {
             orb = pill
         } catch (_: Exception) {
             orb = null
-        }
-    }
-
-    private fun createChannel() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val manager = getSystemService(NotificationManager::class.java) ?: return
-            manager.createNotificationChannel(
-                NotificationChannel(CHANNEL_ID, "JARVIS Agent", NotificationManager.IMPORTANCE_LOW).apply {
-                    description = "Persistent status for the optional floating JARVIS voice orb."
-                    setShowBadge(false)
-                }
-            )
         }
     }
 
