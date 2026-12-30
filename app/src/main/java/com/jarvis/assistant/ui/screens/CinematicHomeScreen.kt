@@ -114,8 +114,8 @@ fun CinematicHomeScreen(
             Box(Modifier.weight(1f).fillMaxWidth()) {
                 NeutralAiAvatar3D(
                     isListening = state.isListening,
-                    isThinking = state.isProcessing,
-                    isSpeaking = state.isSpeaking || state.isSynthesizingVoice,
+                    isThinking = state.isProcessing || state.isSynthesizingVoice,
+                    isSpeaking = state.isSpeaking,
                     audioLevel = state.audioLevel,
                     onClick = onMicClick,
                     modifier = Modifier.fillMaxSize().padding(horizontal = containerMaxWidth * .13f, vertical = 2.dp)
