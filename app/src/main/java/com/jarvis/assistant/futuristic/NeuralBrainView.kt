@@ -64,12 +64,14 @@ fun NeuralBrainScreen(
     providerHealthLabel: String = ""
 ) {
     val activeLayer = when (neuralStage) {
-        NeuralStage.IDLE -> -1
+        NeuralStage.IDLE, NeuralStage.COMPLETED -> -1
         NeuralStage.LISTENING -> 0
         NeuralStage.PARSING -> 1
         NeuralStage.VISION, NeuralStage.RESEARCHING -> 2
-        NeuralStage.REASONING -> 3
-        NeuralStage.RESPONDING -> 4
+        NeuralStage.CALCULATING -> 3
+        NeuralStage.REASONING -> 4
+        NeuralStage.FALLBACK -> 5
+        NeuralStage.RESPONDING -> 6
         NeuralStage.ERROR -> -2
     }
 
@@ -78,9 +80,12 @@ fun NeuralBrainScreen(
         NeuralStage.LISTENING -> JarvisCyan
         NeuralStage.PARSING -> JarvisAmber
         NeuralStage.RESEARCHING -> JarvisElectricBlue
+        NeuralStage.CALCULATING -> JarvisAmber
         NeuralStage.REASONING -> JarvisAmber
+        NeuralStage.FALLBACK -> JarvisRose
         NeuralStage.VISION -> JarvisCyan
         NeuralStage.RESPONDING -> JarvisEmerald
+        NeuralStage.COMPLETED -> JarvisEmerald
         NeuralStage.ERROR -> JarvisRose
     }
 
@@ -101,7 +106,9 @@ fun NeuralBrainScreen(
         "Input" to NeuralStage.LISTENING,
         "Parser" to NeuralStage.PARSING,
         "Intel/Vision" to NeuralStage.RESEARCHING,
+        "Calculate" to NeuralStage.CALCULATING,
         "Model" to NeuralStage.REASONING,
+        "Fallback" to NeuralStage.FALLBACK,
         "Output" to NeuralStage.RESPONDING
     )
 

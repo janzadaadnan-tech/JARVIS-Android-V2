@@ -994,8 +994,14 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         // First try deterministic local command parser for instant, accurate phone controls
         val command = NaturalCommandParser.parse(text)
         if (command !is ParsedCommand.None) {
-            val localRoute = if (command is ParsedCommand.Calculate) "Local deterministic math engine" else "Local phone control"
-            _uiState.update { it.copy(neuralStage = NeuralStage.RESPONDING, neuralRouteLabel = localRoute) }
+            val isCalculation = command is ParsedCommand.Calculate
+            val localRoute = if (isCalculation) "Local deterministic math engine" else "Local phone control"
+            _uiState.update {
+                it.copy(
+                    neuralStage = if (isCalculation) NeuralStage.CALCULATING else NeuralStage.RESPONDING,
+                    neuralRouteLabel = localRoute
+                )
+            }
             handleParsedCommand(command)
             return
         }
@@ -1619,11 +1625,26 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                 val evaluated = OfflineAssistantEngine.evaluateSimpleMath(command.expression)
                 if (evaluated != null) {
                     appendAssistantReply("Result: ${command.expression.trim()} = $evaluated")
+                    _uiState.update {
+                        it.copy(
+                            neuralStage = NeuralStage.COMPLETED,
+                            neuralRouteLabel = "Local deterministic math completed",
+                            neuralLastError = null
+                        )
+                    }
                 } else {
+                    val error = "Unsupported or invalid mathematical expression."
                     appendAssistantReply(
                         "I couldn't evaluate \"${command.expression}\". Please check the numbers or operators.",
                         isError = true
                     )
+                    _uiState.update {
+                        it.copy(
+                            neuralStage = NeuralStage.ERROR,
+                            neuralRouteLabel = "Local deterministic math rejected input",
+                            neuralLastError = error
+                        )
+                    }
                 }
             }
             is ParsedCommand.TakeOverTask -> {
@@ -1834,7 +1855,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                             isProcessing = false,
                             backendReachable = true,
                             status = AssistantStatus.ONLINE,
-                            neuralStage = NeuralStage.RESPONDING,
+                            neuralStage = if (result.fallbackFrom != null) NeuralStage.FALLBACK else NeuralStage.RESPONDING,
                             neuralRouteLabel = routeSummary,
                             workerProvider = result.provider ?: it.workerProvider,
                             workerProviderHealth = result.provider?.let { provider ->
@@ -1865,6 +1886,12 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                         }
                     } else {
                         appendAssistantReply(result.reply, isError = false, speak = shouldSpeak)
+                    }
+                    _uiState.update {
+                        it.copy(
+                            neuralStage = NeuralStage.COMPLETED,
+                            neuralRouteLabel = "$routeSummary · completed"
+                        )
                     }
                 }
                 is ApiResult.Error -> {
@@ -2760,6 +2787,12 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                         }
                     } else ""
                     appendAssistantReply(res.answer + sourceFooter)
+                    _uiState.update {
+                        it.copy(
+                            neuralStage = NeuralStage.COMPLETED,
+                            neuralRouteLabel = it.neuralRouteLabel + " · completed"
+                        )
+                    }
                 }
                 is IntelResult.Error -> {
                     _uiState.update {

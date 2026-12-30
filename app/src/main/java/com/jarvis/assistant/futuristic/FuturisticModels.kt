@@ -37,10 +37,13 @@ enum class NeuralStage(val label: String, val description: String) {
     IDLE("STANDBY", "Neural pipeline idle and ready."),
     LISTENING("LISTENING", "Capturing microphone audio stream."),
     PARSING("PARSING", "Running local command & language analysis."),
-    RESEARCHING("RESEARCHING", "Fetching live intelligence via Worker /intel."),
-    REASONING("REASONING", "Processing via Gemini / Cloudflare Worker /chat."),
+    RESEARCHING("SEARCHING", "Fetching live intelligence via Worker /intel."),
+    CALCULATING("CALCULATING", "Running deterministic local mathematics."),
+    REASONING("REASONING", "Processing via the selected AI provider /chat."),
+    FALLBACK("FALLBACK", "Primary provider failed; alternate provider completed the request."),
     VISION("ANALYZING", "Inspecting real camera/screen frame via Worker /vision."),
-    RESPONDING("RESPONDING", "Delivering output & synchronized voice."),
+    RESPONDING("RESPONDING", "Delivering the validated response to the UI and voice engine."),
+    COMPLETED("COMPLETED", "Request finished; response is available."),
     ERROR("FAULT", "Last pipeline operation encountered an error.")
 }
 
