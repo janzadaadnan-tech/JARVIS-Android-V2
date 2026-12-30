@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - feature/cinematic-hologram-home
+      - fix/fullscreen-cinematic-home-hud
   pull_request:
     branches:
       - main

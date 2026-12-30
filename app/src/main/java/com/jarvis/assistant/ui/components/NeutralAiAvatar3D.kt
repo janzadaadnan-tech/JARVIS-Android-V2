@@ -1,5 +1,6 @@
 package com.jarvis.assistant.ui.components
 
+import android.graphics.PixelFormat
 import android.opengl.GLES20
 import android.opengl.GLSurfaceView
 import android.opengl.Matrix
@@ -40,6 +41,8 @@ fun NeutralAiAvatar3D(
         factory = {
             GLSurfaceView(context).apply {
                 setEGLContextClientVersion(2)
+                setEGLConfigChooser(8, 8, 8, 8, 16, 0)
+                holder.setFormat(PixelFormat.TRANSLUCENT)
                 setPreserveEGLContextOnPause(true)
                 setRenderer(renderer)
                 renderMode = GLSurfaceView.RENDERMODE_CONTINUOUSLY
@@ -66,6 +69,8 @@ private class HolographicHeadRenderer : GLSurfaceView.Renderer {
 
     private val sphere = makeSphere(34, 24)
     private val sphereCount = 34 * 24 * 6
+    private val faceMesh = makeFaceMesh(72, 56)
+    private val faceVertexCount = 72 * 56 * 6
     private val orbit = makeCircle(112)
     private val orbitCount = 112
     private val particles = makeParticles(96)
@@ -79,7 +84,7 @@ private class HolographicHeadRenderer : GLSurfaceView.Renderer {
     }
 
     override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
-        GLES20.glClearColor(0.006f, 0.018f, 0.042f, 1f)
+        GLES20.glClearColor(0f, 0f, 0f, 0f)
         GLES20.glEnable(GLES20.GL_DEPTH_TEST)
         GLES20.glEnable(GLES20.GL_BLEND)
         GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA)
@@ -188,9 +193,11 @@ private class HolographicHeadRenderer : GLSurfaceView.Renderer {
     }
 
     private fun drawHead(parent: FloatArray, t: Float, glow: Float, cyan: FloatArray, ice: FloatArray) {
-        val steel = floatArrayOf(0.10f, 0.39f, 0.55f, 0.94f)
-        val shadow = floatArrayOf(0.015f, 0.075f, 0.13f, 0.98f)
+        val steel = floatArrayOf(0.08f, 0.34f, 0.49f, 0.72f)
+        val shadow = floatArrayOf(0.008f, 0.045f, 0.085f, 0.88f)
         val mouth = if (speaking) 0.045f + audio * 0.18f + 0.035f * (0.5f + 0.5f * sin(t * 11f)) else 0.018f
+        drawGeometry(faceMesh, faceVertexCount, GLES20.GL_TRIANGLES, parent, steel, glow, 1f)
+
         fun part(x: Float, y: Float, z: Float, sx: Float, sy: Float, sz: Float, color: FloatArray, shine: Float = 0.55f) {
             val local = FloatArray(16)
             Matrix.setIdentityM(local, 0)
@@ -200,27 +207,21 @@ private class HolographicHeadRenderer : GLSurfaceView.Renderer {
             drawGeometry(sphere, sphereCount, GLES20.GL_TRIANGLES, model, color, shine, 1f)
         }
 
-        // Cranium, tapered lower face and cheek structure.
-        part(0f, 0.26f, 0f, 0.79f, 1.02f, 0.60f, steel, 0.85f)
-        part(0f, -0.39f, 0.10f, 0.59f, 0.55f, 0.49f, steel, 0.7f)
-        part(-0.48f, -0.10f, 0.20f, 0.25f, 0.34f, 0.31f, steel)
-        part(0.48f, -0.10f, 0.20f, 0.25f, 0.34f, 0.31f, steel)
-        part(0f, -0.76f, 0.04f, 0.46f, 0.20f, 0.39f, shadow, 0.45f)
-
-        // Eye sockets and bright cyan optical lenses.
-        part(-0.31f, 0.18f, 0.505f, 0.205f, 0.105f, 0.075f, shadow, 0.3f)
-        part(0.31f, 0.18f, 0.505f, 0.205f, 0.105f, 0.075f, shadow, 0.3f)
-        part(-0.31f, 0.18f, 0.565f, 0.115f, 0.038f, 0.030f, ice, glow)
-        part(0.31f, 0.18f, 0.565f, 0.115f, 0.038f, 0.030f, ice, glow)
-
-        // Nose bridge, tip and mouth cavity.
-        part(0f, -0.02f, 0.56f, 0.105f, 0.29f, 0.13f, steel)
-        part(0f, -0.22f, 0.62f, 0.14f, 0.085f, 0.11f, ice, 0.38f)
-        part(0f, -0.46f, 0.545f, 0.205f, mouth, 0.035f, shadow, 0.2f)
-        part(0f, -0.52f - mouth * 0.35f, 0.56f, 0.19f, 0.027f, 0.035f, cyan, glow)
-        // Brow ridges add a defined neutral, non-human-specific expression.
-        part(-0.31f, 0.31f, 0.53f, 0.23f, 0.055f, 0.07f, steel)
-        part(0.31f, 0.31f, 0.53f, 0.23f, 0.055f, 0.07f, steel)
+        // Facial landmarks layered over a continuous cranium-to-jaw mesh.
+        part(-0.31f, 0.20f, 0.475f, 0.205f, 0.105f, 0.075f, shadow, 0.3f)
+        part(0.31f, 0.20f, 0.475f, 0.205f, 0.105f, 0.075f, shadow, 0.3f)
+        part(-0.31f, 0.20f, 0.535f, 0.112f, 0.035f, 0.030f, ice, glow)
+        part(0.31f, 0.20f, 0.535f, 0.112f, 0.035f, 0.030f, ice, glow)
+        part(-0.31f, 0.34f, 0.48f, 0.23f, 0.052f, 0.065f, steel)
+        part(0.31f, 0.34f, 0.48f, 0.23f, 0.052f, 0.065f, steel)
+        part(0f, 0.00f, 0.535f, 0.105f, 0.28f, 0.12f, steel)
+        part(0f, -0.19f, 0.585f, 0.14f, 0.075f, 0.095f, ice, 0.38f)
+        part(-0.48f, -0.12f, 0.31f, 0.13f, 0.20f, 0.08f, cyan, 0.25f)
+        part(0.48f, -0.12f, 0.31f, 0.13f, 0.20f, 0.08f, cyan, 0.25f)
+        part(0f, -0.45f, 0.49f, 0.19f, mouth, 0.035f, shadow, 0.2f)
+        part(0f, -0.51f - mouth * 0.32f, 0.515f, 0.17f, 0.025f, 0.03f, cyan, glow)
+        part(0f, -0.88f, -0.02f, 0.34f, 0.27f, 0.34f, steel, 0.65f)
+        part(0f, -1.12f, -0.08f, 0.75f, 0.22f, 0.35f, shadow, 0.4f)
     }
 
     private fun drawSphere(x: Float, y: Float, z: Float, sx: Float, sy: Float, sz: Float, color: FloatArray, glow: Float) {
@@ -277,6 +278,40 @@ private class HolographicHeadRenderer : GLSurfaceView.Renderer {
         private fun buffer(values: List<Float>): FloatBuffer =
             ByteBuffer.allocateDirect(values.size * 4).order(ByteOrder.nativeOrder()).asFloatBuffer()
                 .apply { values.forEach { put(it) }; position(0) }
+
+        private fun makeFaceMesh(rings: Int, segments: Int): FloatBuffer {
+            val vertices = ArrayList<Float>(rings * segments * 36)
+            fun profile(y: Float): Pair<Float, Float> {
+                val width = when {
+                    y > 0.35f -> 0.70f - (y - 0.35f) * 0.10f
+                    y > -0.30f -> 0.70f + (y + 0.30f) * 0.035f
+                    else -> 0.72f - ((-0.30f - y) / 0.80f).coerceIn(0f, 1f) * 0.42f
+                }
+                val depth = 0.48f * kotlin.math.sqrt((1f - y * y * 0.72f).coerceAtLeast(0.12f))
+                return width.coerceAtLeast(0.06f) to depth
+            }
+            fun vertex(y: Float, angle: Float): FloatArray {
+                val (rx, rz) = profile(y)
+                val sn = sin(angle); val cs = cos(angle)
+                val nx = sn * 0.72f; val ny = y * 0.68f; val nz = cs
+                val len = kotlin.math.sqrt(nx*nx + ny*ny + nz*nz).coerceAtLeast(0.001f)
+                return floatArrayOf(rx*sn, y, rz*cs, nx/len, ny/len, nz/len)
+            }
+            for (r in 0 until rings) {
+                val y0 = -1.08f + 2.16f * r / rings
+                val y1 = -1.08f + 2.16f * (r + 1) / rings
+                for (s in 0 until segments) {
+                    val a0 = (2f * PI.toFloat() * s) / segments
+                    val a1 = (2f * PI.toFloat() * (s + 1)) / segments
+                    val v00 = vertex(y0, a0); val v01 = vertex(y0, a1)
+                    val v10 = vertex(y1, a0); val v11 = vertex(y1, a1)
+                    vertices.addAll(v00.toList()); vertices.addAll(v10.toList()); vertices.addAll(v01.toList())
+                    vertices.addAll(v01.toList()); vertices.addAll(v10.toList()); vertices.addAll(v11.toList())
+                }
+            }
+            return ByteBuffer.allocateDirect(vertices.size * 4).order(ByteOrder.nativeOrder())
+                .asFloatBuffer().apply { put(vertices.toFloatArray()); position(0) }
+        }
 
         private fun makeSphere(stacks: Int, slices: Int): FloatBuffer {
             val out = ArrayList<Float>(stacks * slices * 36)
