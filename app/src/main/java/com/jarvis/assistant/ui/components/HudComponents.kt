@@ -46,6 +46,7 @@ import com.jarvis.assistant.ui.theme.JarvisSurfaceBorder
 fun HudTelemetryStrip(
     state: JarvisUiState,
     onOpenCommandCenter: (CommandCenterSection) -> Unit,
+    onOpenFuturisticSuite: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val healthScore = state.diagnosticReport?.overallHealthScore
@@ -73,7 +74,7 @@ fun HudTelemetryStrip(
                 "HUD"
             },
             accent = JarvisCyan,
-            onClick = { onOpenCommandCenter(CommandCenterSection.MISSION) },
+            onClick = onOpenFuturisticSuite,
             contentDesc = "Open Mission Control HUD",
             tag = "hud_mission_pill",
             modifier = Modifier.weight(1f)
