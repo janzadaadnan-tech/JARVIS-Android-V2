@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -92,7 +93,7 @@ fun CinematicHomeScreen(
     BoxWithConstraints(
         modifier = modifier.fillMaxSize().background(
             Brush.verticalGradient(listOf(Color(0xFF061A36), HudNavy, Color(0xFF010611)))
-        ).padding(horizontal = 9.dp, vertical = 7.dp).testTag("cinematic_home_root")
+        ).navigationBarsPadding().padding(horizontal = 9.dp, vertical = 7.dp).testTag("cinematic_home_root")
     ) {
         Canvas(Modifier.fillMaxSize()) {
             val step = 28.dp.toPx()
