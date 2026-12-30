@@ -197,6 +197,35 @@ test("conversation history memory and Roman Urdu language instruction reach Gemi
   }
 });
 
+
+test("last-observed provider health changes only after real mocked provider calls", async () => {
+  globalThis.fetch = async (url) => {
+    if (String(url).includes("generativelanguage.googleapis.com")) return json({ error: { message: "temporary" } }, 503);
+    return json({ choices: [{ message: { content: "Groq fallback succeeded" } }] });
+  };
+  try {
+    const response = await worker.fetch(
+      request("Analyze the contradictions and explain the root cause.", "provider-health-observed"),
+      { GROQ_API_KEY: "test-groq", GEMINI_API_KEY: "test-gemini", GEMINI_MODEL: "gemini-2.5-flash-lite" }
+    );
+    const body = await response.json();
+    assert.equal(body.provider, "groq");
+    assert.equal(body.fallbackFrom, "gemini");
+
+    const healthResponse = await worker.fetch(
+      new Request("https://example.workers.dev/health"),
+      { GROQ_API_KEY: "test-groq", GEMINI_API_KEY: "test-gemini" }
+    );
+    const health = await healthResponse.json();
+    assert.equal(health.lastObservedProviderHealth.gemini.status, "degraded");
+    assert.equal(health.lastObservedProviderHealth.groq.status, "healthy");
+    assert.ok(health.lastObservedProviderHealth.gemini.lastCheckedAt);
+    assert.ok(health.lastObservedProviderHealth.groq.lastSuccessAt);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
 test("health exposes configured providers without claiming a per-request active provider", async () => {
   const response = await worker.fetch(new Request("https://example.workers.dev/health"), {
     GROQ_API_KEY: "test-groq",
