@@ -136,6 +136,9 @@ fun SettingsScreen(
             if (event == Lifecycle.Event.ON_RESUME) {
                 permRefreshTick++
                 onRefreshUpdatePermission()
+                if (state.continuousServiceRunning) {
+                    com.jarvis.assistant.voice.JarvisAgentService.start(context)
+                }
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
