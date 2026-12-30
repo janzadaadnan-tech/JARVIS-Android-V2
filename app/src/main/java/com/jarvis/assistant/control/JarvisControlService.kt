@@ -120,7 +120,7 @@ class JarvisControlService : AccessibilityService() {
         if (!enterText(value)) return false
         val root = rootInActiveWindow ?: return false
         val edit = findEditable(root)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && edit != null) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && edit != null) {
             if (edit.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)) return true
         }
         return clickLabel("search") || clickLabel("go") || clickLabel("enter") || clickLabel("done")
