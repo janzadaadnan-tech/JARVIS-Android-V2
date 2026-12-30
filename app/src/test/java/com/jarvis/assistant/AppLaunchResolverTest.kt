@@ -23,8 +23,9 @@ class AppLaunchResolverTest {
         assertEquals("com.whatsapp", AppLaunchResolver.resolve(apps, "wa")?.packageName)
     }
 
-    @Test fun ambiguousPartialNameIsRejected() {
-        assertNull(AppLaunchResolver.resolve(apps, "youtube"))
+    @Test fun exactNameWinsButAmbiguousPartialNameIsRejected() {
+        assertEquals("com.google.android.youtube", AppLaunchResolver.resolve(apps, "youtube")?.packageName)
+        assertNull(AppLaunchResolver.resolve(apps, "yout"))
     }
 
     @Test fun emptyAndUnknownNamesAreRejected() {
