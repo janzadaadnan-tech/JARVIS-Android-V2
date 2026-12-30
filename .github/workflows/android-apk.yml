@@ -16,6 +16,9 @@ on:
       - main
     tags:
       - 'v*'
+  pull_request:
+    branches:
+      - main
 
 permissions:
   contents: write
@@ -238,14 +241,17 @@ jobs:
           echo "sha256=$APK_SHA256" >> "$GITHUB_OUTPUT"
           echo "Verified $OUT_NAME (pkg=$PKG, sha256=$APK_SHA256, cert=${APK_CERT:0:8}...${APK_CERT: -8})"
 
-      - name: Publish GitHub Release
-        uses: softprops/action-gh-release@v2
+      - name: Upload assets to draft GitHub Release
+        if: github.event_name != 'pull_request'
+        id: release
+        uses: softprops/action-gh-release@v3.1.1
         with:
           tag_name: ${{ steps.version.outputs.tag }}
           name: JARVIS Android V2 ${{ steps.version.outputs.tag }}
-          draft: false
+          draft: true
           prerelease: false
-          make_latest: "true"
+          overwrite_files: true
+          fail_on_unmatched_files: true
           body: |
             ## JARVIS Android V2 — v${{ steps.version.outputs.name }}
 
@@ -258,6 +264,59 @@ jobs:
           files: |
             ${{ steps.apk.outputs.file }}
             ${{ steps.apk.outputs.file }}.sha256
+
+      - name: Verify draft release assets
+        if: github.event_name != 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_ID: ${{ steps.release.outputs.id }}
+          APK_FILE: ${{ steps.apk.outputs.file }}
+          APK_SHA256: ${{ steps.apk.outputs.sha256 }}
+        run: |
+          set -euo pipefail
+          if [ -z "${RELEASE_ID:-}" ]; then
+            echo "ERROR: Release action did not return a release ID."
+            exit 1
+          fi
+
+          RELEASE_JSON="$(gh api "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID")"
+          if [ "$(jq -r '.draft' <<< "$RELEASE_JSON")" != "true" ]; then
+            echo "ERROR: Release is not in draft state before publication."
+            exit 1
+          fi
+
+          for ASSET in "$APK_FILE" "$APK_FILE.sha256"; do
+            if ! jq -e --arg name "$ASSET" '.assets[]? | select(.name == $name)' <<< "$RELEASE_JSON" > /dev/null; then
+              echo "ERROR: Required release asset is missing: $ASSET"
+              exit 1
+            fi
+          done
+
+          EXPECTED_LINE="$APK_SHA256  $APK_FILE"
+          ACTUAL_LINE="$(cat "$APK_FILE.sha256")"
+          if [ "$ACTUAL_LINE" != "$EXPECTED_LINE" ]; then
+            echo "ERROR: Local SHA-256 checksum file does not match the verified APK."
+            exit 1
+          fi
+          echo "Draft release contains APK and matching SHA-256 checksum."
+
+      - name: Publish verified GitHub Release
+        if: github.event_name != 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_ID: ${{ steps.release.outputs.id }}
+        run: |
+          set -euo pipefail
+          gh api --method PATCH "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID" \
+            -F draft=false \
+            -f make_latest=true > "$RUNNER_TEMP/published-release.json"
+
+          jq -e '.draft == false' "$RUNNER_TEMP/published-release.json" > /dev/null
+          for ASSET in "${{ steps.apk.outputs.file }}" "${{ steps.apk.outputs.file }}.sha256"; do
+            jq -e --arg name "$ASSET" '.assets[]? | select(.name == $name)' \
+              "$RUNNER_TEMP/published-release.json" > /dev/null
+          done
+          echo "Release published with APK and SHA-256 checksum assets."
 
       - name: Cleanup temporary keystore
         if: always()
