@@ -71,10 +71,10 @@ function chooseChatRoute(messages, hasGroq, hasGemini) {
     explanatorySignals.test(latestUserText) ||
     latestUserText.length > 450 ||
     questionCount > 1;
-  if (!hasGroq && hasGemini) return { provider: "gemini", reason: "Gemini is the only configured chat provider" };
-  if (hasGroq && !hasGemini) return { provider: "groq", reason: "Groq is the only configured chat provider" };
-  if (complex) return { provider: "gemini", reason: "complex reasoning or multi-step task" };
-  return { provider: "groq", reason: "fast conversational or routine task" };
+  if (!hasGroq && hasGemini) return { provider: "gemini", reason: "Gemini is the only configured chat provider", complex };
+  if (hasGroq && !hasGemini) return { provider: "groq", reason: "Groq is the only configured chat provider", complex };
+  if (complex) return { provider: "gemini", reason: "complex reasoning or multi-step task", complex: true };
+  return { provider: "groq", reason: "fast conversational or routine task", complex: false };
 }
 
 function timingSafeEqual(a, b) {
@@ -294,11 +294,13 @@ export default {
     systemPrompt = `${systemPrompt}\n\n${currentTimeLine(request.cf?.timezone)}`;
 
     const wantsStream = body?.stream === true;
-    const fastVoice = body?.fastVoice === true;
+    const fastVoiceRequested = body?.fastVoice === true;
     const hasGroq = Boolean(env.GROQ_API_KEY);
     const hasGemini = Boolean(env.GEMINI_API_KEY);
     const fallbackTimeoutMs = hasGroq && hasGemini ? 12_000 : UPSTREAM_TIMEOUT_MS;
     const routeDecision = chooseChatRoute(safeMessages, hasGroq, hasGemini);
+    // Never disable Gemini thinking for a task classified as complex, even if the Android client requests fast voice.
+    const fastVoice = fastVoiceRequested && !routeDecision.complex;
 
     if (wantsStream) {
       return streamChatResponse(env, systemPrompt, safeMessages, headers, fallbackTimeoutMs, fastVoice, routeDecision);
