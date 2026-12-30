@@ -43,12 +43,12 @@ class CommandPlannerTest {
     @Test
     fun `long multi action request keeps ordered steps`() {
         val steps = CommandPlanner.plan(
-            "Jarvis, torch on karo, volume 40 percent karo, YouTube kholo aur battery batao"
+            "Jarvis, torch on karo, volume 40 percent karo, brightness 60 percent karo aur battery batao"
         )!!
         assertEquals(4, steps.size)
         assertTrue(steps[0].command is ParsedCommand.ToggleFlashlight)
         assertTrue(steps[1].command is ParsedCommand.AdjustVolume)
-        assertTrue(steps[2].command is ParsedCommand.OpenApp)
+        assertTrue(steps[2].command is ParsedCommand.SetBrightness)
         assertTrue(steps[3].command is ParsedCommand.CheckBattery)
     }
 }
