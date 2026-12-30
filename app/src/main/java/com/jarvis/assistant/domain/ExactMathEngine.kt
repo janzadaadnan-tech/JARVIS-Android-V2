@@ -3,14 +3,13 @@ package com.jarvis.assistant.domain
 import java.math.BigDecimal
 import java.math.BigInteger
 import java.math.MathContext
-import java.math.RoundingMode
 import java.util.Locale
 
 /** Deterministic, bounded arithmetic. No user text is ever evaluated as code. */
 object ExactMathEngine {
     private val context = MathContext.DECIMAL128
     private val linearEquation = Regex(
-        """^([+-]?(?:\\d+(?:\\.\\d+)?)?)\\s*\\*?\\s*x\\s*([+-]\\s*\\d+(?:\\.\\d+)?)?\\s*=\\s*([+-]?\\d+(?:\\.\\d+)?)$""",
+        """^([+-]?(?:\d+(?:\.\d+)?)?)\s*\*?\s*x\s*([+-]\s*\d+(?:\.\d+)?)?\s*=\s*([+-]?\d+(?:\.\d+)?)$""",
         RegexOption.IGNORE_CASE
     )
 
@@ -23,7 +22,7 @@ object ExactMathEngine {
 
     fun analyzeInteger(rawInput: String): IntegerAnalysis? {
         val value = rawInput.trim().replace(",", "").replace("_", "")
-        if (!value.matches(Regex("""[+-]?\\d{1,100}"""))) return null
+        if (!value.matches(Regex("""[+-]?\d{1,100}"""))) return null
         val integer = value.toBigIntegerOrNull() ?: return null
         val digits = integer.abs().toString()
         return IntegerAnalysis(
@@ -38,14 +37,14 @@ object ExactMathEngine {
         val raw = rawInput.trim().lowercase(Locale.ROOT).replace(",", "")
         if (raw.isEmpty() || raw.length > 256) return null
 
-        val integer = extractSingleInteger(raw) ?: return evaluateExpressionOrEquation(raw)
-        val asksSquare = Regex("""\\b(square|squared|murabba)\\b""").containsMatchIn(raw) ||
+        val integer = extractSingleInteger(raw)
+        val asksSquare = Regex("""\b(square|squared|murabba)\b""").containsMatchIn(raw) ||
             raw.contains("ka square") || raw.contains("ka murabba")
-        val asksDigitSum = Regex("""digit\\s*sum|sum\\s+of\\s+digits|digits?\\s+ka\\s+sum|adad.*majmooa""").containsMatchIn(raw)
-        val asksDigitCount = Regex("""digit\\s*count|count\\s+digits|number\\s+of\\s+digits|kitne\\s+digits|digits?\\s+count""").containsMatchIn(raw)
+        val asksDigitSum = Regex("""digit\s*sum|sum\s+of\s+digits|digits?\s+ka\s+sum|adad.*majmooa""").containsMatchIn(raw)
+        val asksDigitCount = Regex("""digit\s*count|count\s+digits|number\s+of\s+digits|kitne\s+digits|digits?\s+count""").containsMatchIn(raw)
 
         if (asksSquare || asksDigitSum || asksDigitCount) {
-            val result = analyzeInteger(integer) ?: return null
+            val result = analyzeInteger(integer ?: return null) ?: return null
             return when {
                 asksSquare && asksDigitSum && asksDigitCount ->
                     "Square: ${result.square}\nDigit sum: ${result.digitSum}\nDigit count: ${result.digitCount}"
@@ -55,7 +54,7 @@ object ExactMathEngine {
             }
         }
 
-        val percent = Regex("""^\\s*([+-]?\\d+(?:\\.\\d+)?)\\s*(?:%|percent)\\s*(?:of|ka|ki)?\\s*([+-]?\\d+(?:\\.\\d+)?)\\s*[?]?\\s*$""")
+        val percent = Regex("""^\s*([+-]?\d+(?:\.\d+)?)\s*(?:%|percent)\s*(?:of|ka|ki)?\s*([+-]?\d+(?:\.\d+)?)\s*[?]?\s*$""")
             .matchEntire(raw)
         if (percent != null) {
             val rate = percent.groupValues[1].toBigDecimalOrNull() ?: return null
@@ -67,7 +66,7 @@ object ExactMathEngine {
     }
 
     private fun extractSingleInteger(raw: String): String? {
-        val matches = Regex("""[+-]?\\d{1,100}""").findAll(raw).toList()
+        val matches = Regex("""[+-]?\d{1,100}""").findAll(raw).toList()
         return matches.singleOrNull()?.value
     }
 
@@ -87,17 +86,17 @@ object ExactMathEngine {
         }
 
         val expression = raw
-            .replace(Regex("""^(?:what\\s+is|whats|calculate|calc|solve|compute|hisab)\\s+"""), "")
+            .replace(Regex("""^(?:what\s+is|whats|calculate|calc|solve|compute|hisab)\s+"""), "")
             .replace("×", "*")
             .replace("÷", "/")
-            .replace(Regex("""(?<=\\d)\\s*x\\s*(?=\\d)"""), "*")
-            .replace(Regex("""\\s+"""), "")
+            .replace(Regex("""(?<=\d)\s*x\s*(?=\d)"""), "*")
+            .replace(Regex("""\s+"""), "")
             .trimEnd('=', '?')
 
         if (expression.length !in 1..256) return null
         if (!expression.any { it in "+-*/%^" }) return null
         if (!expression.all { it in "0123456789+-*/%^()." }) return null
-        if (Regex("""(?:\\+\\+|--|[+\\-*/%^][+*/%^])""").containsMatchIn(expression)) return null
+        if (Regex("""(?:\+\+|--|[+\-*/%^][+*/%^])""").containsMatchIn(expression)) return null
         if (expression.startsWith("+") && expression.count { it == '+' } == 1 &&
             !expression.any { it in "-*/%^(" }) return null
 
@@ -113,9 +112,13 @@ object ExactMathEngine {
     private class SafeDecimalParser(private val input: String) {
         private var position = 0
 
-        fun parse(): BigDecimal? {
+        fun parse(): BigDecimal? = try {
             val result = parseExpression() ?: return null
-            return if (position == input.length) result else null
+            if (position == input.length) result else null
+        } catch (_: ArithmeticException) {
+            null
+        } catch (_: NumberFormatException) {
+            null
         }
 
         private fun parseExpression(): BigDecimal? {
