@@ -16,6 +16,9 @@ on:
       - main
     tags:
       - 'v*'
+  pull_request:
+    branches:
+      - main
 
 permissions:
   contents: write
@@ -239,6 +242,7 @@ jobs:
           echo "Verified $OUT_NAME (pkg=$PKG, sha256=$APK_SHA256, cert=${APK_CERT:0:8}...${APK_CERT: -8})"
 
       - name: Upload assets to draft GitHub Release
+        if: github.event_name != 'pull_request'
         id: release
         uses: softprops/action-gh-release@v3.1.1
         with:
@@ -262,6 +266,7 @@ jobs:
             ${{ steps.apk.outputs.file }}.sha256
 
       - name: Verify draft release assets
+        if: github.event_name != 'pull_request'
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_ID: ${{ steps.release.outputs.id }}
@@ -296,6 +301,7 @@ jobs:
           echo "Draft release contains APK and matching SHA-256 checksum."
 
       - name: Publish verified GitHub Release
+        if: github.event_name != 'pull_request'
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_ID: ${{ steps.release.outputs.id }}
