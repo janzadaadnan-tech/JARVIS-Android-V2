@@ -835,6 +835,7 @@ class ContinuousListeningService : Service() {
     }
 
     override fun onDestroy() {
+        JarvisAgentService.stop(this)
         isStopping = true
         handler.removeCallbacksAndMessages(null)
         restoreSystemStreams()
@@ -957,6 +958,7 @@ class ContinuousListeningService : Service() {
             wakeWordEnabled: Boolean = true,
             soundFeedbackEnabled: Boolean = true
         ) {
+            JarvisAgentService.start(context)
             val intent = Intent(context, ContinuousListeningService::class.java).apply {
                 putExtra(EXTRA_LANGUAGE_CODE, languageCode)
                 putExtra(EXTRA_WAKE_WORD_ENABLED, wakeWordEnabled)
@@ -1006,6 +1008,7 @@ class ContinuousListeningService : Service() {
 
         fun stop(context: Context) {
             context.stopService(Intent(context, ContinuousListeningService::class.java))
+            JarvisAgentService.stop(context)
         }
     }
 }
