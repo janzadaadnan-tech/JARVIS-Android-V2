@@ -198,7 +198,7 @@ private fun DrawScope.drawFace(face: ImageBitmap, frame: Rect, time: Float, stat
         scale(scale, scale, Offset.Zero)
     }) {
         drawArtwork(face)
-        drawMouth(face, AvatarMotion.mouthOpen(time, state))
+        drawMouth(face, AvatarMotion.mouthOpen(time, state, level))
         val eyes = AvatarMotion.eyeOpenness(time)
         drawEye(Offset(221f, 362f), eyes)
         drawEye(Offset(410f, 361f), eyes)
