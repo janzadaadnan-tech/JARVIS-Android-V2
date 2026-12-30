@@ -76,8 +76,6 @@ import com.jarvis.assistant.futuristic.FuturisticHubSheet
 import com.jarvis.assistant.v3.V3StudioSheet
 import com.jarvis.assistant.ui.components.FemaleAvatarVisualizer
 import com.jarvis.assistant.ui.components.VoiceWaveformVisualizer
-import com.jarvis.assistant.ui.screens.MissionControlScreen
-import com.jarvis.assistant.security.CyberOpsCenterScreen
 import com.jarvis.assistant.ui.JarvisViewModel
 import com.jarvis.assistant.creator.YouTubeCreatorScreen
 import com.jarvis.assistant.quickaccess.JarvisQuickAccess
@@ -390,9 +388,6 @@ private fun JarvisRootApp(
         multiPermissionLauncher.launch(list.toTypedArray())
     }
 
-    var showMissionControl by remember { mutableStateOf(false) }
-    var showCyberOps by remember { mutableStateOf(false) }
-
     val density = LocalDensity.current
     val isImeVisible = WindowInsets.ime.getBottom(density) > 0
 
@@ -512,15 +507,6 @@ private fun JarvisRootApp(
                                 onOpenFuturisticSuite = { vm.openFuturisticSuite() },
                                 onOpenV3Studio = { vm.openV3Studio() },
                                 onOpenCreatorCenter = vm::openCreatorCenter,
-                                onOpenMissionControl = {
-                                    vm.refreshFuturisticTelemetry()
-                                    JarvisSoundEngine.playScan()
-                                    showMissionControl = true
-                                },
-                                onOpenCyberOps = {
-                                    JarvisSoundEngine.playScan()
-                                    showCyberOps = true
-                                },
                                 onToggleCoreVisual = { preferReactor ->
                                     JarvisSoundEngine.playTap()
                                     vm.updateSettings { it.copy(preferReactorOnDashboard = preferReactor) }
@@ -870,34 +856,6 @@ private fun JarvisRootApp(
             onConfirmMutation = vm::confirmCreatorMutation,
             onDismissMutation = vm::dismissCreatorMutation,
             onRunSeoAiFallback = vm::runCreatorSeoAiFallback
-        )
-    }
-
-    if (showMissionControl) {
-        MissionControlScreen(
-            state = state,
-            onClose = { showMissionControl = false },
-            onRefreshTelemetry = vm::refreshDeviceInfo,
-            onOpenCyberOps = {
-                showMissionControl = false
-                showCyberOps = true
-            },
-            onOpenCreatorCenter = vm::openCreatorCenter,
-            onOpenFuturisticSuite = vm::openFuturisticSuite,
-            onOpenV3Studio = vm::openV3Studio,
-            onRunDiagnostics = {
-                vm.openCommandCenter(com.jarvis.assistant.ui.CommandCenterSection.DIAG)
-                vm.runSelfDiagnostics()
-            },
-            onToggleHandsFree = { vm.toggleContinuousListening(it) },
-            onTestTacticalAlert = vm::triggerTestTacticalAlert
-        )
-    }
-
-    if (showCyberOps) {
-        CyberOpsCenterScreen(
-            state = state,
-            onClose = { showCyberOps = false }
         )
     }
 
