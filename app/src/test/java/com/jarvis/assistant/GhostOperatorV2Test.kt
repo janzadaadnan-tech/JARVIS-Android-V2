@@ -10,6 +10,7 @@ import com.jarvis.assistant.friday.MissionCommandParser
 import com.jarvis.assistant.friday.MissionFollowUp
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -46,9 +47,12 @@ class GhostOperatorV2Test {
     // ---- Planner: these sentences must stay whole, even when they contain "aur" ----
 
     @Test fun chromeSearchSentenceIsNotSplitByAur() {
-        val steps = CommandPlanner.plan("Chrome kholo aur Google search karo Arijit Singh")
-        assertTrue(steps != null && steps.size == 1)
-        assertTrue(steps!!.single().command is ParsedCommand.ChromeSearch)
+        val sentence = "Chrome kholo aur Google search karo Arijit Singh"
+        // Chrome search is a single free-text command; planner must leave it intact
+        // for the normal parser instead of splitting on the Roman Urdu word "aur".
+        val parsed = NaturalCommandParser.parse(sentence)
+        assertEquals(ParsedCommand.ChromeSearch("Arijit Singh"), parsed)
+        assertNull(CommandPlanner.plan(sentence))
     }
 
     // ---- Media maths (pure, no Android types) ----
