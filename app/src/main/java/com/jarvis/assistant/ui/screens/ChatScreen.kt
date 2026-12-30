@@ -85,6 +85,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.jarvis.assistant.data.model.AssistantStatus
 import com.jarvis.assistant.data.model.ChatMessage
@@ -778,6 +779,7 @@ private fun ChatMessageBubble(
                 Text(
                     text = message.content,
                     style = MaterialTheme.typography.bodyMedium,
+                    textAlign = if (message.content.any { it in '\u0600'..'\u06FF' }) TextAlign.End else TextAlign.Start,
                     color = MaterialTheme.colorScheme.onSurface
                 )
 
