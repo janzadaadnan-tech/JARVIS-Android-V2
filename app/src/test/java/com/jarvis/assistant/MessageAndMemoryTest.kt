@@ -45,6 +45,8 @@ class MessageAndMemoryTest {
     fun `empty relevance query returns no memories`() {
         val memories = listOf(MemoryItem(title = "Car", content = "Blue car"))
         assertTrue(MemorySelector.select(memories, "kya hai").isEmpty())
+        assertTrue(MemorySelector.select(memories, "کیا ہے").isEmpty())
+        assertTrue(MemorySelector.select(memories, "क्या है").isEmpty())
     }
 
 }

@@ -43,7 +43,7 @@ enum class NeuralStage(val label: String, val description: String) {
     FALLBACK("FALLBACK", "Primary provider failed; alternate provider completed the request."),
     VISION("ANALYZING", "Inspecting real camera/screen frame via Worker /vision."),
     RESPONDING("RESPONDING", "Delivering the validated response to the UI and voice engine."),
-    COMPLETED("COMPLETED", "Request finished; response is available."),
+    COMPLETED("COMPLETED", "Response text is available; optional speech may still be playing."),
     ERROR("FAULT", "Last pipeline operation encountered an error.")
 }
 

@@ -82,7 +82,7 @@ fun NeuralBrainScreen(
         NeuralStage.RESEARCHING -> JarvisElectricBlue
         NeuralStage.CALCULATING -> JarvisAmber
         NeuralStage.REASONING -> JarvisAmber
-        NeuralStage.FALLBACK -> JarvisRose
+        NeuralStage.FALLBACK -> JarvisAmber
         NeuralStage.VISION -> JarvisCyan
         NeuralStage.RESPONDING -> JarvisEmerald
         NeuralStage.COMPLETED -> JarvisEmerald

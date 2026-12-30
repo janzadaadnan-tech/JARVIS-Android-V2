@@ -9,7 +9,11 @@ object MemorySelector {
     private val stopWords = setOf(
         "what", "which", "where", "when", "why", "how", "who", "the", "and", "for", "with",
         "about", "tell", "please", "mera", "meri", "mere", "kya", "hai", "ka", "ki", "ke",
-        "ko", "mein", "me", "mujhe", "batao", "bata", "do", "of", "in", "on", "is", "are"
+        "ko", "mein", "me", "mujhe", "batao", "bata", "do", "of", "in", "on", "is", "are",
+        "کیا", "ہے", "ہیں", "کا", "کی", "کے", "میں", "کو", "اور", "یہ", "وہ", "میرا", "میری",
+        "میرے", "مجھے", "آپ", "تم", "سے", "پر", "ایک", "کون", "کب", "کہاں", "کیوں", "کیسے",
+        "क्या", "है", "हैं", "का", "की", "के", "में", "को", "और", "यह", "वह", "मेरा", "मेरी",
+        "मुझे", "आप", "से", "पर", "एक", "कौन", "कब", "कहाँ", "क्यों", "कैसे"
     )
     private val aliases = mapOf(
         "gari" to "car", "gaari" to "car", "گاڑی" to "car",
