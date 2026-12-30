@@ -25,37 +25,49 @@ const MAX_BODY_BYTES = 50_000;
 const MAX_MESSAGES = 20;
 const MAX_CONTENT_LENGTH = 8_000;
 const UPSTREAM_TIMEOUT_MS = 25_000;
+const SEARCH_CACHE_TTL_MS = 60_000;
+const SEARCH_CACHE_MAX_ENTRIES = 100;
+const searchResultCache = new Map();
+const searchInFlight = new Map();
 
-// Best-effort per-isolate rate limiter (use Cloudflare Rate Limiting rules in production).
+// Best-effort per-isolate rate limiter. Production-wide limits should also be configured in Cloudflare.
 const RATE_LIMIT_WINDOW_MS = 60_000;
-const RATE_LIMIT_MAX_REQUESTS = 30;
 const ipRequests = new Map();
 
-function checkRateLimit(clientKey) {
+function checkRateLimit(clientKey, bucket = "default", maxRequests = 30) {
+  const key = bucket + ":" + clientKey;
   const now = Date.now();
   const windowStart = now - RATE_LIMIT_WINDOW_MS;
-  const timestamps = (ipRequests.get(clientKey) || []).filter((t) => t > windowStart);
-
-  if (timestamps.length >= RATE_LIMIT_MAX_REQUESTS) {
-    ipRequests.set(clientKey, timestamps);
+  const timestamps = (ipRequests.get(key) || []).filter((t) => t > windowStart);
+  if (timestamps.length >= maxRequests) {
+    ipRequests.set(key, timestamps);
     return false;
   }
-
   timestamps.push(now);
-  ipRequests.set(clientKey, timestamps);
-
-  // Prevent unbounded growth on long-lived isolates
+  ipRequests.set(key, timestamps);
   if (ipRequests.size > 2000) {
-    for (const [key, list] of ipRequests.entries()) {
+    for (const [storedKey, list] of ipRequests.entries()) {
       const fresh = list.filter((t) => t > windowStart);
-      if (fresh.length === 0) {
-        ipRequests.delete(key);
-      } else {
-        ipRequests.set(key, fresh);
-      }
+      if (fresh.length === 0) ipRequests.delete(storedKey);
+      else ipRequests.set(storedKey, fresh);
     }
   }
   return true;
+}
+
+function chooseChatRoute(messages, hasGroq, hasGemini) {
+  const latestUserText = [...messages].reverse().find((message) => message.role === "user")?.content || "";
+  const complexSignals = /\b(analy[sz]e|reason(?:ing)?|logical|logic|prove|proof|contradiction|inconsisten(?:cy|cies)|compare|trade[- ]?off|decision analysis|strategy|architecture|debug|root cause|multi[- ]step|step[- ]by[- ]step|derive|evaluate|assess|code review|design a system)\b/i;
+  const explanatorySignals = /\b(why does|why is|how does|how would|what if|explain|walk me through|solve this problem)\b/i;
+  const questionCount = (latestUserText.match(/\?/g) || []).length;
+  const complex = complexSignals.test(latestUserText) ||
+    explanatorySignals.test(latestUserText) ||
+    latestUserText.length > 450 ||
+    questionCount > 1;
+  if (!hasGroq && hasGemini) return { provider: "gemini", reason: "Gemini is the only configured chat provider" };
+  if (hasGroq && !hasGemini) return { provider: "groq", reason: "Groq is the only configured chat provider" };
+  if (complex) return { provider: "gemini", reason: "complex reasoning or multi-step task" };
+  return { provider: "groq", reason: "fast conversational or routine task" };
 }
 
 function timingSafeEqual(a, b) {
@@ -94,7 +106,11 @@ export default {
 
     // Health-check endpoint (reports boolean readiness only, never exposes secrets)
     if ((url.pathname === "/" || url.pathname === "/health") && request.method === "GET") {
-      const chatProvider = env.GROQ_API_KEY ? "groq" : (env.GEMINI_API_KEY ? "gemini" : "none");
+      const configuredProviders = [
+        ...(env.GROQ_API_KEY ? ["groq"] : []),
+        ...(env.GEMINI_API_KEY ? ["gemini"] : [])
+      ];
+      const chatProvider = configuredProviders.join("+") || "none";
       const hasElevenKey = typeof env.ELEVENLABS_API_KEY === "string" && env.ELEVENLABS_API_KEY.trim().length > 0;
       const effectiveVoiceId = resolveElevenLabsVoiceId(env);
       const hasValidVoiceId = SAFE_VOICE_ID_PATTERN.test(effectiveVoiceId);
@@ -103,6 +119,8 @@ export default {
         service: "JARVIS AI Backend",
         configured: chatProvider !== "none",
         provider: chatProvider,
+        configuredProviders,
+        routingMode: configuredProviders.length > 1 ? "task-aware" : "single-provider",
         ttsConfigured: (hasElevenKey && hasValidVoiceId) || azureConfig(env) !== null,
         ttsVoiceId: effectiveVoiceId,
         ttsVoiceProfile: resolveElevenLabsVoiceProfile(effectiveVoiceId),
@@ -197,7 +215,7 @@ export default {
 
     // Per-IP rate limit
     const clientIp = request.headers.get("CF-Connecting-IP") || "unknown";
-    if (!checkRateLimit(clientIp)) {
+    if (!checkRateLimit(clientIp, "chat", 30)) {
       return respond(
         { error: "Too many requests. Please wait a moment and try again." },
         429,
@@ -273,28 +291,51 @@ export default {
     const hasGroq = Boolean(env.GROQ_API_KEY);
     const hasGemini = Boolean(env.GEMINI_API_KEY);
     const fallbackTimeoutMs = hasGroq && hasGemini ? 12_000 : UPSTREAM_TIMEOUT_MS;
+    const routeDecision = chooseChatRoute(safeMessages, hasGroq, hasGemini);
 
     if (wantsStream) {
-      return streamChatResponse(env, systemPrompt, safeMessages, headers, fallbackTimeoutMs, fastVoice);
+      return streamChatResponse(env, systemPrompt, safeMessages, headers, fallbackTimeoutMs, fastVoice, routeDecision);
     }
 
-    // Primary: Groq Llama when GROQ_API_KEY is configured.
-    // Fallback: Gemini REST API if GROQ_API_KEY is absent, or if Groq fails while GEMINI_API_KEY is configured.
-    if (hasGroq) {
-      const groqResult = await callGroqChat(env, systemPrompt, safeMessages, fallbackTimeoutMs);
-      if (groqResult.ok) {
-        return respond({ reply: groqResult.reply });
-      }
-      if (!hasGemini) {
-        return respond(groqResult.errorBody, groqResult.status);
-      }
+    const startedAt = Date.now();
+    const primaryProvider = routeDecision.provider;
+    const callProvider = (provider) => provider === "groq"
+      ? callGroqChat(env, systemPrompt, safeMessages, fallbackTimeoutMs)
+      : callGeminiChat(env, systemPrompt, safeMessages, fallbackTimeoutMs, fastVoice);
+
+    const primaryResult = await callProvider(primaryProvider);
+    if (primaryResult.ok) {
+      return respond({
+        reply: primaryResult.reply,
+        provider: primaryProvider,
+        model: primaryResult.model || null,
+        routeReason: routeDecision.reason,
+        latencyMs: Date.now() - startedAt
+      });
     }
 
-    const geminiResult = await callGeminiChat(env, systemPrompt, safeMessages, fallbackTimeoutMs, fastVoice);
-    if (geminiResult.ok) {
-      return respond({ reply: geminiResult.reply });
+    const fallbackProvider = primaryProvider === "groq" ? "gemini" : "groq";
+    const fallbackAvailable = fallbackProvider === "groq" ? hasGroq : hasGemini;
+    if (!fallbackAvailable) return respond(primaryResult.errorBody, primaryResult.status);
+
+    const fallbackResult = await callProvider(fallbackProvider);
+    if (fallbackResult.ok) {
+      return respond({
+        reply: fallbackResult.reply,
+        provider: fallbackProvider,
+        model: fallbackResult.model || null,
+        routeReason: routeDecision.reason,
+        fallbackFrom: primaryProvider,
+        latencyMs: Date.now() - startedAt
+      });
     }
-    return respond(geminiResult.errorBody, geminiResult.status);
+
+    return respond({
+      error: fallbackResult.errorBody?.error || primaryResult.errorBody?.error || "All configured AI providers failed.",
+      providersTried: [primaryProvider, fallbackProvider],
+      fallbackAttempted: true,
+      upstreamStatus: fallbackResult.errorBody?.status || primaryResult.errorBody?.status || null
+    }, fallbackResult.status || primaryResult.status || 502);
   }
 };
 
@@ -353,7 +394,7 @@ async function callGroqChat(env, systemPrompt, safeMessages, timeoutMs) {
       };
     }
 
-    return { ok: true, reply: reply.trim() };
+    return { ok: true, reply: reply.trim(), provider: "groq", model: "llama-3.3-70b-versatile" };
   } catch (error) {
     if (error && error.name === "AbortError") {
       return {
@@ -468,71 +509,86 @@ function buildGeminiRequestBody(modelName, systemPrompt, geminiContents, fastVoi
   };
 }
 
-function streamChatResponse(env, systemPrompt, safeMessages, corsHeaders, timeoutMs, fastVoice) {
+function streamChatResponse(env, systemPrompt, safeMessages, headers, timeoutMs, fastVoice, routeDecision) {
   const encoder = new TextEncoder();
   const sseHeaders = {
-    "Access-Control-Allow-Origin": corsHeaders["Access-Control-Allow-Origin"],
-    "Access-Control-Allow-Methods": corsHeaders["Access-Control-Allow-Methods"],
-    "Access-Control-Allow-Headers": corsHeaders["Access-Control-Allow-Headers"],
+    ...headers,
     "Content-Type": "text/event-stream; charset=utf-8",
     "Cache-Control": "no-cache, no-transform",
     "Connection": "keep-alive",
     "X-Content-Type-Options": "nosniff"
   };
-
   const readable = new ReadableStream({
     async start(controller) {
-      const sendEvent = (obj) => {
-        controller.enqueue(encoder.encode(`data: ${JSON.stringify(obj)}\n\n`));
-      };
+      const sendEvent = (obj) => controller.enqueue(encoder.encode("data: " + JSON.stringify(obj) + "\n\n"));
+      const startedAt = Date.now();
+      let streamedAny = false;
       try {
         const hasGroq = Boolean(env.GROQ_API_KEY);
         const hasGemini = Boolean(env.GEMINI_API_KEY);
-        let streamedAny = false;
+        const primaryProvider = routeDecision.provider;
+        const providers = [primaryProvider, primaryProvider === "groq" ? "gemini" : "groq"];
 
-        if (hasGroq) {
-          const groqOk = await pipeGroqStream(env, systemPrompt, safeMessages, timeoutMs, (delta) => {
-            streamedAny = true;
-            sendEvent({ delta });
-          });
-          if (groqOk.ok) {
-            sendEvent({ done: true, reply: groqOk.reply });
+        for (let index = 0; index < providers.length; index++) {
+          const provider = providers[index];
+          if ((provider === "groq" && !hasGroq) || (provider === "gemini" && !hasGemini)) continue;
+
+          const result = provider === "groq"
+            ? await pipeGroqStream(env, systemPrompt, safeMessages, timeoutMs, (delta) => {
+                streamedAny = true;
+                sendEvent({ delta });
+              })
+            : await pipeGeminiStream(env, systemPrompt, safeMessages, timeoutMs, fastVoice, (delta) => {
+                streamedAny = true;
+                sendEvent({ delta });
+              });
+
+          if (result.ok) {
+            sendEvent({
+              done: true,
+              reply: result.reply,
+              provider,
+              model: result.model || (provider === "groq" ? "llama-3.3-70b-versatile" : null),
+              routeReason: routeDecision.reason,
+              ...(index > 0 ? { fallbackFrom: primaryProvider } : {}),
+              latencyMs: Date.now() - startedAt
+            });
             controller.close();
             return;
           }
-          if (!hasGemini || streamedAny) {
+
+          if (streamedAny) {
             sendEvent({
-              error: groqOk.error || "AI streaming failed.",
-              ...(groqOk.status ? { status: groqOk.status } : {}),
+              error: result.error || "AI streaming failed after partial output.",
+              ...(result.status ? { status: result.status } : {}),
+              ...(result.model ? { model: result.model } : {}),
+              provider,
+              done: true
+            });
+            controller.close();
+            return;
+          }
+
+          if (index === providers.length - 1 || (provider === "groq" ? !hasGemini : !hasGroq)) {
+            sendEvent({
+              error: result.error || "All configured AI providers failed.",
+              ...(result.status ? { status: result.status } : {}),
+              ...(result.model ? { model: result.model } : {}),
+              providersTried: providers.slice(0, index + 1),
               done: true
             });
             controller.close();
             return;
           }
         }
-
-        const gemRes = await pipeGeminiStream(env, systemPrompt, safeMessages, timeoutMs, fastVoice, (delta) => {
-          streamedAny = true;
-          sendEvent({ delta });
-        });
-        if (gemRes.ok) {
-          sendEvent({ done: true, reply: gemRes.reply });
-        } else {
-          sendEvent({
-            error: gemRes.error || "AI streaming failed.",
-            ...(gemRes.status ? { status: gemRes.status } : {}),
-            ...(gemRes.model ? { model: gemRes.model } : {}),
-            done: true
-          });
-        }
+        sendEvent({ error: "No configured AI provider was available.", done: true });
       } catch {
         sendEvent({ error: "Upstream AI streaming error.", done: true });
       } finally {
-        controller.close();
+        try { controller.close(); } catch {}
       }
     }
   });
-
   return new Response(readable, { status: 200, headers: sseHeaders });
 }
 
@@ -585,7 +641,7 @@ async function pipeGroqStream(env, systemPrompt, safeMessages, timeoutMs, onDelt
         }
       }
     }
-    return fullReply.trim() ? { ok: true, reply: fullReply.trim() } : { ok: false, error: "Empty AI response." };
+    return fullReply.trim() ? { ok: true, reply: fullReply.trim(), model: "llama-3.3-70b-versatile" } : { ok: false, error: "Empty AI response." };
   } catch (err) {
     return { ok: false, error: err && err.name === "AbortError" ? "AI service timed out." : "Upstream AI service error." };
   } finally {
@@ -965,10 +1021,8 @@ async function callGeminiChat(env, systemPrompt, safeMessages, timeoutMs, fastVo
       fastVoice
     );
     if (attempt.ok) {
-      if (!configuredModel) {
-        cachedGeminiModel = modelName;
-      }
-      return attempt;
+      if (!configuredModel) cachedGeminiModel = modelName;
+      return { ...attempt, provider: "gemini", model: attempt.model || modelName };
     }
     lastResult = attempt;
     if (configuredModel || !isRetryableGeminiStatus(attempt.upstreamStatus)) {
@@ -995,6 +1049,7 @@ async function callGeminiChat(env, systemPrompt, safeMessages, timeoutMs, fastVo
       );
       if (retryResult.ok) {
         cachedGeminiModel = discovered;
+        return { ...retryResult, provider: "gemini", model: retryResult.model || discovered };
       }
       return retryResult;
     }
@@ -1179,7 +1234,7 @@ async function handleTtsRequest(request, env, headers, respond) {
   }
 
   const clientIp = request.headers.get("CF-Connecting-IP") || "unknown";
-  if (!checkRateLimit(clientIp)) {
+  if (!checkRateLimit(clientIp, "chat", 30)) {
     return respond(
       { error: "Too many requests. Please wait a moment and try again." },
       429,
@@ -1346,7 +1401,7 @@ async function handleVisionRequest(request, env, headers, respond) {
     return respond({ error: "Vision requires GEMINI_API_KEY configured on the Cloudflare Worker." }, 503);
   }
   const clientIp = request.headers.get("CF-Connecting-IP") || "unknown";
-  if (!checkRateLimit(clientIp)) {
+  if (!checkRateLimit(clientIp, "vision", 10)) {
     return respond({ error: "Too many requests. Please wait a moment and try again." }, 429, { "Retry-After": "60" });
   }
   const contentType = request.headers.get("Content-Type") || "";
@@ -1720,7 +1775,7 @@ async function handleIntelRequest(request, env, headers, respond) {
     }
   }
   const clientIp = request.headers.get("CF-Connecting-IP") || "unknown";
-  if (!checkRateLimit(clientIp)) {
+  if (!checkRateLimit(clientIp, "intel", 20)) {
     return respond({ error: "Too many requests. Please wait a moment and try again." }, 429, { "Retry-After": "60" });
   }
   let body;
@@ -1912,7 +1967,7 @@ async function handleV3ImageRequest(request, env, respond) {
     }
   }
   const clientIp = request.headers.get("CF-Connecting-IP") || "unknown";
-  if (!checkRateLimit(clientIp)) {
+  if (!checkRateLimit(clientIp, "chat", 30)) {
     return respond({ error: "Too many requests. Please wait a moment." }, 429, { "Retry-After": "60" });
   }
   let body;
@@ -2197,7 +2252,7 @@ async function handleVidIqMcpProxy(request, env, respond) {
     return respond({ error: "POST method required." }, 405, { Allow: "POST, OPTIONS" });
   }
   const clientIp = request.headers.get("CF-Connecting-IP") || "unknown";
-  if (!checkRateLimit(clientIp)) {
+  if (!checkRateLimit(clientIp, "chat", 30)) {
     return respond({ error: "Too many requests. Please wait a moment." }, 429, { "Retry-After": "60" });
   }
   const rawBody = await request.text().catch(() => "");
