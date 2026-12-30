@@ -196,6 +196,16 @@ private class HolographicHeadRenderer : GLSurfaceView.Renderer {
         val steel = floatArrayOf(0.08f, 0.34f, 0.49f, 0.72f)
         val shadow = floatArrayOf(0.008f, 0.045f, 0.085f, 0.88f)
         val mouth = if (speaking) 0.045f + audio * 0.18f + 0.035f * (0.5f + 0.5f * sin(t * 11f)) else 0.018f
+        // Natural periodic blink: a short close/open envelope, with a longer
+        // pause between blinks so the hologram never looks mechanically frozen.
+        val blinkPhase = (t % 4.7f)
+        val blink = when {
+            blinkPhase < 0.10f -> blinkPhase / 0.10f
+            blinkPhase < 0.20f -> (0.20f - blinkPhase) / 0.10f
+            else -> 0f
+        }.coerceIn(0f, 1f)
+        val eyeOpen = 1f - blink * 0.94f
+        val jawMotion = if (speaking) mouth * 0.72f else 0.004f * sin(t * 1.4f)
         drawGeometry(faceMesh, faceVertexCount, GLES20.GL_TRIANGLES, parent, steel, glow, 1f)
 
         fun part(x: Float, y: Float, z: Float, sx: Float, sy: Float, sz: Float, color: FloatArray, shine: Float = 0.55f) {
@@ -208,10 +218,10 @@ private class HolographicHeadRenderer : GLSurfaceView.Renderer {
         }
 
         // Facial landmarks layered over a continuous cranium-to-jaw mesh.
-        part(-0.31f, 0.20f, 0.475f, 0.205f, 0.105f, 0.075f, shadow, 0.3f)
-        part(0.31f, 0.20f, 0.475f, 0.205f, 0.105f, 0.075f, shadow, 0.3f)
-        part(-0.31f, 0.20f, 0.535f, 0.112f, 0.035f, 0.030f, ice, glow)
-        part(0.31f, 0.20f, 0.535f, 0.112f, 0.035f, 0.030f, ice, glow)
+        part(-0.31f, 0.20f, 0.475f, 0.205f, 0.105f * (0.35f + 0.65f * eyeOpen), 0.075f, shadow, 0.3f)
+        part(0.31f, 0.20f, 0.475f, 0.205f, 0.105f * (0.35f + 0.65f * eyeOpen), 0.075f, shadow, 0.3f)
+        part(-0.31f, 0.20f, 0.535f, 0.112f, 0.035f * eyeOpen, 0.030f, ice, glow)
+        part(0.31f, 0.20f, 0.535f, 0.112f, 0.035f * eyeOpen, 0.030f, ice, glow)
         part(-0.31f, 0.34f, 0.48f, 0.23f, 0.052f, 0.065f, steel)
         part(0.31f, 0.34f, 0.48f, 0.23f, 0.052f, 0.065f, steel)
         part(0f, 0.00f, 0.535f, 0.105f, 0.28f, 0.12f, steel)
@@ -219,7 +229,9 @@ private class HolographicHeadRenderer : GLSurfaceView.Renderer {
         part(-0.48f, -0.12f, 0.31f, 0.13f, 0.20f, 0.08f, cyan, 0.25f)
         part(0.48f, -0.12f, 0.31f, 0.13f, 0.20f, 0.08f, cyan, 0.25f)
         part(0f, -0.45f, 0.49f, 0.19f, mouth, 0.035f, shadow, 0.2f)
-        part(0f, -0.51f - mouth * 0.32f, 0.515f, 0.17f, 0.025f, 0.03f, cyan, glow)
+        part(0f, -0.51f - mouth * 0.32f, 0.515f, 0.17f, 0.025f + (if (speaking) audio * 0.025f else 0f), 0.03f, cyan, glow)
+        // The lower facial plate follows the speech envelope to suggest jaw motion.
+        part(0f, -0.62f - jawMotion, 0.47f, 0.22f, 0.105f + jawMotion, 0.075f, steel, 0.62f)
         part(0f, -0.88f, -0.02f, 0.34f, 0.27f, 0.34f, steel, 0.65f)
         part(0f, -1.12f, -0.08f, 0.75f, 0.22f, 0.35f, shadow, 0.4f)
     }
