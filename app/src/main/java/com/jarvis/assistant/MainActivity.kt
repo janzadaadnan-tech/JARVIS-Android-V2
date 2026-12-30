@@ -4,6 +4,9 @@ import android.Manifest
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ShortcutInfo
+import android.content.pm.ShortcutManager
+import android.graphics.drawable.Icon
 import android.content.pm.PackageManager
 import android.hardware.biometrics.BiometricManager
 import android.hardware.biometrics.BiometricPrompt
@@ -103,6 +106,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         volumeControlStream = android.media.AudioManager.STREAM_MUSIC
         enableEdgeToEdge()
+        publishAgentShortcut()
         consumeLaunchAction(intent)
         setContent {
             val vm: JarvisViewModel = viewModel()
@@ -141,6 +145,18 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         consumeLaunchAction(intent)
+    }
+
+    private fun publishAgentShortcut() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N_MR1) return
+        val manager = getSystemService(ShortcutManager::class.java) ?: return
+        val shortcut = ShortcutInfo.Builder(this, "jarvis_voice_agent")
+            .setShortLabel("JARVIS Voice")
+            .setLongLabel("Start JARVIS hands-free voice")
+            .setIcon(Icon.createWithResource(this, R.drawable.ic_tile_jarvis))
+            .setIntent(JarvisQuickAccess.buildLaunchIntent(this, JarvisQuickAccess.ACTION_VOICE_LISTEN).setAction(Intent.ACTION_MAIN))
+            .build()
+        runCatching { manager.setDynamicShortcuts(listOf(shortcut)) }
     }
 
     private fun consumeLaunchAction(intent: Intent?) {

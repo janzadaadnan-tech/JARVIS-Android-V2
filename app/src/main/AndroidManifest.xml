@@ -168,6 +168,11 @@
 
         </activity>
 
+        <!-- Persistent floating agent companion; microphone remains owned by ContinuousListeningService. -->
+        <service
+            android:name=".voice.JarvisAgentService"
+            android:exported="false" />
+
         <!-- Visible foreground service for user-controlled continuous listening -->
         <service
             android:name=".voice.ContinuousListeningService"

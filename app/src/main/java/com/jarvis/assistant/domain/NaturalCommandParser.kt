@@ -560,7 +560,10 @@ object NaturalCommandParser {
         val mentionsVolume = matchesAny(text, listOf("volume", "awaaz", "awaz", "sound level", "آواز", "वॉल्यूम", "आवाज़", "आवाज"))
         if (!mentionsVolume) return null
 
-        if (matchesAny(text, listOf("mute", "silent", "band", "zero", "0%", "म्यूट", "बंद"))) {
+        // Do not use substring matching for "0%": it also matches the tail of
+        // values such as "40%", incorrectly turning those requests into mute.
+        val explicitZeroPercent = Regex("""(?<!\d)0\s*%(?!\d)""").containsMatchIn(text)
+        if (matchesAny(text, listOf("mute", "silent", "band", "zero", "म्यूट", "बंद")) || explicitZeroPercent) {
             return ParsedCommand.AdjustVolume(mute = true)
         }
         val percent = extractPercent(text)
@@ -1389,8 +1392,14 @@ object NaturalCommandParser {
     }
 
     private fun extractPercent(text: String): Int? {
-        val match = Regex("""(\d{1,3})\s*%""").find(text)
-            ?: Regex("""(?:to|set)\s+(\d{1,3})\b""").find(text)
+        // Speech recognition commonly expands "%" to the spoken word "percent".
+        // Accept both forms (including the spaced "per cent") for volume,
+        // brightness and flashlight commands.
+        val match = Regex(
+            """\b(\d{1,3})\s*(?:%|percent(?:age)?\b|per\s+cent\b)""",
+            RegexOption.IGNORE_CASE
+        ).find(text)
+            ?: Regex("""(?:to|set)\s+(\d{1,3})\b""", RegexOption.IGNORE_CASE).find(text)
         return match?.groupValues?.get(1)?.toIntOrNull()?.coerceIn(0, 100)
     }
 
