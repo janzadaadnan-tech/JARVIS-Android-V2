@@ -376,6 +376,7 @@ private fun JarvisRootApp(
         }
     }
 
+    var showChatOverlay by remember { mutableStateOf(false) }
     val requestAllOptionalPermissions: () -> Unit = {
         val list = buildList {
             add(Manifest.permission.RECORD_AUDIO)
@@ -388,7 +389,6 @@ private fun JarvisRootApp(
         multiPermissionLauncher.launch(list.toTypedArray())
     }
 
-    var showChatOverlay by remember { mutableStateOf(false) }
     var showMissionControl by remember { mutableStateOf(false) }
     var showCyberOps by remember { mutableStateOf(false) }
 
