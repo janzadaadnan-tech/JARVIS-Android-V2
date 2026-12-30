@@ -22,6 +22,12 @@ sealed class ActionOutcome {
  * changed afterwards. Otherwise it is Unverified, and the reply says that JARVIS could not confirm it.
  */
 object ActionVerification {
+    /** True when an accessibility description reads like a video search result, not an ad or button. */
+    fun isVideoResult(description: String): Boolean {
+        val label = description.lowercase()
+        if (label.startsWith("sponsored") || label.contains("- sponsored")) return false
+        return label.contains("play video") || (label.length > 25 && Regex("\\bviews\\b").containsMatchIn(label))
+    }
 
     const val POLL_INTERVAL_MS = 250L
     const val WAIT_FOR_CHANGE_MS = 1_500L

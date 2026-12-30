@@ -6,6 +6,7 @@ import com.jarvis.assistant.domain.NavigationAction
 sealed class AgentAction {
     data class Tap(val label: String) : AgentAction()
     data class Type(val text: String) : AgentAction()
+    data class Search(val query: String) : AgentAction()
     data class OpenApp(val name: String) : AgentAction()
     data class Navigate(val action: NavigationAction) : AgentAction()
     data class Done(val message: String) : AgentAction()
@@ -42,10 +43,11 @@ object ScreenAgentPlanner {
         return buildString {
             appendLine("You control an Android phone for the user. Decide the single NEXT step.")
             appendLine("Reply with ONLY one JSON object, no other text:")
-            appendLine("{\"action\":\"tap|type|open_app|back|home|scroll_down|scroll_up|done|chat\",\"arg\":\"...\"}")
+            appendLine("{\"action\":\"tap|type|search|open_app|back|home|scroll_down|scroll_up|done|chat\",\"arg\":\"...\"}")
             appendLine("Rules:")
             appendLine("- tap: arg must be text that is exactly visible on the screen below.")
             appendLine("- type: arg is the text to type into the focused or first editable field.")
+            appendLine("- search: arg is what to search for; it opens the app's search box, types and submits.")
             appendLine("- open_app: arg is the app name. back/home/scroll_down/scroll_up need arg \"\".")
             appendLine("- done: arg is a short message for the user saying what was finished.")
             appendLine("- chat: use only if the user is just talking and not asking you to operate the phone.")
@@ -71,6 +73,7 @@ object ScreenAgentPlanner {
         return when (action) {
             "tap" -> if (arg.isEmpty()) AgentAction.Unknown(reply.take(160)) else AgentAction.Tap(arg)
             "type" -> if (arg.isEmpty()) AgentAction.Unknown(reply.take(160)) else AgentAction.Type(arg)
+            "search" -> if (arg.isEmpty()) AgentAction.Unknown(reply.take(160)) else AgentAction.Search(arg)
             "open_app" -> if (arg.isEmpty()) AgentAction.Unknown(reply.take(160)) else AgentAction.OpenApp(arg)
             "back" -> AgentAction.Navigate(NavigationAction.BACK)
             "home" -> AgentAction.Navigate(NavigationAction.HOME)

@@ -1107,8 +1107,13 @@ class PhoneControlEngine(private val context: Context) {
 
         // 2. Match against all visible installed launcher apps
         val apps = getInstalledApps()
-        val match = selectBestAppMatch(apps, cleanQuery)
-            ?: AppNameMatcher.indexOfSoundMatch(apps.map { it.label }, cleanQuery)?.let { apps[it] }
+        val match = if (knownCandidates.isNotEmpty()) {
+            // A well-known app that is missing must not turn into a look-alike app.
+            apps.firstOrNull { normalizeAppKey(it.label) == normalizedQuery }
+        } else {
+            selectBestAppMatch(apps, cleanQuery)
+                ?: AppNameMatcher.indexOfSoundMatch(apps.map { it.label }, cleanQuery)?.let { apps[it] }
+        }
         if (match != null) {
             return launchApp(match.packageName, match.label)
         }
@@ -1128,6 +1133,16 @@ class PhoneControlEngine(private val context: Context) {
         } else {
             PhoneActionResult.Failed("I couldn't find an installed app matching \"$cleanQuery\" on this device.")
         }
+    }
+
+    /** Installed package for a spoken app name, or null. Known apps resolve only to their own package. */
+    fun resolveAppPackage(name: String): String? {
+        val key = normalizeAppKey(name)
+        val known = KNOWN_APP_PACKAGES[key].orEmpty()
+        if (known.isNotEmpty()) {
+            return known.firstOrNull { isPackageVisibleAndInstalled(context.packageManager, it) }
+        }
+        return selectBestAppMatch(getInstalledApps(), name)?.packageName
     }
 
     fun launchApp(packageName: String, label: String): PhoneActionResult {
@@ -1375,9 +1390,10 @@ class PhoneControlEngine(private val context: Context) {
 
             return apps.firstOrNull { it.label.lowercase() == clean }
                 ?: apps.firstOrNull { normalizeAppKey(it.label) == compact }
-                ?: apps.firstOrNull { it.label.lowercase().startsWith(clean) }
-                ?: apps.firstOrNull { it.label.lowercase().contains(clean) || normalizeAppKey(it.label).contains(compact) }
-                ?: apps.firstOrNull { it.packageName.lowercase().contains(compact) }
+                // Partial matches count only when exactly one app fits; a guess opens the wrong app.
+                ?: apps.singleOrNull { compact.length >= 3 && it.label.lowercase().startsWith(clean) }
+                ?: apps.singleOrNull { compact.length >= 4 && normalizeAppKey(it.label).contains(compact) }
+                ?: apps.singleOrNull { compact in it.packageName.lowercase().split('.') }
         }
 
         private val CONTACT_HONORIFICS = setOf(

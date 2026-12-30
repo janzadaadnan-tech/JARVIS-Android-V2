@@ -13,6 +13,9 @@ import com.jarvis.assistant.config.JarvisConfig
 import com.jarvis.assistant.control.ActionOutcome
 import com.jarvis.assistant.control.AgentAction
 import com.jarvis.assistant.control.ScreenAgentPlanner
+import com.jarvis.assistant.control.DeviceMissionRunner
+import com.jarvis.assistant.domain.DeviceMissionParser
+import com.jarvis.assistant.domain.DeviceStep
 import com.jarvis.assistant.control.MediaTransport
 import com.jarvis.assistant.control.PhoneControlEngine
 import com.jarvis.assistant.control.JarvisControlService
@@ -690,7 +693,9 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
             }
             is ParsedCommand.SeekMedia -> {
                 val outcome = mediaTransport.seekRelative(command.seconds, command.forward)
-                if (outcome.fallbackToKeys) {
+                if (outcome.fallbackToKeys && command.seconds == 10 && JarvisControlService.foregroundPackage() == "com.google.android.youtube") {
+                    appendActionOutcome(JarvisControlService.doubleTapSeek(command.seconds, command.forward))
+                } else if (outcome.fallbackToKeys) {
                     handleActionResult(phoneControl.seekMedia(command.seconds, command.forward))
                 } else {
                     appendAssistantReply(outcome.message, isError = !outcome.succeeded)
@@ -708,11 +713,23 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                 }
             }
             is ParsedCommand.Navigate -> navigatePhone(command.action)
-            is ParsedCommand.TapOnScreen -> appendActionOutcome(JarvisControlService.verifiedClick(command.label))
+            is ParsedCommand.TapOnScreen -> if (JarvisControlService.isEnabled) {
+                appendActionOutcome(JarvisControlService.verifiedClick(command.label))
+            } else {
+                promptForAccessibility()
+            }
             is ParsedCommand.LongPressOnScreen -> appendActionOutcome(JarvisControlService.verifiedLongPress(command.label))
             is ParsedCommand.DragOnScreen -> appendActionOutcome(JarvisControlService.verifiedDrag(command.fromX, command.fromY, command.toX, command.toY))
-            is ParsedCommand.TypeOnScreen -> appendActionOutcome(JarvisControlService.verifiedType(command.text))
-            is ParsedCommand.SearchInCurrentApp -> appendActionOutcome(JarvisControlService.verifiedType(command.query))
+            is ParsedCommand.TypeOnScreen -> if (JarvisControlService.isEnabled) {
+                appendActionOutcome(JarvisControlService.verifiedType(command.text))
+            } else {
+                promptForAccessibility()
+            }
+            is ParsedCommand.SearchInCurrentApp -> if (JarvisControlService.isEnabled) {
+                appendActionOutcome(JarvisControlService.searchInApp(command.query))
+            } else {
+                promptForAccessibility()
+            }
             else -> handleParsedCommand(command)
         }
     }
@@ -982,6 +999,14 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
             }
         }
 
+        // "Open YouTube, search X, play the first video": in-app steps through Accessibility.
+        val deviceSteps = DeviceMissionParser.parse(text)
+        if (deviceSteps != null) {
+            _uiState.update { it.copy(neuralStage = NeuralStage.RESPONDING, neuralRouteLabel = "Device mission") }
+            runDeviceMission(deviceSteps)
+            return
+        }
+
         // Several actions in one sentence: run them as an ordered plan with one honest report.
         val plan = CommandPlanner.plan(text)
         if (plan != null) {
@@ -1024,6 +1049,26 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
 
         // Otherwise forward to Cloudflare Worker AI backend (Groq primary / Gemini fallback) with approved memory
         sendToAiBackend(text)
+    }
+
+    private fun runDeviceMission(steps: List<DeviceStep>) {
+        if (!JarvisControlService.isEnabled) {
+            promptForAccessibility()
+            return
+        }
+        screenAgentJob?.cancel()
+        screenAgentJob = viewModelScope.launch {
+            val report = DeviceMissionRunner(phoneControl, mediaTransport).run(steps)
+            appendAssistantReply(report.text, isError = report.failed)
+        }
+    }
+
+    private fun promptForAccessibility() {
+        appendAssistantReply(
+            "Ek dafa Accessibility on karein: Installed apps → JARVIS → On. Phir command dobara kahein. " +
+                "Agar switch band ho to App info → ⋮ → Allow restricted settings."
+        )
+        JarvisControlService.openSettings(getApplication())
     }
 
     /** Cheap gate so that plain conversation does not trigger a screen-agent AI call. */
@@ -1080,6 +1125,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
             val outcome: ActionOutcome = when (action) {
                 is AgentAction.Tap -> JarvisControlService.verifiedClick(action.label)
                 is AgentAction.Type -> JarvisControlService.verifiedType(action.text)
+                is AgentAction.Search -> JarvisControlService.searchInApp(action.query)
                 is AgentAction.Navigate -> JarvisControlService.verifiedNavigate(action.action)
                 is AgentAction.OpenApp -> phoneControl.launchAppByQuery(action.name).toOutcome()
                 is AgentAction.Done -> {

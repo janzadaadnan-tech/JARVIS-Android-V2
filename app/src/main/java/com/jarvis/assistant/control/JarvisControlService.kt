@@ -141,7 +141,132 @@ class JarvisControlService : AccessibilityService() {
         return findEditable(root)?.text?.toString()
     }
 
+    private fun allNodes(node: AccessibilityNodeInfo, output: MutableList<AccessibilityNodeInfo> = mutableListOf()): List<AccessibilityNodeInfo> {
+        output.add(node)
+        for (i in 0 until node.childCount) node.getChild(i)?.let { allNodes(it, output) }
+        return output
+    }
+
+    private fun screenNodes(): List<AccessibilityNodeInfo> = rootInActiveWindow?.let { allNodes(it) }.orEmpty()
+
+    private fun describe(node: AccessibilityNodeInfo): String {
+        val hint = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) node.hintText?.toString().orEmpty() else ""
+        return listOf(node.text?.toString().orEmpty(), node.contentDescription?.toString().orEmpty(), hint,
+            node.viewIdResourceName.orEmpty()).joinToString(" ").lowercase(Locale.ROOT)
+    }
+
+    private fun isSearchNode(node: AccessibilityNodeInfo): Boolean {
+        val label = describe(node)
+        return listOf("search", "url_bar", "تلاش").any { label.contains(it) }
+    }
+
+    private fun click(node: AccessibilityNodeInfo): Boolean {
+        var target: AccessibilityNodeInfo? = node
+        while (target != null) {
+            if (target.isEnabled && target.isClickable && target.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true
+            target = target.parent
+        }
+        return false
+    }
+
+    private suspend fun <T : Any> poll(timeoutMs: Long, probe: () -> T?): T? {
+        var waited = 0L
+        while (true) {
+            probe()?.let { return it }
+            if (waited >= timeoutMs) return null
+            delay(300L)
+            waited += 300L
+        }
+    }
+
+    /**
+     * Opens the app's search box, types, and submits. Text only goes into a field that is a search
+     * or address box, so a chat message box is never filled or sent by this.
+     */
+    private suspend fun search(query: String): ActionOutcome {
+        fun searchField() = screenNodes().firstOrNull { it.isEditable && it.isEnabled && isSearchNode(it) }
+        var opened = false
+        if (searchField() == null) {
+            opened = poll(4_000L) { screenNodes().firstOrNull { !it.isEditable && isSearchNode(it) && click(it) } } != null
+        }
+        val field = poll(3_000L) {
+            searchField() ?: if (opened) screenNodes().firstOrNull { it.isEditable && it.isFocused } else null
+        } ?: return ActionOutcome.Failed("I couldn't find a search box in this app.")
+        field.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+        val args = Bundle().apply { putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, query) }
+        if (!field.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)) {
+            return ActionOutcome.Failed("The search box did not accept the text.")
+        }
+        delay(700L)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
+            field.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)) {
+            delay(1_500L)
+            return ActionOutcome.Unverified("Searched for \"$query\".")
+        }
+        val suggestion = screenNodes().firstOrNull {
+            !it.isEditable && it.text?.toString().equals(query, ignoreCase = true)
+        }
+        return if (suggestion != null && click(suggestion)) {
+            delay(1_500L)
+            ActionOutcome.Unverified("Searched for \"$query\".")
+        } else {
+            ActionOutcome.Failed("I typed \"$query\" but could not press search. Press the keyboard's search key.")
+        }
+    }
+
+    /** Video results announce themselves as "... play video" or include a view count. */
+    private fun resultNodes(): List<AccessibilityNodeInfo> = screenNodes().filter { node ->
+        val label = node.contentDescription?.toString().orEmpty().lowercase(Locale.ROOT)
+        ActionVerification.isVideoResult(label)
+    }
+
+    private fun tapAt(x: Float, y: Float, taps: Int): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return false
+        val path = Path().apply { moveTo(x, y) }
+        val gesture = GestureDescription.Builder()
+        repeat(taps) { gesture.addStroke(GestureDescription.StrokeDescription(path, it * 120L, 40L)) }
+        return dispatchGesture(gesture.build(), null, null)
+    }
+
+    private fun seekByDoubleTap(forward: Boolean): Boolean {
+        val player = screenNodes().firstOrNull {
+            val id = it.viewIdResourceName.orEmpty()
+            id.endsWith("/watch_player") || id.endsWith("/player_view")
+        } ?: return false
+        val bounds = android.graphics.Rect().also { player.getBoundsInScreen(it) }
+        if (bounds.isEmpty) return false
+        return tapAt(bounds.left + bounds.width() * if (forward) 0.82f else 0.18f, bounds.exactCenterY(), 2)
+    }
+
     companion object {
+        fun foregroundPackage(): String? = instance?.rootInActiveWindow?.packageName?.toString()
+
+        suspend fun searchInApp(query: String): ActionOutcome =
+            instance?.search(query) ?: ActionOutcome.Failed(NOT_ENABLED)
+
+        /** Taps the [position]th (1-based) video result that is on screen. */
+        suspend fun tapResult(position: Int): ActionOutcome {
+            val service = instance ?: return ActionOutcome.Failed(NOT_ENABLED)
+            val node = service.poll(6_000L) { service.resultNodes().getOrNull(position - 1) }
+                ?: return ActionOutcome.Failed("I couldn't find video result number $position on this screen.")
+            val title = node.contentDescription?.toString().orEmpty().take(60)
+            return if (service.click(node)) {
+                delay(1_500L)
+                ActionOutcome.Unverified("Tapped: $title")
+            } else {
+                ActionOutcome.Failed("That result could not be tapped.")
+            }
+        }
+
+        fun doubleTapSeek(seconds: Int, forward: Boolean): ActionOutcome {
+            val service = instance ?: return ActionOutcome.Failed(NOT_ENABLED)
+            if (seconds != 10 || !service.seekByDoubleTap(forward)) {
+                return ActionOutcome.Failed("I couldn't seek $seconds seconds here. Allow notification access for exact seeking.")
+            }
+            val direction = if (forward) "forward" else "back"
+            return ActionOutcome.Unverified("Double-tapped the player to skip 10 seconds $direction.")
+        }
+
         private const val NOT_ENABLED = "Accessibility is not enabled for JARVIS. Turn it on in Accessibility settings, then try again."
 
         @Volatile private var instance: JarvisControlService? = null

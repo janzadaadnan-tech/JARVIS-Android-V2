@@ -202,6 +202,8 @@ fun ControlsScreen(
                 }
             }
 
+            item { AutomationSetupCard() }
+
             // Studio Launchers
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
