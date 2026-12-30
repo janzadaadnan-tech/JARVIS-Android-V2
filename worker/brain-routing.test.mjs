@@ -135,6 +135,68 @@ test("both providers unavailable returns a real service error", async () => {
   assert.ok(body.error);
 });
 
+
+test("complex Gemini tasks retain normal thinking even when fastVoice is requested", async () => {
+  const payloads = [];
+  globalThis.fetch = async (_url, init) => {
+    payloads.push(JSON.parse(init.body));
+    return json({ candidates: [{ content: { parts: [{ text: "Reasoning response" }] } }] });
+  };
+  try {
+    const makeRequest = (text, ip) => new Request("https://example.workers.dev/chat", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "CF-Connecting-IP": ip },
+      body: JSON.stringify({ messages: [{ role: "user", content: text }], fastVoice: true })
+    });
+    const env = { GEMINI_API_KEY: "test-gemini", GEMINI_MODEL: "gemini-2.5-flash" };
+    await worker.fetch(makeRequest("Explain why this conclusion contradicts the evidence.", "thinking-complex"), env);
+    assert.equal(payloads[0].generationConfig.thinkingConfig, undefined);
+
+    await worker.fetch(makeRequest("Hello Jarvis", "thinking-routine"), env);
+    assert.equal(payloads[1].generationConfig.thinkingConfig.thinkingBudget, 0);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("conversation history memory and Roman Urdu language instruction reach Gemini", async () => {
+  let payload = null;
+  globalThis.fetch = async (_url, init) => {
+    payload = JSON.parse(init.body);
+    return json({ candidates: [{ content: { parts: [{ text: "Context-aware response" }] } }] });
+  };
+  try {
+    const req = new Request("https://example.workers.dev/chat", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "CF-Connecting-IP": "brain-context" },
+      body: JSON.stringify({
+        language: "roman-ur",
+        memoryContext: "- [Preference] User prefers Roman Urdu replies",
+        messages: [
+          { role: "user", content: "Mera jawab kis zaban mein hona chahiye?" },
+          { role: "assistant", content: "Aap Roman Urdu pasand karte hain." },
+          { role: "user", content: "Aur ab kya?" }
+        ]
+      })
+    });
+    const response = await worker.fetch(req, {
+      GEMINI_API_KEY: "test-gemini",
+      GEMINI_MODEL: "gemini-2.5-flash-lite"
+    });
+    assert.equal(response.status, 200);
+    const system = payload.systemInstruction.parts[0].text;
+    assert.match(system, /Active language: Roman Urdu/);
+    assert.match(system, /User-approved personal context/);
+    assert.match(system, /User prefers Roman Urdu replies/);
+    const joined = payload.contents.map((item) => item.parts.map((part) => part.text).join(" ")).join(" ");
+    assert.match(joined, /Mera jawab kis zaban mein hona chahiye/);
+    assert.match(joined, /Aap Roman Urdu pasand karte hain/);
+    assert.match(joined, /Aur ab kya/);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
 test("health exposes configured providers without claiming a per-request active provider", async () => {
   const response = await worker.fetch(new Request("https://example.workers.dev/health"), {
     GROQ_API_KEY: "test-groq",
