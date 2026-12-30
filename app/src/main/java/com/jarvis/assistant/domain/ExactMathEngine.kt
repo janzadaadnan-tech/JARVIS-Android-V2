@@ -155,7 +155,7 @@ object ExactMathEngine {
             val exponent = parseFactor()?.toBigIntegerExact()?.intValueExact() ?: return null
             if (exponent !in -100..100) return null
             return if (exponent >= 0) {
-                base.pow(exponent, ExactMathEngine.context)
+                base.pow(exponent)
             } else {
                 if (base.compareTo(BigDecimal.ZERO) == 0) null
                 else BigDecimal.ONE.divide(base.pow(-exponent, ExactMathEngine.context), ExactMathEngine.context)

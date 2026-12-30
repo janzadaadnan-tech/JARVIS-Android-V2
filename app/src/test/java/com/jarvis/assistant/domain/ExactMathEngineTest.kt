@@ -27,6 +27,7 @@ class ExactMathEngineTest {
         assertEquals("2.5", ExactMathEngine.evaluate("5 ÷ 2"))
         assertEquals("14", ExactMathEngine.evaluate("2 + 3 * 4"))
         assertEquals("512", ExactMathEngine.evaluate("2^9"))
+        assertEquals(java.math.BigInteger("99").pow(100).toString(), ExactMathEngine.evaluate("99^100"))
     }
 
     @Test fun solvesSupportedLinearEquations() {
