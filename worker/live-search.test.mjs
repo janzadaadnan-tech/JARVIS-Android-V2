@@ -153,6 +153,44 @@ test("Gemini timeout is reported honestly instead of fabricated live data", asyn
   }
 });
 
+
+test("search provider HTTP failure is surfaced as failure", async () => {
+  globalThis.fetch = async (url) => {
+    if (String(url).includes("generativelanguage.googleapis.com")) return json({ error: { message: "upstream unavailable" } }, 503);
+    throw new Error("RSS not expected for a non-news query");
+  };
+  try {
+    const response = await worker.fetch(
+      request("Find the current status of a specific live service", "search-provider-503"),
+      { GEMINI_API_KEY: "test-gemini", GEMINI_MODEL: "gemini-2.5-flash-lite" }
+    );
+    const body = await response.json();
+    assert.equal(response.status, 503);
+    assert.equal(body.searchProvider, "none");
+    assert.match(body.error, /failed on Gemini/i);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("Gemini text without grounding sources is rejected as unverified", async () => {
+  globalThis.fetch = async () => json({
+    candidates: [{ content: { parts: [{ text: "An unsupported live claim." }] } }]
+  });
+  try {
+    const response = await worker.fetch(
+      request("What is happening right now in a specific place?", "search-no-sources"),
+      { GEMINI_API_KEY: "test-gemini", GEMINI_MODEL: "gemini-2.5-flash-lite" }
+    );
+    const body = await response.json();
+    assert.equal(response.status, 502);
+    assert.equal(body.searchProvider, "none");
+    assert.match(body.error, /no verifiable sources/i);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
 test("search failure after rate limit stays an error when no suitable news fallback exists", async () => {
   globalThis.fetch = async (url) => {
     if (String(url).includes("generativelanguage.googleapis.com")) return json({}, 429);

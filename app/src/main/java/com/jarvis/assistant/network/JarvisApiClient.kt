@@ -285,11 +285,11 @@ class JarvisApiClient {
                     }
                     finalReply.isNotEmpty() && streamCompletionEvent?.done == true -> ApiResult.Success(
                         reply = finalReply,
-                        provider = streamCompletionEvent.provider,
-                        model = streamCompletionEvent.model,
-                        routeReason = streamCompletionEvent.routeReason,
-                        latencyMs = streamCompletionEvent.latencyMs,
-                        fallbackFrom = streamCompletionEvent.fallbackFrom
+                        provider = streamCompletionEvent!!.provider,
+                        model = streamCompletionEvent!!.model,
+                        routeReason = streamCompletionEvent!!.routeReason,
+                        latencyMs = streamCompletionEvent!!.latencyMs,
+                        fallbackFrom = streamCompletionEvent!!.fallbackFrom
                     )
                     finalReply.isNotEmpty() -> {
                         DiagnosticsLog.record("ChatStream", "SSE ended before a completion event")
@@ -941,9 +941,11 @@ class JarvisApiClient {
                 }
                 val providerHealthSummary = json?.optJSONObject("lastObservedProviderHealth")?.let { health ->
                     val entries = mutableListOf<String>()
-                    val keys = health.keys()
-                    while (keys.hasNext()) {
-                        val key = keys.next()
+                    val keys = mutableListOf<String>()
+                    val iterator = health.keys()
+                    while (iterator.hasNext()) keys.add(iterator.next())
+                    keys.sortBy { key -> when (key) { "groq" -> 0; "gemini" -> 1; else -> 2 } }
+                    keys.forEach { key ->
                         val status = health.optJSONObject(key)?.optString("status")?.takeIf { it.isNotBlank() } ?: "unknown"
                         entries.add("$key: $status")
                     }
