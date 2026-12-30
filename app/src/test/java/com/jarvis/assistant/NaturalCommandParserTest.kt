@@ -114,4 +114,23 @@ class NaturalCommandParserTest {
         val chat = NaturalCommandParser.parse("Explain quantum computing simply")
         assertEquals(ParsedCommand.None, chat)
     }
+    @Test
+    fun `parses spoken percent values for volume and brightness`() {
+        val volume = NaturalCommandParser.parse("volume 40 percent karo")
+        assertTrue(volume is ParsedCommand.AdjustVolume)
+        assertEquals(40, (volume as ParsedCommand.AdjustVolume).absolutePercent)
+
+        val brightness = NaturalCommandParser.parse("brightness 60 percent karo")
+        assertTrue(brightness is ParsedCommand.SetBrightness)
+        assertEquals(60, (brightness as ParsedCommand.SetBrightness).percent)
+
+        val spacedPercent = NaturalCommandParser.parse("brightness 60 per cent karo")
+        assertTrue(spacedPercent is ParsedCommand.SetBrightness)
+        assertEquals(60, (spacedPercent as ParsedCommand.SetBrightness).percent)
+
+        val symbolPercent = NaturalCommandParser.parse("volume 40%")
+        assertTrue(symbolPercent is ParsedCommand.AdjustVolume)
+        assertEquals(40, (symbolPercent as ParsedCommand.AdjustVolume).absolutePercent)
+    }
+
 }
