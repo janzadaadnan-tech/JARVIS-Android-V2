@@ -127,10 +127,7 @@ class JarvisAgentService : Service() {
 
         fun start(context: Context) {
             val intent = Intent(context, JarvisAgentService::class.java)
-            runCatching {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) context.startForegroundService(intent)
-                else context.startService(intent)
-            }
+            runCatching { context.startService(intent) }
         }
 
         fun stop(context: Context) {
