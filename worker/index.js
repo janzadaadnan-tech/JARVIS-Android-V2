@@ -33,6 +33,36 @@ const SEARCH_CACHE_MAX_ENTRIES = 100;
 const searchResultCache = new Map();
 const searchInFlight = new Map();
 
+const providerHealthState = Object.create(null);
+
+function recordProviderHealth(provider, ok, model, error) {
+  const previous = providerHealthState[provider] || {};
+  const timestamp = new Date().toISOString();
+  providerHealthState[provider] = {
+    status: ok ? "healthy" : "degraded",
+    lastCheckedAt: timestamp,
+    lastSuccessAt: ok ? timestamp : (previous.lastSuccessAt || null),
+    lastErrorAt: ok ? (previous.lastErrorAt || null) : timestamp,
+    lastModel: model || previous.lastModel || null,
+    lastError: ok ? null : String(error || "Upstream request failed.").slice(0, 180)
+  };
+}
+
+function getProviderHealth(configuredProviders) {
+  return Object.fromEntries(configuredProviders.map((provider) => [
+    provider,
+    providerHealthState[provider] || {
+      status: "unknown",
+      lastCheckedAt: null,
+      lastSuccessAt: null,
+      lastErrorAt: null,
+      lastModel: null,
+      lastError: null
+    }
+  ]));
+}
+
+
 // Best-effort per-isolate rate limiter. Production-wide limits should also be configured in Cloudflare.
 const RATE_LIMIT_WINDOW_MS = 60_000;
 const ipRequests = new Map();
@@ -128,6 +158,7 @@ export default {
         provider: chatProvider,
         configuredProviders,
         routingMode: configuredProviders.length > 1 ? "task-aware" : "single-provider",
+        lastObservedProviderHealth: getProviderHealth(configuredProviders),
         ttsConfigured: (hasElevenKey && hasValidVoiceId) || azureConfig(env) !== null,
         ttsVoiceId: effectiveVoiceId,
         ttsVoiceProfile: resolveElevenLabsVoiceProfile(effectiveVoiceId),
@@ -382,6 +413,7 @@ async function callGroqChat(env, systemPrompt, safeMessages, timeoutMs) {
 
     if (!groqResponse.ok) {
       const mappedStatus = groqResponse.status === 429 ? 429 : 502;
+      recordProviderHealth("groq", false, "llama-3.3-70b-versatile", "HTTP " + groqResponse.status);
       return {
         ok: false,
         status: mappedStatus,
@@ -396,6 +428,7 @@ async function callGroqChat(env, systemPrompt, safeMessages, timeoutMs) {
 
     const reply = result?.choices?.[0]?.message?.content;
     if (typeof reply !== "string" || reply.trim().length === 0) {
+      recordProviderHealth("groq", false, "llama-3.3-70b-versatile", "Empty AI response.");
       return {
         ok: false,
         status: 502,
@@ -403,8 +436,10 @@ async function callGroqChat(env, systemPrompt, safeMessages, timeoutMs) {
       };
     }
 
+    recordProviderHealth("groq", true, "llama-3.3-70b-versatile");
     return { ok: true, reply: reply.trim(), provider: "groq", model: "llama-3.3-70b-versatile" };
   } catch (error) {
+    recordProviderHealth("groq", false, "llama-3.3-70b-versatile", error?.name === "AbortError" ? "Request timed out." : "Upstream AI service error.");
     if (error && error.name === "AbortError") {
       return {
         ok: false,
@@ -551,6 +586,7 @@ function streamChatResponse(env, systemPrompt, safeMessages, headers, timeoutMs,
                 streamedAny = true;
                 sendEvent({ delta });
               });
+          recordProviderHealth(provider, result.ok, result.model, result.error);
 
           if (result.ok) {
             sendEvent({
@@ -1031,10 +1067,12 @@ async function callGeminiChat(env, systemPrompt, safeMessages, timeoutMs, fastVo
     );
     if (attempt.ok) {
       if (!configuredModel) cachedGeminiModel = modelName;
+      recordProviderHealth("gemini", true, modelName);
       return { ...attempt, provider: "gemini", model: attempt.model || modelName };
     }
     lastResult = attempt;
     if (configuredModel || !isRetryableGeminiStatus(attempt.upstreamStatus)) {
+      recordProviderHealth("gemini", false, modelName, attempt.errorBody?.error || "Gemini request failed.");
       return attempt;
     }
     if (cachedGeminiModel === modelName && (attempt.upstreamStatus === 404 || attempt.upstreamStatus === 503 || attempt.upstreamStatus === 504)) {
@@ -1058,12 +1096,15 @@ async function callGeminiChat(env, systemPrompt, safeMessages, timeoutMs, fastVo
       );
       if (retryResult.ok) {
         cachedGeminiModel = discovered;
+        recordProviderHealth("gemini", true, discovered);
         return { ...retryResult, provider: "gemini", model: retryResult.model || discovered };
       }
+      recordProviderHealth("gemini", false, discovered, retryResult.errorBody?.error || "Gemini request failed.");
       return retryResult;
     }
   }
 
+  recordProviderHealth("gemini", false, lastResult.model || configuredModel || candidates[candidates.length - 1], lastResult.errorBody?.error || "Gemini request failed.");
   return lastResult;
 }
 
