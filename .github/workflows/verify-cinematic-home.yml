@@ -28,5 +28,7 @@ jobs:
         uses: gradle/actions/setup-gradle@v4
       - name: Build debug APK
         run: ./gradlew --no-daemon :app:assembleDebug
+      - name: Build release APK (unsigned PR validation)
+        run: ./gradlew --no-daemon :app:assembleRelease
       - name: Run unit tests
         run: ./gradlew --no-daemon :app:testDebugUnitTest
