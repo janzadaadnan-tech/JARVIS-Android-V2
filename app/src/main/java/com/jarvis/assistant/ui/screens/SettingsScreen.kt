@@ -1,6 +1,9 @@
 package com.jarvis.assistant.ui.screens
 
 import android.Manifest
+import android.content.ComponentName
+import android.content.Intent
+import android.os.PowerManager
 import android.content.pm.PackageManager
 import android.os.Build
 import android.provider.Settings
@@ -67,6 +70,8 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.jarvis.assistant.audio.JarvisSoundEngine
+import com.jarvis.assistant.control.JarvisControlService
+import com.jarvis.assistant.notifications.JarvisNotificationListener
 import com.jarvis.assistant.config.JarvisConfig
 import com.jarvis.assistant.data.model.AppSettings
 import com.jarvis.assistant.data.model.HudColorTheme
@@ -720,6 +725,60 @@ fun SettingsScreen(
                     ) {
                         Text("Open Android App Settings")
                     }
+                }
+            }
+
+            // Hands-free agent permission onboarding
+            item {
+                val enabledServices = Settings.Secure.getString(
+                    context.contentResolver,
+                    Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
+                ).orEmpty()
+                val accessibilityComponent = ComponentName(context, JarvisControlService::class.java).flattenToString()
+                val hasAccessibility = enabledServices.split(':').any { it.equals(accessibilityComponent, ignoreCase = true) }
+                val hasOverlay = Settings.canDrawOverlays(context)
+                val hasNotificationAccess = JarvisNotificationListener.hasAccess(context)
+                val powerManager = context.getSystemService(android.content.Context.POWER_SERVICE) as? PowerManager
+                val batteryUnrestricted = Build.VERSION.SDK_INT < Build.VERSION_CODES.M ||
+                    powerManager?.isIgnoringBatteryOptimizations(context.packageName) == true
+
+                SettingsCard(title = "Hands-Free Agent Setup") {
+                    Text(
+                        "Enable these Android access settings to let the voice agent work across apps. Android still protects secure screens and sensitive actions.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    PermissionRow("Accessibility control", hasAccessibility)
+                    OutlinedButton(
+                        onClick = { JarvisControlService.openSettings(context) },
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text("Enable Accessibility Service") }
+
+                    PermissionRow("Floating voice orb (Overlay)", hasOverlay)
+                    OutlinedButton(
+                        onClick = {
+                            val intent = Intent(
+                                Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                                android.net.Uri.parse("package:${context.packageName}")
+                            )
+                            context.startActivity(intent)
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text("Allow Display Over Other Apps") }
+
+                    PermissionRow("Notification reading and replies", hasNotificationAccess)
+                    OutlinedButton(
+                        onClick = { JarvisNotificationListener.openAccessSettings(context) },
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text("Enable Notification Access") }
+
+                    PermissionRow("Battery optimization exemption", batteryUnrestricted)
+                    OutlinedButton(
+                        onClick = {
+                            context.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text("Open Battery Optimization Settings") }
                 }
             }
 
