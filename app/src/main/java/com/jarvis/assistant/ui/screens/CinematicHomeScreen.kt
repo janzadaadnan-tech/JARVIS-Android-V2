@@ -106,6 +106,7 @@ fun CinematicHomeScreen(
                 drawLine(Color(0x2023CFFF), Offset(0f, yy), Offset(size.width, yy), 1.dp.toPx())
             }
         }
+        val containerMaxWidth = this.maxWidth
         Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(5.dp)) {
             Header(state = state, onSettings = { onNavigate(JarvisTab.SETTINGS) }, onApps = onOpenApps)
             NavigationTabs(selected = state.selectedTab, onNavigate = onNavigate)
@@ -116,10 +117,10 @@ fun CinematicHomeScreen(
                     isSpeaking = state.isSpeaking || state.isSynthesizingVoice,
                     audioLevel = state.audioLevel,
                     onClick = onMicClick,
-                    modifier = Modifier.fillMaxSize().padding(horizontal = maxWidth * .13f, vertical = 2.dp)
+                    modifier = Modifier.fillMaxSize().padding(horizontal = containerMaxWidth * .13f, vertical = 2.dp)
                 )
                 Column(
-                    Modifier.align(Alignment.CenterStart).fillMaxHeight(.55f).width(maxWidth * .25f),
+                    Modifier.align(Alignment.CenterStart).fillMaxHeight(.55f).width(containerMaxWidth * .25f),
                     verticalArrangement = Arrangement.Center
                 ) {
                     HudPanel(Modifier.fillMaxWidth(), "JARVIS", "AI v2.0") {
