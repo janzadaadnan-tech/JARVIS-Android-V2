@@ -36,6 +36,7 @@ import com.jarvis.assistant.data.model.InstalledAppInfo
 import com.jarvis.assistant.data.model.PendingConfirmation
 import com.jarvis.assistant.data.model.PhoneActionResult
 import com.jarvis.assistant.domain.AppNameMatcher
+import com.jarvis.assistant.domain.AppLaunchResolver
 import com.jarvis.assistant.domain.MediaAction
 import com.jarvis.assistant.domain.SystemSettingType
 import com.jarvis.assistant.domain.YouTubeActionMode
@@ -1107,7 +1108,7 @@ class PhoneControlEngine(private val context: Context) {
 
         // 2. Match against all visible installed launcher apps
         val apps = getInstalledApps()
-        val match = selectBestAppMatch(apps, cleanQuery)
+        val match = AppLaunchResolver.resolve(apps, cleanQuery)
             ?: AppNameMatcher.indexOfSoundMatch(apps.map { it.label }, cleanQuery)?.let { apps[it] }
         if (match != null) {
             return launchApp(match.packageName, match.label)
