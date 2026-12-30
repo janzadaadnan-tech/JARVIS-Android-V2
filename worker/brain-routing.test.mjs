@@ -198,6 +198,69 @@ test("conversation history memory and Roman Urdu language instruction reach Gemi
 });
 
 
+
+test("streaming chat reports the actual selected provider and completion metadata", async () => {
+  globalThis.fetch = async (url) => {
+    assert.ok(String(url).includes("api.groq.com"));
+    return new Response(
+      "data: " + JSON.stringify({ choices: [{ delta: { content: "Hello from Groq." } }] }) + "\n\ndata: [DONE]\n\n",
+      { status: 200, headers: { "Content-Type": "text/event-stream" } }
+    );
+  };
+  try {
+    const req = new Request("https://example.workers.dev/chat", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "CF-Connecting-IP": "brain-stream-groq" },
+      body: JSON.stringify({ messages: [{ role: "user", content: "Hi Jarvis" }], stream: true })
+    });
+    const response = await worker.fetch(req, { GROQ_API_KEY: "test-groq" });
+    const streamText = await response.text();
+    assert.equal(response.status, 200);
+    assert.match(streamText, /"provider":"groq"/);
+    assert.match(streamText, /"routeReason":"fast conversational or routine task"/);
+    assert.match(streamText, /"done":true/);
+    assert.match(streamText, /"reply":"Hello from Groq\."/);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("streaming falls back to Groq when Gemini fails before emitting any content", async () => {
+  globalThis.fetch = async (url) => {
+    if (String(url).includes("generativelanguage.googleapis.com")) return new Response("{}", { status: 503 });
+    if (String(url).includes("api.groq.com")) {
+      return new Response(
+        "data: " + JSON.stringify({ choices: [{ delta: { content: "Recovered stream." } }] }) + "\n\ndata: [DONE]\n\n",
+        { status: 200, headers: { "Content-Type": "text/event-stream" } }
+      );
+    }
+    throw new Error("Unexpected URL");
+  };
+  try {
+    const req = new Request("https://example.workers.dev/chat", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "CF-Connecting-IP": "brain-stream-fallback" },
+      body: JSON.stringify({
+        messages: [{ role: "user", content: "Analyze the root cause and compare the possible explanations step by step." }],
+        stream: true,
+        fastVoice: true
+      })
+    });
+    const response = await worker.fetch(req, {
+      GROQ_API_KEY: "test-groq",
+      GEMINI_API_KEY: "test-gemini",
+      GEMINI_MODEL: "gemini-2.5-flash-lite"
+    });
+    const streamText = await response.text();
+    assert.equal(response.status, 200);
+    assert.match(streamText, /"provider":"groq"/);
+    assert.match(streamText, /"fallbackFrom":"gemini"/);
+    assert.match(streamText, /"reply":"Recovered stream\."/);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
 test("last-observed provider health changes only after real mocked provider calls", async () => {
   globalThis.fetch = async (url) => {
     if (String(url).includes("generativelanguage.googleapis.com")) return json({ error: { message: "temporary" } }, 503);
