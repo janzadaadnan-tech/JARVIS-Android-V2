@@ -1777,13 +1777,14 @@ function mergeSources(...lists) {
 }
 
 async function resolveLiveSearch(env, query) {
+  const startedAt = Date.now();
   const key = query.toLowerCase().replace(/\s+/g, " ").trim();
   const now = Date.now();
   const cached = searchResultCache.get(key);
   if (cached && cached.expiresAt > now) {
     return {
       status: 200,
-      body: { ...cached.body, generatedAt: new Date().toISOString(), cached: true }
+      body: { ...cached.body, generatedAt: new Date().toISOString(), cached: true, latencyMs: Date.now() - startedAt }
     };
   }
   if (cached) searchResultCache.delete(key);
@@ -1824,11 +1825,19 @@ async function resolveLiveSearch(env, query) {
         ? "Gemini search rate limit reached and no live news fallback was available. Please retry later."
         : (geminiRes?.error || rssRes?.error || "Live web search is currently unavailable.");
       return {
-        status: geminiRes?.status || rssRes?.status || 502,
-        body: { error, searchProvider: "none", searchAttempted: Boolean(env.GEMINI_API_KEY) }
+        status: geminiRes?.status || rssRes?.status || (!env.GEMINI_API_KEY ? 503 : 502),
+        body: {
+          error: geminiRes?.status === 429
+            ? "Gemini search rate limit reached and no alternate live source was available. Please retry later."
+            : error,
+          searchProvider: "none",
+          searchAttempted: Boolean(env.GEMINI_API_KEY),
+          latencyMs: Date.now() - startedAt
+        }
       };
     }
 
+    body.latencyMs = Date.now() - startedAt;
     const result = { status: 200, body };
     if (searchResultCache.size >= SEARCH_CACHE_MAX_ENTRIES) {
       const oldestKey = searchResultCache.keys().next().value;
