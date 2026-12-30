@@ -388,9 +388,9 @@ fun ChatScreen(
                             BoxWithConstraints(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .height(if (maxWidth < 360.dp) 224.dp else 264.dp)
+                                    .height(250.dp)
                             ) {
-                                val avatarSize = if (maxWidth < 360.dp) 206.dp else 244.dp
+                                val avatarSize = if (maxWidth < 360.dp) 206.dp else 230.dp
                                 NeutralAiAvatar3D(
                                     isListening = state.isListening,
                                     isThinking = state.isProcessing,
