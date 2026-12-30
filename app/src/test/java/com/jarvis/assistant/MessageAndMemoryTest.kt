@@ -22,8 +22,9 @@ class MessageAndMemoryTest {
         val newer = (1..10).map { MemoryItem(title = "note $it", content = "unrelated entry $it") }
         val old = MemoryItem(title = "car", content = "my car number plate is blue")
         val picked = MemorySelector.select(newer + old, "what colour is my car plate")
-        assertEquals(old, picked.first())
-        assertEquals(8, picked.size)
+        assertEquals(old, picked.single())
+        assertEquals(1, picked.size)
+        assertTrue(picked.none { it.content.contains("unrelated") })
     }
 
     @Test
@@ -32,4 +33,18 @@ class MessageAndMemoryTest {
         assertTrue("got $cmd", cmd is ParsedCommand.SendWhatsApp)
         assertEquals("torch on karo", (cmd as ParsedCommand.SendWhatsApp).message)
     }
+    @Test
+    fun `roman urdu memory query matches english memory without unrelated entries`() {
+        val relevant = MemoryItem(title = "Car", content = "My car colour is blue")
+        val unrelated = MemoryItem(title = "Work", content = "Meeting is on Friday")
+        val picked = MemorySelector.select(listOf(unrelated, relevant), "meri gaari ka rang kya hai")
+        assertEquals(listOf(relevant), picked)
+    }
+
+    @Test
+    fun `empty relevance query returns no memories`() {
+        val memories = listOf(MemoryItem(title = "Car", content = "Blue car"))
+        assertTrue(MemorySelector.select(memories, "kya hai").isEmpty())
+    }
+
 }
