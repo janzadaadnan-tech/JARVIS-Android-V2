@@ -30,11 +30,15 @@ object AvatarMotion {
      * Mouth opening, 0..1. TTS exposes no playback amplitude, so this is a
      * syllable-like rhythm that runs only while speech is playing.
      */
-    fun mouthOpen(seconds: Float, state: AvatarState): Float {
+    fun mouthOpen(seconds: Float, state: AvatarState, audioLevel: Float = 0f): Float {
         if (state != AvatarState.SPEAKING) return 0f
         val syllable = abs(sin(seconds * PI.toFloat() * 4.3f))
         val phrase = 0.65f + 0.35f * sin(seconds * 3.1f)
-        return (0.12f + 0.88f * syllable * phrase).coerceIn(0f, 1f)
+        val speechRhythm = 0.12f + 0.88f * syllable * phrase
+        // Use the existing playback level when available, while retaining a natural
+        // syllable rhythm for TTS engines that do not expose output amplitude.
+        val level = audioLevel.coerceIn(0f, 1f)
+        return (speechRhythm * 0.68f + level * 0.32f).coerceIn(0f, 1f)
     }
 
     /** HUD ring speed in degrees per second. */

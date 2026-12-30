@@ -114,7 +114,7 @@ private fun pulseFor(state: AvatarState, time: Float, level: Float): Float = whe
     AvatarState.IDLE -> 0.35f + 0.08f * sin(time * 1.6f)
     AvatarState.LISTENING -> 0.80f + 0.12f * sin(time * 6f) + 0.08f * level
     AvatarState.THINKING -> 0.55f + 0.15f * sin(time * 4f)
-    AvatarState.SPEAKING -> 0.55f + 0.40f * AvatarMotion.mouthOpen(time, state)
+    AvatarState.SPEAKING -> 0.55f + 0.40f * AvatarMotion.mouthOpen(time, state, level)
 }
 
 /** Where the artwork sits: aspect preserved, leaving room for the pedestal. */
@@ -198,7 +198,7 @@ private fun DrawScope.drawFace(face: ImageBitmap, frame: Rect, time: Float, stat
         scale(scale, scale, Offset.Zero)
     }) {
         drawArtwork(face)
-        drawMouth(face, AvatarMotion.mouthOpen(time, state))
+        drawMouth(face, AvatarMotion.mouthOpen(time, state, level))
         val eyes = AvatarMotion.eyeOpenness(time)
         drawEye(Offset(221f, 362f), eyes)
         drawEye(Offset(410f, 361f), eyes)
