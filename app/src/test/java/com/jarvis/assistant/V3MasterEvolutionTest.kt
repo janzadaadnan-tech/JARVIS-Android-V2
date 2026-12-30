@@ -44,10 +44,19 @@ class V3MasterEvolutionTest {
 
     @Test
     fun v3ModuleCatalogHasAll16Modules() {
-        assertEquals(16, V3Module.entries.size)
-        assertTrue(V3Module.entries.map { it.name }.contains("FEMALE_AVATAR"))
-        assertTrue(V3Module.entries.map { it.name }.contains("PHOTO_TO_3D"))
-        assertTrue(V3Module.entries.map { it.name }.contains("TAKE_OVER"))
+        val registeredModules = V3Module.entries.map { it.name }.toSet()
+        val originalSixteenModules = setOf(
+            "TAKE_OVER", "SCREEN_INTEL", "COUNCIL", "MODEL_ROUTER",
+            "DIGITAL_TWIN", "ROBOTICS", "WORKSHOP", "PHOTO_TO_3D",
+            "IMAGE_STUDIO", "VIDEO_STUDIO", "WEBSITE_CREATOR", "CODE_LAB",
+            "SCIENCE", "WHAT_IF", "AUDIO_INTEL", "FEMALE_AVATAR"
+        )
+        assertTrue("Missing V3 modules: ${originalSixteenModules - registeredModules}",
+            registeredModules.containsAll(originalSixteenModules))
+        // SELECTED_PROJECTS is a later additive catalog entry, not a replacement
+        // for any of the original sixteen modules.
+        assertTrue(registeredModules.contains("SELECTED_PROJECTS"))
+        assertEquals(17, V3Module.entries.size)
     }
 
     @Test
