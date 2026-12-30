@@ -14,7 +14,7 @@ object JarvisConfig {
     const val READ_TIMEOUT_MS: Int = 28_000
     const val TTS_CONNECT_TIMEOUT_MS: Int = 8_000
     const val TTS_READ_TIMEOUT_MS: Int = 25_000
-    const val MAX_HISTORY_MESSAGES: Int = 20
+    const val MAX_HISTORY_MESSAGES: Int = 8
     const val MAX_MESSAGE_LENGTH: Int = 8_000
     const val MAX_MEMORY_CONTEXT_LENGTH: Int = 1_500
     const val MAX_TTS_TEXT_LENGTH: Int = 1_200
