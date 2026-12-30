@@ -136,8 +136,6 @@ fun ChatScreen(
     onOpenFuturisticSuite: () -> Unit = {},
     onOpenV3Studio: () -> Unit = {},
     onOpenCreatorCenter: () -> Unit = {},
-    onOpenMissionControl: () -> Unit = {},
-    onOpenCyberOps: () -> Unit = {},
     onToggleCoreVisual: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
@@ -267,40 +265,6 @@ fun ChatScreen(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = hud.primary.copy(alpha = 0.18f),
-                    border = BorderStroke(1.dp, hud.primary),
-                    modifier = Modifier
-                        .clickable(onClick = onOpenMissionControl)
-                        .testTag("open_mission_control_button")
-                ) {
-                    Text(
-                        text = "MISSION CTRL",
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.Bold,
-                        color = hud.primary,
-                        maxLines = 1,
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 14.dp)
-                    )
-                }
-                Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = Color(0xFF00FFCC).copy(alpha = 0.16f),
-                    border = BorderStroke(1.dp, Color(0xFF00FFCC).copy(alpha = 0.8f)),
-                    modifier = Modifier
-                        .clickable(onClick = onOpenCyberOps)
-                        .testTag("open_cyber_ops_button")
-                ) {
-                    Text(
-                        text = "CYBER OPS",
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.Bold,
-                        color = Color(0xFF00FFCC),
-                        maxLines = 1,
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 14.dp)
-                    )
-                }
                 Surface(
                     shape = RoundedCornerShape(10.dp),
                     color = JarvisRose.copy(alpha = 0.16f),
