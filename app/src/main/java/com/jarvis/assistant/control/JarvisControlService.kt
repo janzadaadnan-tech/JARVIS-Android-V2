@@ -64,7 +64,7 @@ class JarvisControlService : AccessibilityService() {
         return clickMatching(root, query.trim().lowercase(Locale.ROOT))
     }
     private fun clickMatching(node: AccessibilityNodeInfo, query: String): Boolean {
-        val label = (node.text?.toString().orEmpty() + " " + node.contentDescription?.toString().orEmpty()).lowercase(Locale.ROOT)
+        val label = (node.text?.toString().orEmpty() + " " + node.contentDescription?.toString().orEmpty() + " " + node.viewIdResourceName.orEmpty()).lowercase(Locale.ROOT)
         if (query.isNotBlank() && label.contains(query)) {
             var target: AccessibilityNodeInfo? = node
             while (target != null) {
@@ -115,6 +115,17 @@ class JarvisControlService : AccessibilityService() {
         val args = Bundle().apply { putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, value) }
         return edit.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
     }
+    /** Types into the active search field and submits it using the IME Search/Enter action. */
+    private fun submitSearchText(value: String): Boolean {
+        if (!enterText(value)) return false
+        val root = rootInActiveWindow ?: return false
+        val edit = findEditable(root)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && edit != null) {
+            if (edit.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)) return true
+        }
+        return clickLabel("search") || clickLabel("go") || clickLabel("enter") || clickLabel("done")
+    }
+
     private fun findEditable(node: AccessibilityNodeInfo): AccessibilityNodeInfo? {
         if (node.isEditable && node.isEnabled) return node
         for (i in 0 until node.childCount) {
@@ -126,6 +137,7 @@ class JarvisControlService : AccessibilityService() {
     private fun visibleText(node: AccessibilityNodeInfo, output: MutableList<String>) {
         node.text?.toString()?.trim()?.takeIf { it.isNotEmpty() }?.let(output::add)
         node.contentDescription?.toString()?.trim()?.takeIf { it.isNotEmpty() }?.let(output::add)
+        node.viewIdResourceName?.trim()?.takeIf { it.isNotEmpty() }?.let(output::add)
         for (i in 0 until node.childCount) node.getChild(i)?.let { visibleText(it, output) }
     }
 
@@ -151,7 +163,7 @@ class JarvisControlService : AccessibilityService() {
         fun perform(action: NavigationAction): Boolean = instance?.run(action) == true
         fun clickText(label: String): Boolean = instance?.clickLabel(label) == true
         fun typeText(text: String): Boolean = instance?.enterText(text) == true
-        fun searchCurrentApp(query: String): Boolean = instance?.enterText(query) == true
+        fun searchCurrentApp(query: String): Boolean = instance?.submitSearchText(query) == true
 
         /** Clicks a visible control, then checks whether the screen changed. */
         suspend fun verifiedClick(label: String): ActionOutcome {
