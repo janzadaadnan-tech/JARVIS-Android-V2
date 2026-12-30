@@ -95,8 +95,7 @@ import com.jarvis.assistant.data.model.VoiceLanguage
 import com.jarvis.assistant.data.model.VoicePlaybackSource
 import com.jarvis.assistant.ui.CommandCenterSection
 import com.jarvis.assistant.ui.JarvisUiState
-import com.jarvis.assistant.ui.components.ArcReactorCore
-import com.jarvis.assistant.ui.components.FemaleAvatarVisualizer
+import com.jarvis.assistant.ui.components.NeutralAiAvatar3D
 import com.jarvis.assistant.ui.components.HoloBackdrop
 import com.jarvis.assistant.ui.components.HoloCard
 import com.jarvis.assistant.ui.components.HudTelemetryStrip
@@ -379,101 +378,93 @@ fun ChatScreen(
         ) {
             if (!isImeVisible) {
                 item(key = "hero_orb_card") {
-                    val showReactor = state.settings.preferReactorOnDashboard
                     HoloCard(
-                        cornerLength = 16.dp,
-                        cornerRadius = 22.dp,
-                        contentPadding = 10.dp
+                        cornerLength = 18.dp,
+                        cornerRadius = 24.dp,
+                        contentPadding = 8.dp
                     ) {
-                        Column {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            // Immersive center stage: all head geometry, particles and HUD rings are rendered live by OpenGL ES.
                             BoxWithConstraints(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(horizontal = 4.dp, vertical = 4.dp)
+                                    .height(if (maxWidth < 360.dp) 224.dp else 264.dp)
                             ) {
-                                val heroSize = when {
-                                    maxWidth < 360.dp -> 136.dp
-                                    maxWidth < 600.dp -> 172.dp
-                                    else -> 190.dp
-                                }
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                val avatarSize = if (maxWidth < 360.dp) 206.dp else 244.dp
+                                NeutralAiAvatar3D(
+                                    isListening = state.isListening,
+                                    isThinking = state.isProcessing,
+                                    isSpeaking = state.isSpeaking,
+                                    audioLevel = state.audioLevel,
+                                    onClick = onMicClick,
+                                    modifier = Modifier
+                                        .size(avatarSize)
+                                        .align(Alignment.Center)
+                                        .testTag("neutral_ai_avatar_3d")
+                                )
+                                Column(
+                                    modifier = Modifier
+                                        .align(Alignment.CenterStart)
+                                        .padding(start = 2.dp)
                                 ) {
-                                if (showReactor) {
-                                    ArcReactorCore(
-                                        status = state.status,
-                                        isListening = state.isListening,
-                                        isThinking = state.isProcessing,
-                                        isSpeaking = state.isSpeaking,
-                                        audioLevel = state.audioLevel,
-                                        coreSize = heroSize,
-                                        onClick = onMicClick,
-                                        modifier = Modifier.testTag("arc_reactor_main_core")
-                                    )
-                                } else {
-                                    FemaleAvatarVisualizer(
-                                        status = state.status,
-                                        isListening = state.isListening,
-                                        isThinking = state.isProcessing,
-                                        isSpeaking = state.isSpeaking,
-                                        audioLevel = state.audioLevel,
-                                        avatarSize = heroSize,
-                                        onClick = onMicClick,
-                                        modifier = Modifier.testTag("female_avatar_main_visualizer")
-                                    )
+                                    Text("JARVIS", color = hud.primary, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                                    Text("AI CORE", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelSmall)
+                                    Text("●  LIVE", color = JarvisEmerald, style = MaterialTheme.typography.labelSmall)
                                 }
-
-                                Column(modifier = Modifier.weight(1f)) {
-                                    VoiceWaveformVisualizer(
-                                        isSpeaking = state.isSpeaking,
-                                        isListening = state.isListening,
-                                        isThinking = state.isProcessing,
-                                        audioLevel = if (state.isSpeaking) 0.72f else if (state.isProcessing) 0.45f else state.audioLevel,
-                                        height = 36.dp
-                                    )
-                                    Spacer(modifier = Modifier.height(4.dp))
-                                    val caption = when {
-                                        state.partialTranscript.isNotBlank() -> state.partialTranscript
-                                        state.isListening -> "Listening… speak naturally"
-                                        state.isProcessing -> "Thinking via JARVIS AI…"
-                                        state.isSynthesizingVoice -> "Generating ElevenLabs voice…"
-                                        state.isSpeaking && state.activeVoiceSource != VoicePlaybackSource.NONE ->
-                                            "Speaking • ${state.activeVoiceSource.label}"
-                                        state.isSpeaking -> "Speaking response…"
-                                        else -> "Tap the core to speak"
-                                    }
-                                    Text(
-                                        text = caption,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 2,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    Spacer(modifier = Modifier.height(6.dp))
-                                    Row(
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                        modifier = Modifier.horizontalScroll(rememberScrollState())
-                                    ) {
-                                        VoiceLanguage.entries.forEach { lang ->
-                                            val selected = state.settings.voiceLanguage == lang
-                                            FilterChip(
-                                                selected = selected,
-                                                onClick = { onLanguageSelected(lang) },
-                                                label = {
-                                                    Text(lang.shortLabel, style = MaterialTheme.typography.labelSmall)
-                                                },
-                                                colors = FilterChipDefaults.filterChipColors(
-                                                    selectedContainerColor = hud.primary.copy(alpha = 0.2f),
-                                                    selectedLabelColor = hud.primary
-                                                ),
-                                                modifier = Modifier.testTag("lang_chip_${lang.shortLabel.lowercase()}")
-                                            )
-                                        }
-                                    }
+                                Column(
+                                    modifier = Modifier
+                                        .align(Alignment.CenterEnd)
+                                        .padding(end = 2.dp),
+                                    horizontalAlignment = Alignment.End
+                                ) {
+                                    Text("SYSTEM", color = hud.primary, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                                    Text(if (state.isListening) "LISTENING" else if (state.isProcessing) "THINKING" else if (state.isSpeaking) "SPEAKING" else state.status.label.uppercase(), color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelSmall)
+                                    Text(if (state.continuousServiceRunning) "WAKE: ON" else "WAKE: READY", color = JarvisEmerald, style = MaterialTheme.typography.labelSmall)
                                 }
                             }
+                            Text(
+                                text = when {
+                                    state.partialTranscript.isNotBlank() -> state.partialTranscript
+                                    state.isListening -> "Listening… speak naturally"
+                                    state.isProcessing -> "JARVIS is thinking…"
+                                    state.isSynthesizingVoice -> "Generating voice…"
+                                    state.isSpeaking -> "Speaking response…"
+                                    else -> "Hello! I am JARVIS. How can I help you today?"
+                                },
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            VoiceWaveformVisualizer(
+                                isSpeaking = state.isSpeaking,
+                                isListening = state.isListening,
+                                isThinking = state.isProcessing,
+                                audioLevel = if (state.isSpeaking) 0.72f else if (state.isProcessing) 0.45f else state.audioLevel,
+                                height = 34.dp,
+                                modifier = Modifier.padding(horizontal = 8.dp)
+                            )
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState())
+                                    .padding(top = 4.dp)
+                            ) {
+                                VoiceLanguage.entries.forEach { lang ->
+                                    val selected = state.settings.voiceLanguage == lang
+                                    FilterChip(
+                                        selected = selected,
+                                        onClick = { onLanguageSelected(lang) },
+                                        label = { Text(lang.shortLabel, style = MaterialTheme.typography.labelSmall) },
+                                        colors = FilterChipDefaults.filterChipColors(
+                                            selectedContainerColor = hud.primary.copy(alpha = 0.2f),
+                                            selectedLabelColor = hud.primary
+                                        ),
+                                        modifier = Modifier.testTag("lang_chip_${lang.shortLabel.lowercase()}")
+                                    )
+                                }
                             }
                             Row(
                                 modifier = Modifier
