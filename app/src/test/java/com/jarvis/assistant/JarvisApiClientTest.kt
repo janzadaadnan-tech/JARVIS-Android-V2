@@ -50,7 +50,8 @@ class JarvisApiClientTest {
         assertNotNull(payload)
         val json = JSONObject(payload!!)
         val array = json.getJSONArray("messages")
-        assertEquals(20, array.length())
+        assertEquals(JarvisConfig.MAX_HISTORY_MESSAGES, array.length())
+        assertEquals(8, array.length())
         assertEquals("Prefers concise replies", json.getString("memoryContext"))
         for (i in 0 until array.length()) {
             assertTrue(array.getJSONObject(i).getString("content") != "Message 24")
