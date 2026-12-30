@@ -7,10 +7,9 @@ import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
 import java.util.Locale
-import kotlin.math.abs
 
 /**
- * Fast, zero-network local assistant engine for morning briefings, safe arithmetic,
+ * Fast, zero-network local assistant engine for morning briefings, deterministic exact arithmetic,
  * and helpful offline replies whenever the cloud AI Worker is unavailable or times out.
  */
 object OfflineAssistantEngine {
@@ -138,7 +137,7 @@ object OfflineAssistantEngine {
     }
 
     /**
-     * Evaluates basic arithmetic (+, -, *, /, %, parentheses) using a safe recursive-descent parser.
+     * Delegates exact arithmetic and supported equation solving to the bounded BigDecimal engine.
      * Returns formatted result string or null if the input is not a valid arithmetic expression.
      */
     fun evaluateSimpleMath(rawInput: String): String? = ExactMathEngine.evaluate(rawInput)

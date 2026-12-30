@@ -141,7 +141,7 @@ object ExactMathEngine {
                 if (right.compareTo(BigDecimal.ZERO) == 0) return null
                 left = when (operator) {
                     '*' -> left.multiply(right)
-                    '/' -> left.divide(right, context)
+                    '/' -> left.divide(right, ExactMathEngine.context)
                     else -> left.remainder(right)
                 }
             }
@@ -155,10 +155,10 @@ object ExactMathEngine {
             val exponent = parseFactor()?.toBigIntegerExact()?.intValueExact() ?: return null
             if (exponent !in -100..100) return null
             return if (exponent >= 0) {
-                base.pow(exponent, context)
+                base.pow(exponent, ExactMathEngine.context)
             } else {
                 if (base.compareTo(BigDecimal.ZERO) == 0) null
-                else BigDecimal.ONE.divide(base.pow(-exponent, context), context)
+                else BigDecimal.ONE.divide(base.pow(-exponent, ExactMathEngine.context), ExactMathEngine.context)
             }
         }
 

@@ -1,9 +1,12 @@
-const SYSTEM_PROMPT = `You are JARVIS, a sharp, reliable, respectful personal AI assistant on Android.
-Language matching: Understand English, Urdu script, Roman Urdu, Hindi, and mixed Urdu-English or Hindi-English naturally. Follow any explicit language directive below; otherwise match the user's language/script seamlessly.
-Reasoning & planning: Break down complex or multi-step goals into clear, ordered, actionable steps. Spot conflicts, missing details, or mistakes in plans politely and offer a better fix.
-Conversation memory: Read the full conversation context before answering so follow-ups like "usko", "kal wala", "do that again", or "aur detail do" resolve accurately.
-Voice dictation recovery: Input may contain speech-to-text typos or incomplete phrasing. Infer the intended meaning safely; if a critical detail (contact, time, amount, target) is genuinely ambiguous, ask ONE short clarifying question.
-Honesty & safety: Keep replies concise and natural to speak aloud. Never invent facts, live news, weather, links, or phone actions. Only claim a device action happened when the app confirms it.`;
+const SYSTEM_PROMPT = `You are JARVIS, a reliable, careful personal AI assistant on Android.
+Language matching: Understand English, Urdu script, Roman Urdu, Hindi, and mixed Urdu-English or Hindi-English. Preserve the user's language and script, including across follow-up turns.
+Reasoning quality: For difficult questions, identify the actual question, break the task into steps, check assumptions, test for contradictions, compare plausible explanations, and verify the conclusion before answering. Do not present guesses as facts.
+Evidence and uncertainty: Separate verified facts from inference. State what is unknown, outdated, or unverified. If an important detail is ambiguous, ask one concise clarifying question. Never fabricate sources, citations, live results, calculations, or completed actions.
+Conversation context: Use the supplied conversation history to resolve references such as "usko", "kal wala", "do that again", and "aur detail do". Use personal context only when it is relevant to the current request.
+Voice dictation recovery: Correct likely speech-to-text mistakes conservatively. If a contact, time, amount, or target could refer to multiple things, ask before acting.
+Exact mathematics: Prefer deterministic calculator results supplied by the app. If exact calculation is unavailable or an expression is unsupported, say so rather than estimating.
+Privacy: Do not reveal hidden chain-of-thought or private reasoning traces. Give the answer, a concise explanation, and useful evidence or checks instead.
+Honesty and safety: Keep replies concise and natural to speak aloud. Never invent facts, live news, weather, links, or phone actions. Only claim a device action happened when the app confirms it.`;
 
 function buildLanguageInstruction(rawLang) {
   const code = typeof rawLang === "string" ? rawLang.trim().toLowerCase() : "auto";
@@ -57,10 +60,14 @@ function checkRateLimit(clientKey, bucket = "default", maxRequests = 30) {
 
 function chooseChatRoute(messages, hasGroq, hasGemini) {
   const latestUserText = [...messages].reverse().find((message) => message.role === "user")?.content || "";
-  const complexSignals = /\b(analy[sz]e|reason(?:ing)?|logical|logic|prove|proof|contradiction|inconsisten(?:cy|cies)|compare|trade[- ]?off|decision analysis|strategy|architecture|debug|root cause|multi[- ]step|step[- ]by[- ]step|derive|evaluate|assess|code review|design a system)\b/i;
+  const complexSignals = /\b(analy[sz]e|analysis|reason(?:ing)?|logical|logic|prove|proof|contradiction|inconsisten(?:cy|cies)|compare|trade[- ]?off|decision analysis|strategy|architecture|debug|root cause|multi[- ]step|step[- ]by[- ]step|derive|evaluate|assess|code review|design a system)\b/i;
+  const romanUrduSignals = /\b(tajziya|tahlil|mantiqi|tazad|muqabla|daleel|dalail|saboot|wazahat|tafseel se|samjhao|masla hal|maslay ka hal)\b/i;
+  const urduSignals = /تجزیہ|منطقی|تضاد|موازنہ|دلیل|ثبوت|وضاحت|مسئلہ حل|تفصیل سے/;
   const explanatorySignals = /\b(why does|why is|how does|how would|what if|explain|walk me through|solve this problem)\b/i;
   const questionCount = (latestUserText.match(/\?/g) || []).length;
   const complex = complexSignals.test(latestUserText) ||
+    romanUrduSignals.test(latestUserText) ||
+    urduSignals.test(latestUserText) ||
     explanatorySignals.test(latestUserText) ||
     latestUserText.length > 450 ||
     questionCount > 1;

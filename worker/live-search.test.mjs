@@ -158,7 +158,7 @@ test("search failure after rate limit stays an error when no suitable news fallb
     const body = await response.json();
     assert.equal(response.status, 429);
     assert.equal(body.searchProvider, "none");
-    assert.match(body.error, /no live news fallback/i);
+    assert.match(body.error, /no alternate live source/i);
   } finally {
     globalThis.fetch = originalFetch;
   }

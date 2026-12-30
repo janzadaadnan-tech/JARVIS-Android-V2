@@ -45,6 +45,30 @@ test("routine chat selects Groq and complex reasoning selects Gemini", async () 
   }
 });
 
+test("Roman Urdu and Urdu multi-step reasoning prompts route to Gemini", async () => {
+  const urls = [];
+  globalThis.fetch = async (url) => {
+    urls.push(String(url));
+    if (String(url).includes("generativelanguage.googleapis.com")) {
+      return json({ candidates: [{ content: { parts: [{ text: "Multilingual reasoning response" }] } }] });
+    }
+    return json({ choices: [{ message: { content: "Groq response" } }] });
+  };
+  try {
+    const env = { GROQ_API_KEY: "test-groq", GEMINI_API_KEY: "test-gemini", GEMINI_MODEL: "gemini-2.5-flash-lite" };
+    const roman = await worker.fetch(request("In dono theories ka muqabla karo aur contradictions samjhao.", "brain-roman-urdu"), env);
+    assert.equal((await roman.json()).provider, "gemini");
+    assert.ok(urls[0].includes("generativelanguage.googleapis.com"));
+
+    urls.length = 0;
+    const urdu = await worker.fetch(request("اس دلیل میں تضاد تلاش کرو اور تجزیہ کرو۔", "brain-urdu"), env);
+    assert.equal((await urdu.json()).provider, "gemini");
+    assert.ok(urls[0].includes("generativelanguage.googleapis.com"));
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
 test("Gemini failure falls back to Groq and records the fallback provider", async () => {
   const urls = [];
   globalThis.fetch = async (url) => {

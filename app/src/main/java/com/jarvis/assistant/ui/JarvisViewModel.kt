@@ -1733,7 +1733,12 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         }
 
         val historySnapshot = currentState.messages
-        val selectedMemories = MemorySelector.select(currentState.memories, userPrompt)
+        val memoryQuery = if (userPrompt.length < 80) {
+            currentState.messages.takeLast(5).joinToString(" ") { it.content } + " " + userPrompt
+        } else {
+            userPrompt
+        }
+        val selectedMemories = MemorySelector.select(currentState.memories, memoryQuery)
         val memoryContext = selectedMemories
             .joinToString("\n") { "- [${it.category.label}] ${it.content}" }
             .takeIf { it.isNotBlank() }
