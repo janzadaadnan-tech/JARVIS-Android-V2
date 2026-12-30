@@ -1,9 +1,5 @@
 package com.jarvis.assistant.voice
 
-import android.app.Notification
-import android.app.NotificationChannel
-import android.app.NotificationManager
-import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
@@ -15,10 +11,6 @@ import android.provider.Settings
 import android.view.Gravity
 import android.view.WindowManager
 import android.widget.TextView
-import androidx.core.app.NotificationCompat
-import androidx.core.content.ContextCompat
-import com.jarvis.assistant.MainActivity
-import com.jarvis.assistant.R
 import com.jarvis.assistant.quickaccess.JarvisQuickAccess
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -121,8 +113,6 @@ class JarvisAgentService : Service() {
     }
 
     companion object {
-        private const val CHANNEL_ID = "jarvis_agent_overlay"
-        private const val NOTIFICATION_ID = 8200
         private const val ACTION_STOP = "com.jarvis.assistant.STOP_AGENT_ORB"
 
         fun start(context: Context) {
