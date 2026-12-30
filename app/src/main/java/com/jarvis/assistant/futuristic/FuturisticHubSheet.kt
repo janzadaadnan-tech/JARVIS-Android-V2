@@ -70,6 +70,7 @@ fun FuturisticHubSheet(
     neuralLastError: String?,
     activeProviderLabel: String,
     lastLatencyMs: Long?,
+    providerHealthLabel: String = "",
     activeVoiceSource: String,
     activeLanguageLabel: String,
     isContinuousListening: Boolean,
@@ -319,7 +320,8 @@ fun FuturisticHubSheet(
                         neuralRouteLabel = neuralRouteLabel,
                         neuralLastError = neuralLastError,
                         activeProviderLabel = activeProviderLabel,
-                        lastLatencyMs = lastLatencyMs
+                        lastLatencyMs = lastLatencyMs,
+                        providerHealthLabel = providerHealthLabel
                     )
 
                     FuturisticModule.INVENTION -> InventionStudioScreen(

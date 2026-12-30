@@ -219,4 +219,13 @@ class JarvisApiClientTest {
         assertEquals(4L, search.latencyMs)
     }
 
+    @Test
+    fun `parses last observed provider health without claiming unknown providers are healthy`() {
+        val health = JarvisApiClient.parseHealthResponse(
+            200,
+            """{"status":"ok","configured":true,"ttsConfigured":true,"provider":"groq+gemini","lastObservedProviderHealth":{"groq":{"status":"healthy"},"gemini":{"status":"degraded"}}}"""
+        )
+        assertEquals("groq: healthy · gemini: degraded", health.providerHealthSummary)
+    }
+
 }

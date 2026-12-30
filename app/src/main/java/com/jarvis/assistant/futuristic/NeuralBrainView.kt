@@ -60,7 +60,8 @@ fun NeuralBrainScreen(
     neuralRouteLabel: String,
     neuralLastError: String?,
     activeProviderLabel: String,
-    lastLatencyMs: Long?
+    lastLatencyMs: Long?,
+    providerHealthLabel: String = ""
 ) {
     val activeLayer = when (neuralStage) {
         NeuralStage.IDLE -> -1
@@ -282,6 +283,11 @@ fun NeuralBrainScreen(
                 )
                 Text(
                     text = "Configured / Last Used Provider: ${activeProviderLabel.ifBlank { "Not queried yet" }}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = JarvisTextSecondary
+                )
+                Text(
+                    text = "Provider Health: ${providerHealthLabel.ifBlank { "Not observed yet" }}",
                     style = MaterialTheme.typography.bodySmall,
                     color = JarvisTextSecondary
                 )

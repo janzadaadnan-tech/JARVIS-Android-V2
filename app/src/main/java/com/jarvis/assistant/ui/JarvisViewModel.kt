@@ -176,6 +176,7 @@ data class JarvisUiState(
     val workerVersion: String? = null,
     val workerLatencyMs: Long = 0L,
     val workerProvider: String = "none",
+    val workerProviderHealth: String = "unknown",
     val workerIsLegacyHealth: Boolean = false,
     val isTestingBackend: Boolean = false,
     val backendTestMessage: String? = null,
@@ -1836,6 +1837,10 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                             neuralStage = NeuralStage.RESPONDING,
                             neuralRouteLabel = routeSummary,
                             workerProvider = result.provider ?: it.workerProvider,
+                            workerProviderHealth = result.provider?.let { provider ->
+                                "$provider: healthy (last request succeeded)" +
+                                    (result.fallbackFrom?.let { from -> "; fallback from $from" } ?: "")
+                            } ?: it.workerProviderHealth,
                             workerLatencyMs = result.latencyMs ?: it.workerLatencyMs,
                             neuralLastError = null
                         )
@@ -2261,6 +2266,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                     workerVersion = if (health.reachable) health.workerVersion else null,
                     workerLatencyMs = health.latencyMs,
                     workerProvider = if (health.reachable) health.provider else "none",
+                    workerProviderHealth = if (health.reachable) health.providerHealthSummary ?: "not observed yet" else "unavailable",
                     workerIsLegacyHealth = health.reachable && health.isLegacyHealthFormat,
                     isTestingBackend = false,
                     backendTestMessage = if (showFeedback || !health.reachable) resultMessage else it.backendTestMessage,

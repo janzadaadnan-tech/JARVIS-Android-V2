@@ -45,7 +45,8 @@ data class HealthStatus(
     val weatherConfigured: Boolean = false,
     val searchConfigured: Boolean = false,
     val workerVersion: String? = null,
-    val latencyMs: Long = 0L
+    val latencyMs: Long = 0L,
+    val providerHealthSummary: String? = null
 )
 
 sealed class TtsResult {
@@ -933,6 +934,16 @@ class JarvisApiClient {
                 } else {
                     null
                 }
+                val providerHealthSummary = json?.optJSONObject("lastObservedProviderHealth")?.let { health ->
+                    val entries = mutableListOf<String>()
+                    val keys = health.keys()
+                    while (keys.hasNext()) {
+                        val key = keys.next()
+                        val status = health.optJSONObject(key)?.optString("status")?.takeIf { it.isNotBlank() } ?: "unknown"
+                        entries.add("$key: $status")
+                    }
+                    entries.joinToString(" · ").takeIf { it.isNotBlank() }
+                }
                 HealthStatus(
                     reachable = true,
                     chatConfigured = json?.optBoolean("configured", true) ?: true,
@@ -944,7 +955,8 @@ class JarvisApiClient {
                     visionConfigured = json?.optBoolean("visionConfigured", false) ?: false,
                     weatherConfigured = json?.optBoolean("weatherConfigured", false) ?: false,
                     searchConfigured = json?.optBoolean("searchConfigured", false) ?: false,
-                    workerVersion = versionValue
+                    workerVersion = versionValue,
+                    providerHealthSummary = providerHealthSummary
                 )
             } catch (_: Exception) {
                 HealthStatus(

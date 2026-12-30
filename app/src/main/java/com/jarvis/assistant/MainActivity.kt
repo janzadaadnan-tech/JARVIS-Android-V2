@@ -690,6 +690,7 @@ private fun JarvisRootApp(
             neuralLastError = state.neuralLastError,
             activeProviderLabel = state.workerProvider,
             lastLatencyMs = state.workerLatencyMs.takeIf { it > 0L },
+            providerHealthLabel = state.workerProviderHealth,
             activeVoiceSource = state.activeVoiceSource.label,
             activeLanguageLabel = state.settings.voiceLanguage.label,
             isContinuousListening = state.continuousServiceRunning,
