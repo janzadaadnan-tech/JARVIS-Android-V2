@@ -136,7 +136,7 @@ fun SettingsScreen(
             if (event == Lifecycle.Event.ON_RESUME) {
                 permRefreshTick++
                 onRefreshUpdatePermission()
-                if (state.continuousServiceRunning) {
+                if (com.jarvis.assistant.voice.ContinuousListeningService.isRunning.value) {
                     com.jarvis.assistant.voice.JarvisAgentService.start(context)
                 }
             }
