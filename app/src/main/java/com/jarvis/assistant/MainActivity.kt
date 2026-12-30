@@ -154,7 +154,7 @@ class MainActivity : ComponentActivity() {
             .setShortLabel("JARVIS Voice")
             .setLongLabel("Start JARVIS hands-free voice")
             .setIcon(Icon.createWithResource(this, R.drawable.ic_tile_jarvis))
-            .setIntent(JarvisQuickAccess.buildLaunchIntent(this, JarvisQuickAccess.ACTION_VOICE_LISTEN))
+            .setIntent(JarvisQuickAccess.buildLaunchIntent(this, JarvisQuickAccess.ACTION_VOICE_LISTEN).setAction(Intent.ACTION_MAIN))
             .build()
         runCatching { manager.setDynamicShortcuts(listOf(shortcut)) }
     }
