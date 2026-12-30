@@ -560,7 +560,10 @@ object NaturalCommandParser {
         val mentionsVolume = matchesAny(text, listOf("volume", "awaaz", "awaz", "sound level", "آواز", "वॉल्यूम", "आवाज़", "आवाज"))
         if (!mentionsVolume) return null
 
-        if (matchesAny(text, listOf("mute", "silent", "band", "zero", "0%", "म्यूट", "बंद"))) {
+        // Do not use substring matching for "0%": it also matches the tail of
+        // values such as "40%", incorrectly turning those requests into mute.
+        val explicitZeroPercent = Regex("""(?<!\d)0\s*%(?!\d)""").containsMatchIn(text)
+        if (matchesAny(text, listOf("mute", "silent", "band", "zero", "म्यूट", "बंद")) || explicitZeroPercent) {
             return ParsedCommand.AdjustVolume(mute = true)
         }
         val percent = extractPercent(text)
