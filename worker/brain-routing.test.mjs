@@ -1,0 +1,123 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import worker from "./index.js";
+
+function request(text, ip) {
+  return new Request("https://example.workers.dev/chat", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "CF-Connecting-IP": ip },
+    body: JSON.stringify({ messages: [{ role: "user", content: text }] })
+  });
+}
+function json(payload, status = 200) {
+  return new Response(JSON.stringify(payload), { status, headers: { "Content-Type": "application/json" } });
+}
+const originalFetch = globalThis.fetch;
+
+test("routine chat selects Groq and complex reasoning selects Gemini", async () => {
+  const urls = [];
+  globalThis.fetch = async (url) => {
+    urls.push(String(url));
+    if (String(url).includes("api.groq.com")) {
+      return json({ choices: [{ message: { content: "Groq response" } }] });
+    }
+    return json({ candidates: [{ content: { parts: [{ text: "Gemini response" }] } }] });
+  };
+  try {
+    const env = { GROQ_API_KEY: "test-groq", GEMINI_API_KEY: "test-gemini", GEMINI_MODEL: "gemini-2.5-flash-lite" };
+    const routine = await worker.fetch(request("Hi Jarvis, how are you?", "brain-routine"), env);
+    const routineBody = await routine.json();
+    assert.equal(routineBody.provider, "groq");
+    assert.ok(urls[0].includes("api.groq.com"));
+
+    urls.length = 0;
+    const complex = await worker.fetch(
+      request("Analyze the contradictions and compare the possible explanations step by step.", "brain-complex"),
+      env
+    );
+    const complexBody = await complex.json();
+    assert.equal(complexBody.provider, "gemini");
+    assert.ok(urls[0].includes("generativelanguage.googleapis.com"));
+    assert.equal(complexBody.routeReason, "complex reasoning or multi-step task");
+    assert.ok(complexBody.latencyMs >= 0);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("Gemini failure falls back to Groq and records the fallback provider", async () => {
+  const urls = [];
+  globalThis.fetch = async (url) => {
+    urls.push(String(url));
+    if (String(url).includes("generativelanguage.googleapis.com")) return json({ error: { message: "temporary" } }, 503);
+    return json({ choices: [{ message: { content: "Fallback answer" } }] });
+  };
+  try {
+    const response = await worker.fetch(
+      request("Explain the root cause and analyze the contradictory evidence.", "brain-fallback"),
+      { GROQ_API_KEY: "test-groq", GEMINI_API_KEY: "test-gemini", GEMINI_MODEL: "gemini-2.5-flash-lite" }
+    );
+    const body = await response.json();
+    assert.equal(body.provider, "groq");
+    assert.equal(body.fallbackFrom, "gemini");
+    assert.equal(body.reply, "Fallback answer");
+    assert.ok(urls.some((url) => url.includes("generativelanguage.googleapis.com")));
+    assert.ok(urls.some((url) => url.includes("api.groq.com")));
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("an empty Gemini candidate is rejected and falls back instead of returning a false success", async () => {
+  globalThis.fetch = async (url) => String(url).includes("generativelanguage.googleapis.com")
+    ? json({ candidates: [] })
+    : json({ choices: [{ message: { content: "Validated Groq fallback" } }] });
+  try {
+    const response = await worker.fetch(
+      request("Analyze this multi-step reasoning problem.", "brain-empty-candidate"),
+      { GROQ_API_KEY: "test-groq", GEMINI_API_KEY: "test-gemini", GEMINI_MODEL: "gemini-2.5-flash-lite" }
+    );
+    const body = await response.json();
+    assert.equal(response.status, 200);
+    assert.equal(body.provider, "groq");
+    assert.equal(body.reply, "Validated Groq fallback");
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("Groq failure falls back to Gemini", async () => {
+  globalThis.fetch = async (url) => String(url).includes("api.groq.com")
+    ? json({ error: { message: "rate limited" } }, 429)
+    : json({ candidates: [{ content: { parts: [{ text: "Gemini fallback answer" }] } }] });
+  try {
+    const response = await worker.fetch(
+      request("Good morning Jarvis.", "brain-groq-failure"),
+      { GROQ_API_KEY: "test-groq", GEMINI_API_KEY: "test-gemini", GEMINI_MODEL: "gemini-2.5-flash-lite" }
+    );
+    const body = await response.json();
+    assert.equal(body.provider, "gemini");
+    assert.equal(body.fallbackFrom, "groq");
+    assert.equal(body.reply, "Gemini fallback answer");
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("both providers unavailable returns a real service error", async () => {
+  const response = await worker.fetch(request("Hello", "brain-no-providers"), {});
+  assert.notEqual(response.status, 200);
+  const body = await response.json();
+  assert.ok(body.error);
+});
+
+test("health exposes configured providers without claiming a per-request active provider", async () => {
+  const response = await worker.fetch(new Request("https://example.workers.dev/health"), {
+    GROQ_API_KEY: "test-groq",
+    GEMINI_API_KEY: "test-gemini"
+  });
+  const body = await response.json();
+  assert.deepEqual(body.configuredProviders, ["groq", "gemini"]);
+  assert.equal(body.routingMode, "task-aware");
+  assert.equal(body.provider, "groq+gemini");
+});
