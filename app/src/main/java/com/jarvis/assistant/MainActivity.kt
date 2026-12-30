@@ -333,6 +333,8 @@ private fun JarvisRootApp(
         }
     }
 
+    var showChatOverlay by remember { mutableStateOf(false) }
+
     BackHandler(enabled = showChatOverlay) { showChatOverlay = false }
 
     BackHandler(enabled = state.selectedTab != JarvisTab.CHAT) {
@@ -376,7 +378,6 @@ private fun JarvisRootApp(
         }
     }
 
-    var showChatOverlay by remember { mutableStateOf(false) }
     val requestAllOptionalPermissions: () -> Unit = {
         val list = buildList {
             add(Manifest.permission.RECORD_AUDIO)
