@@ -11,11 +11,6 @@ on:
         description: 'Optional versionCode override (must exceed previous release)'
         required: false
         type: string
-      publish_release:
-        description: 'Publish GitHub Release asset'
-        required: false
-        default: true
-        type: boolean
   push:
     branches:
       - main
@@ -211,7 +206,7 @@ jobs:
             app/build/reports/tests/testDebugUnitTest/
             app/build/test-results/testDebugUnitTest/
           if-no-files-found: warn
-          retention-days: 7
+          retention-days: 1
 
       - name: Build signed release APK
         run: |
@@ -254,16 +249,7 @@ jobs:
           echo "sha256=$APK_SHA256" >> "$GITHUB_OUTPUT"
           echo "Verified $OUT_NAME (pkg=$PKG, sha256=$APK_SHA256, cert=${APK_CERT:0:8}...${APK_CERT: -8})"
 
-      - name: Upload APK artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: JARVIS-Android-V2-${{ steps.version.outputs.tag }}
-          path: |
-            ${{ steps.apk.outputs.file }}
-            ${{ steps.apk.outputs.file }}.sha256
-
       - name: Publish GitHub Release
-        if: ${{ github.event_name != 'workflow_dispatch' || inputs.publish_release != false }}
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.version.outputs.tag }}
