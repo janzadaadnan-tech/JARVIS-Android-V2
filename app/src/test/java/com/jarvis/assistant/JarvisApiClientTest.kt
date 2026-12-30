@@ -84,6 +84,16 @@ class JarvisApiClientTest {
         val upstream401 = JarvisApiClient.parseResponse(502, """{"error":"AI service request failed.","status":401}""")
         assertTrue(upstream401 is ApiResult.Error)
         assertTrue((upstream401 as ApiResult.Error).message.contains("401"))
+
+        val routed = JarvisApiClient.parseResponse(
+            200,
+            """{"reply":"reasoned answer","provider":"gemini","model":"gemini-2.5-flash-lite","routeReason":"complex reasoning","latencyMs":321,"fallbackFrom":"groq"}"""
+        ) as ApiResult.Success
+        assertEquals("gemini", routed.provider)
+        assertEquals("gemini-2.5-flash-lite", routed.model)
+        assertEquals("complex reasoning", routed.routeReason)
+        assertEquals(321L, routed.latencyMs)
+        assertEquals("groq", routed.fallbackFrom)
     }
 
     @Test
@@ -184,5 +194,29 @@ class JarvisApiClientTest {
         assertNotNull(sse429)
         assertEquals(429, sse429!!.status)
         assertTrue(JarvisApiClient.formatStreamError(sse429).contains("429"))
+
+        val routedSse = JarvisApiClient.parseSseDataLine(
+            """data: {"done":true,"reply":"done","provider":"gemini","model":"gemini-2.5-flash-lite","routeReason":"complex reasoning","latencyMs":321,"fallbackFrom":"groq"}"""
+        )
+        assertNotNull(routedSse)
+        assertEquals("gemini", routedSse!!.provider)
+        assertEquals("gemini-2.5-flash-lite", routedSse.model)
+        assertEquals("complex reasoning", routedSse.routeReason)
+        assertEquals(321L, routedSse.latencyMs)
+        assertEquals("groq", routedSse.fallbackFrom)
     }
+    @Test
+    fun `parses live search provider cache and latency telemetry`() {
+        val parsed = JarvisApiClient.parseIntelResponse(
+            "search",
+            200,
+            """{"reply":"verified result","searchProvider":"gemini","cached":true,"latencyMs":4,"sources":[]}"""
+        )
+        assertTrue(parsed is com.jarvis.assistant.network.IntelResult.Search)
+        val search = parsed as com.jarvis.assistant.network.IntelResult.Search
+        assertEquals("gemini", search.provider)
+        assertTrue(search.cached)
+        assertEquals(4L, search.latencyMs)
+    }
+
 }

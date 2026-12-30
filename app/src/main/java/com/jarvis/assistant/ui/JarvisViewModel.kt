@@ -993,7 +993,8 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         // First try deterministic local command parser for instant, accurate phone controls
         val command = NaturalCommandParser.parse(text)
         if (command !is ParsedCommand.None) {
-            _uiState.update { it.copy(neuralStage = NeuralStage.RESPONDING, neuralRouteLabel = "Local phone control") }
+            val localRoute = if (command is ParsedCommand.Calculate) "Local deterministic math engine" else "Local phone control"
+            _uiState.update { it.copy(neuralStage = NeuralStage.RESPONDING, neuralRouteLabel = localRoute) }
             handleParsedCommand(command)
             return
         }
@@ -1726,15 +1727,19 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                 isProcessing = true,
                 status = AssistantStatus.PROCESSING,
                 neuralStage = NeuralStage.REASONING,
-                neuralRouteLabel = "Worker /chat (SSE streaming)",
+                neuralRouteLabel = "AI provider routing",
                 neuralLastError = null
             )
         }
 
         val historySnapshot = currentState.messages
-        val memoryContext = MemorySelector.select(currentState.memories, userPrompt)
+        val selectedMemories = MemorySelector.select(currentState.memories, userPrompt)
+        val memoryContext = selectedMemories
             .joinToString("\n") { "- [${it.category.label}] ${it.content}" }
             .takeIf { it.isNotBlank() }
+        _uiState.update {
+            it.copy(neuralRouteLabel = "AI provider routing · ${selectedMemories.size} relevant memories")
+        }
 
         val shouldSpeak = currentState.settings.voiceOutputEnabled
         val canStreamTts = shouldSpeak && !currentState.settings.customVoiceEnabled && voiceManager.canStreamWithInstantTts()
@@ -1813,13 +1818,20 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
             when (result) {
                 is ApiResult.Success -> {
                     lastFailedPrompt = null
+                    val routeSummary = buildString {
+                        append(result.routeReason ?: "AI response completed")
+                        result.fallbackFrom?.let { append(" · fallback from ").append(it) }
+                        result.model?.let { append(" · ").append(it) }
+                    }
                     _uiState.update {
                         it.copy(
                             isProcessing = false,
                             backendReachable = true,
                             status = AssistantStatus.ONLINE,
                             neuralStage = NeuralStage.RESPONDING,
-                            neuralRouteLabel = "Response ready",
+                            neuralRouteLabel = routeSummary,
+                            workerProvider = result.provider ?: it.workerProvider,
+                            workerLatencyMs = result.latencyMs ?: it.workerLatencyMs,
                             neuralLastError = null
                         )
                     }
@@ -2721,7 +2733,13 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                             lastIntelSources = res.sources,
                             lastIntelQuery = clean,
                             lastIntelFetchedAtMillis = System.currentTimeMillis(),
-                            neuralStage = NeuralStage.RESPONDING
+                            neuralStage = NeuralStage.RESPONDING,
+                            neuralRouteLabel = buildString {
+                                append("Live search")
+                                res.provider?.let { append(" · ").append(it) }
+                                if (res.cached) append(" · cached")
+                            },
+                            workerLatencyMs = res.latencyMs ?: it.workerLatencyMs
                         )
                     }
                     val sourceFooter = if (res.sources.isNotEmpty()) {

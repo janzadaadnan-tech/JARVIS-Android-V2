@@ -94,11 +94,13 @@ fun NeuralBrainScreen(
         label = "pulse_t"
     )
 
+    val visualPulse = if (activeLayer >= 0) pulseT else 0f
+
     val layers = listOf(
         "Input" to NeuralStage.LISTENING,
         "Parser" to NeuralStage.PARSING,
         "Intel/Vision" to NeuralStage.RESEARCHING,
-        "Reasoning" to NeuralStage.REASONING,
+        "Model" to NeuralStage.REASONING,
         "Output" to NeuralStage.RESPONDING
     )
 
@@ -175,8 +177,8 @@ fun NeuralBrainScreen(
                             )
 
                             // Travelling synaptic pulse particle
-                            if (isEdgeHot || ((si + di) % 4 == 0 && activeLayer == -1)) {
-                                val offset = ((pulseT + (si * 0.17f + di * 0.23f)) % 1f)
+                            if (isEdgeHot && activeLayer >= 0) {
+                                val offset = ((visualPulse + (si * 0.17f + di * 0.23f)) % 1f)
                                 val px = start.x + (end.x - start.x) * offset
                                 val py = start.y + (end.y - start.y) * offset
                                 drawCircle(
@@ -193,7 +195,7 @@ fun NeuralBrainScreen(
                 nodes.forEachIndexed { idx, n ->
                     val center = Offset(n.x * w, n.y * h)
                     val isHot = n.layer == activeLayer || (activeLayer == -2 && n.layer == 2)
-                    val breath = 1f + 0.18f * sin((pulseT * 6.283f) + idx * 0.9f)
+                    val breath = 1f + 0.18f * sin((visualPulse * 6.283f) + idx * 0.9f)
                     val nodeColor = when {
                         activeLayer == -2 && n.layer >= 2 -> JarvisRose
                         isHot -> stageColor
@@ -279,7 +281,7 @@ fun NeuralBrainScreen(
                     color = JarvisCyan
                 )
                 Text(
-                    text = "AI Provider: ${activeProviderLabel.ifBlank { "Not queried yet" }}",
+                    text = "Configured / Last Used Provider: ${activeProviderLabel.ifBlank { "Not queried yet" }}",
                     style = MaterialTheme.typography.bodySmall,
                     color = JarvisTextSecondary
                 )

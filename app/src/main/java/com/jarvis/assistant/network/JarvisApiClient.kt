@@ -21,7 +21,14 @@ import java.net.UnknownHostException
 import javax.net.ssl.SSLException
 
 sealed class ApiResult {
-    data class Success(val reply: String) : ApiResult()
+    data class Success(
+        val reply: String,
+        val provider: String? = null,
+        val model: String? = null,
+        val routeReason: String? = null,
+        val latencyMs: Long? = null,
+        val fallbackFrom: String? = null
+    ) : ApiResult()
     data class Error(val message: String, val isOffline: Boolean = false) : ApiResult()
 }
 
@@ -75,7 +82,13 @@ sealed class VisionResult {
 
 sealed class IntelResult {
     data class Weather(val weather: WeatherReport, val summary: String, val sources: List<IntelSource>) : IntelResult()
-    data class Search(val answer: String, val sources: List<IntelSource>) : IntelResult()
+    data class Search(
+        val answer: String,
+        val sources: List<IntelSource>,
+        val provider: String? = null,
+        val cached: Boolean = false,
+        val latencyMs: Long? = null
+    ) : IntelResult()
     data class Briefing(
         val weather: WeatherReport?,
         val headlines: String,
@@ -237,12 +250,14 @@ class JarvisApiClient {
             if (code in 200..299 && contentType.contains("text/event-stream")) {
                 val full = StringBuilder()
                 var streamErrorEvent: SseEvent? = null
+                var streamCompletionEvent: SseEvent? = null
                 BufferedReader(InputStreamReader(connection.inputStream, Charsets.UTF_8)).use { reader ->
                     while (true) {
                         val line = reader.readLine() ?: break
                         val trimmed = line.trim()
                         if (!trimmed.startsWith("data:")) continue
                         val event = parseSseDataLine(trimmed) ?: continue
+                        if (event.done) streamCompletionEvent = event
                         if (event.error != null) {
                             streamErrorEvent = event
                             break
@@ -261,13 +276,20 @@ class JarvisApiClient {
                 }
                 val finalReply = full.toString().trim()
                 when {
-                    finalReply.isNotEmpty() -> ApiResult.Success(finalReply)
                     streamErrorEvent != null -> {
                         val errMsg = formatStreamError(streamErrorEvent!!)
                         DiagnosticsLog.record("ChatStream", "SSE error: $errMsg")
-                        shouldRetryNonStream = true
+                        shouldRetryNonStream = !emittedAnyDelta
                         ApiResult.Error(errMsg, isOffline = false)
                     }
+                    finalReply.isNotEmpty() -> ApiResult.Success(
+                        reply = finalReply,
+                        provider = streamCompletionEvent?.provider,
+                        model = streamCompletionEvent?.model,
+                        routeReason = streamCompletionEvent?.routeReason,
+                        latencyMs = streamCompletionEvent?.latencyMs,
+                        fallbackFrom = streamCompletionEvent?.fallbackFrom
+                    )
                     else -> {
                         DiagnosticsLog.record("ChatStream", "Empty SSE response")
                         shouldRetryNonStream = true
@@ -686,7 +708,11 @@ class JarvisApiClient {
             val error: String? = null,
             val done: Boolean = false,
             val status: Int? = null,
-            val model: String? = null
+            val model: String? = null,
+            val provider: String? = null,
+            val routeReason: String? = null,
+            val latencyMs: Long? = null,
+            val fallbackFrom: String? = null
         )
 
         internal fun parseSseDataLine(line: String): SseEvent? {
@@ -698,20 +724,46 @@ class JarvisApiClient {
             } catch (_: Exception) {
                 return null
             }
-            val err = json.takeIf { !it.isNull("error") }?.optString("error")?.trim()?.takeIf { it.isNotEmpty() }
+            val provider = json.takeIf { !it.isNull("provider") }
+                ?.optString("provider")?.trim()?.takeIf { it.isNotEmpty() }
+            val routeReason = json.takeIf { !it.isNull("routeReason") }
+                ?.optString("routeReason")?.trim()?.takeIf { it.isNotEmpty() }
+            val latencyMs = json.takeIf { it.has("latencyMs") && !it.isNull("latencyMs") }
+                ?.optLong("latencyMs", -1L)?.takeIf { it >= 0L }
+            val fallbackFrom = json.takeIf { !it.isNull("fallbackFrom") }
+                ?.optString("fallbackFrom")?.trim()?.takeIf { it.isNotEmpty() }
+            val model = json.takeIf { !it.isNull("model") }
+                ?.optString("model")?.trim()?.takeIf { it.isNotEmpty() }
+            val err = json.takeIf { !it.isNull("error") }
+                ?.optString("error")?.trim()?.takeIf { it.isNotEmpty() }
             if (err != null) {
                 val status = json.takeIf { it.has("status") && !it.isNull("status") }
                     ?.optInt("status", 0)?.takeIf { it > 0 }
                     ?: json.takeIf { it.has("upstreamStatus") && !it.isNull("upstreamStatus") }
                         ?.optInt("upstreamStatus", 0)?.takeIf { it > 0 }
-                val model = json.takeIf { !it.isNull("model") }
-                    ?.optString("model")?.trim()?.takeIf { it.isNotEmpty() }
-                return SseEvent(error = err, done = true, status = status, model = model)
+                return SseEvent(
+                    error = err,
+                    done = true,
+                    status = status,
+                    model = model,
+                    provider = provider,
+                    routeReason = routeReason,
+                    latencyMs = latencyMs,
+                    fallbackFrom = fallbackFrom
+                )
             }
             val delta = json.takeIf { !it.isNull("delta") }?.optString("delta")?.takeIf { it.isNotEmpty() }
             val reply = json.takeIf { !it.isNull("reply") }?.optString("reply")?.trim()?.takeIf { it.isNotEmpty() }
-            val done = json.optBoolean("done", false)
-            return SseEvent(delta = delta, reply = reply, done = done)
+            return SseEvent(
+                delta = delta,
+                reply = reply,
+                done = json.optBoolean("done", false),
+                model = model,
+                provider = provider,
+                routeReason = routeReason,
+                latencyMs = latencyMs,
+                fallbackFrom = fallbackFrom
+            )
         }
 
         internal fun formatStreamError(event: SseEvent): String {
@@ -980,7 +1032,11 @@ class JarvisApiClient {
                     if (answer.isEmpty()) {
                         IntelResult.Error("Live search returned an empty answer.")
                     } else {
-                        IntelResult.Search(answer, sources)
+                        val provider = json.optString("searchProvider").trim().takeIf { it.isNotEmpty() && it != "null" }
+                        val cached = json.optBoolean("cached", false)
+                        val latency = json.takeIf { it.has("latencyMs") && !it.isNull("latencyMs") }
+                            ?.optLong("latencyMs", -1L)?.takeIf { it >= 0L }
+                        IntelResult.Search(answer, sources, provider, cached, latency)
                     }
                 }
             }
@@ -1101,7 +1157,15 @@ class JarvisApiClient {
                     null
                 }
                 return when {
-                    reply.isNotEmpty() -> ApiResult.Success(reply)
+                    reply.isNotEmpty() -> ApiResult.Success(
+                        reply = reply,
+                        provider = json?.optString("provider")?.trim()?.takeIf { it.isNotEmpty() && it != "null" },
+                        model = json?.optString("model")?.trim()?.takeIf { it.isNotEmpty() && it != "null" },
+                        routeReason = json?.optString("routeReason")?.trim()?.takeIf { it.isNotEmpty() && it != "null" },
+                        latencyMs = json?.takeIf { it.has("latencyMs") && !it.isNull("latencyMs") }
+                            ?.optLong("latencyMs", -1L)?.takeIf { it >= 0L },
+                        fallbackFrom = json?.optString("fallbackFrom")?.trim()?.takeIf { it.isNotEmpty() && it != "null" }
+                    )
                     embeddedError != null -> ApiResult.Error(embeddedError)
                     else -> ApiResult.Error("Received an empty response from JARVIS backend.")
                 }
