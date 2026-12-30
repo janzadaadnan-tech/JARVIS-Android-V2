@@ -492,21 +492,6 @@ fun ChatScreen(
                                     ),
                                     modifier = Modifier.testTag("hands_free_chip")
                                 )
-                                FilterChip(
-                                    selected = showReactor,
-                                    onClick = { onToggleCoreVisual(!showReactor) },
-                                    label = {
-                                        Text(
-                                            text = if (showReactor) "ARC" else "AVATAR",
-                                            style = MaterialTheme.typography.labelSmall
-                                        )
-                                    },
-                                    colors = FilterChipDefaults.filterChipColors(
-                                        selectedContainerColor = hud.goldAccent.copy(alpha = 0.22f),
-                                        selectedLabelColor = hud.goldAccent
-                                    ),
-                                    modifier = Modifier.testTag("toggle_core_visual_chip")
-                                )
                                 Spacer(modifier = Modifier.weight(1f))
                                 IconButton(
                                     onClick = onPlayVoiceClip,
