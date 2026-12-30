@@ -144,8 +144,16 @@ private class HolographicHeadRenderer : GLSurfaceView.Renderer {
             speaking -> 0.50f + audio * 0.30f
             else -> 0.22f + 0.06f * sin(t * 1.6f)
         }
-        val cyan = floatArrayOf(0.08f, 0.78f, 1.0f, 0.96f)
-        val ice = floatArrayOf(0.30f, 0.88f, 1.0f, 0.92f)
+        val cyan = when {
+            listening -> floatArrayOf(0.12f, 1.0f, 0.72f, 0.96f)
+            thinking -> floatArrayOf(1.0f, 0.62f, 0.12f, 0.96f)
+            else -> floatArrayOf(0.08f, 0.78f, 1.0f, 0.96f)
+        }
+        val ice = when {
+            listening -> floatArrayOf(0.52f, 1.0f, 0.84f, 0.94f)
+            thinking -> floatArrayOf(1.0f, 0.82f, 0.42f, 0.94f)
+            else -> floatArrayOf(0.30f, 0.88f, 1.0f, 0.92f)
+        }
         val deep = floatArrayOf(0.015f, 0.20f, 0.34f, 0.95f)
         val bob = sin(t * 1.15f) * 0.035f
         val yaw = sin(t * if (listening) 0.85f else 0.32f) * if (thinking) 0.13f else 0.045f
@@ -184,9 +192,10 @@ private class HolographicHeadRenderer : GLSurfaceView.Renderer {
         val shadow = floatArrayOf(0.015f, 0.075f, 0.13f, 0.98f)
         val mouth = if (speaking) 0.045f + audio * 0.18f + 0.035f * (0.5f + 0.5f * sin(t * 11f)) else 0.018f
         fun part(x: Float, y: Float, z: Float, sx: Float, sy: Float, sz: Float, color: FloatArray, shine: Float = 0.55f) {
-            Matrix.setIdentityM(model, 0)
-            Matrix.multiplyMM(model, 0, parent, 0, model, 0)
-            Matrix.translateM(model, 0, x, y, z)
+            val local = FloatArray(16)
+            Matrix.setIdentityM(local, 0)
+            Matrix.translateM(local, 0, x, y, z)
+            Matrix.multiplyMM(model, 0, parent, 0, local, 0)
             Matrix.scaleM(model, 0, sx, sy, sz)
             drawGeometry(sphere, sphereCount, GLES20.GL_TRIANGLES, model, color, shine, 1f)
         }
