@@ -15,8 +15,6 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -83,7 +81,6 @@ import com.jarvis.assistant.audio.JarvisSoundEngine
 import com.jarvis.assistant.ui.components.ConfirmationDialog
 import com.jarvis.assistant.ui.components.JarvisBootSequence
 import com.jarvis.assistant.ui.screens.ChatScreen
-import com.jarvis.assistant.ui.screens.CinematicHomeScreen
 import com.jarvis.assistant.ui.screens.CommandCenterSheet
 import com.jarvis.assistant.ui.screens.ControlsScreen
 import com.jarvis.assistant.ui.screens.EmergencyConfirmDialog
@@ -331,10 +328,6 @@ private fun JarvisRootApp(
         }
     }
 
-    var showChatOverlay by remember { mutableStateOf(false) }
-
-    BackHandler(enabled = showChatOverlay) { showChatOverlay = false }
-
     BackHandler(enabled = state.selectedTab != JarvisTab.CHAT) {
         vm.selectTab(JarvisTab.CHAT)
     }
@@ -462,58 +455,36 @@ private fun JarvisRootApp(
         ) {
             when (state.selectedTab) {
                 JarvisTab.CHAT -> {
-                    CinematicHomeScreen(
+                    ChatScreen(
                         state = state,
-                        onNavigate = vm::selectTab,
-                        onOpenChat = { showChatOverlay = true },
                         onMicClick = handleMicClick,
-                        onOpenPhone = vm::openDialer,
-                        onOpenWhatsApp = { vm.submitUserMessage("WhatsApp kholo") },
-                        onOpenApps = { vm.selectTab(JarvisTab.CONTROLS) },
-                        onOpenNotifications = {
-                            try {
-                                context.startActivity(Intent(android.provider.Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
-                            } catch (_: Exception) {
-                                vm.showBanner("Notification settings are unavailable on this device.")
-                            }
-                        }
+                        onStopSpeaking = vm::stopSpeaking,
+                        onPlayVoiceClip = vm::playPrimaryVoiceClip,
+                        onReplayAudio = vm::replayLastAudio,
+                        onToggleHandsFree = handleContinuousToggle,
+                        onSendMessage = vm::submitUserMessage,
+                        onRetryLast = vm::retryLastMessage,
+                        onSpeakMessage = vm::speakMessage,
+                        onShareMessage = vm::shareText,
+                        onSaveMemory = vm::requestSaveMemoryFromMessage,
+                        onLanguageSelected = vm::setVoiceLanguage,
+                        onOpenHistory = { vm.setHistorySheetVisible(true) },
+                        onCloseHistory = { vm.setHistorySheetVisible(false) },
+                        onNewChat = vm::startNewSession,
+                        onSelectSession = vm::selectSession,
+                        onDeleteSession = vm::deleteSession,
+                        onCopied = vm::toastShort,
+                        onOpenTab = vm::selectTab,
+                        onOpenCommandCenter = vm::openCommandCenter,
+                        onOpenFuturisticSuite = { vm.openFuturisticSuite() },
+                        onOpenV3Studio = { vm.openV3Studio() },
+                        onOpenCreatorCenter = vm::openCreatorCenter,
+                        onToggleCoreVisual = { preferReactor ->
+                            JarvisSoundEngine.playTap()
+                            vm.updateSettings { it.copy(preferReactorOnDashboard = preferReactor) }
+                        },
+                        modifier = Modifier.fillMaxSize()
                     )
-                    if (showChatOverlay) {
-                        Dialog(
-                            onDismissRequest = { showChatOverlay = false },
-                            properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)
-                        ) {
-                            ChatScreen(
-                                state = state,
-                                onMicClick = handleMicClick,
-                                onStopSpeaking = vm::stopSpeaking,
-                                onPlayVoiceClip = vm::playPrimaryVoiceClip,
-                                onReplayAudio = vm::replayLastAudio,
-                                onToggleHandsFree = handleContinuousToggle,
-                                onSendMessage = vm::submitUserMessage,
-                                onRetryLast = vm::retryLastMessage,
-                                onSpeakMessage = vm::speakMessage,
-                                onShareMessage = vm::shareText,
-                                onSaveMemory = vm::requestSaveMemoryFromMessage,
-                                onLanguageSelected = vm::setVoiceLanguage,
-                                onOpenHistory = { vm.setHistorySheetVisible(true) },
-                                onCloseHistory = { vm.setHistorySheetVisible(false) },
-                                onNewChat = vm::startNewSession,
-                                onSelectSession = vm::selectSession,
-                                onDeleteSession = vm::deleteSession,
-                                onCopied = vm::toastShort,
-                                onOpenTab = vm::selectTab,
-                                onOpenCommandCenter = vm::openCommandCenter,
-                                onOpenFuturisticSuite = { vm.openFuturisticSuite() },
-                                onOpenV3Studio = { vm.openV3Studio() },
-                                onOpenCreatorCenter = vm::openCreatorCenter,
-                                onToggleCoreVisual = { preferReactor ->
-                                    JarvisSoundEngine.playTap()
-                                    vm.updateSettings { it.copy(preferReactorOnDashboard = preferReactor) }
-                                }
-                            )
-                        }
-                    }
                 }
                 JarvisTab.CONTROLS -> ControlsScreen(
                     state = state,

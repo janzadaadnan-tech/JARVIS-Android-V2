@@ -500,7 +500,8 @@ fun ChatScreen(
                 item(key = "telemetry_strip") {
                     HudTelemetryStrip(
                         state = state,
-                        onOpenCommandCenter = onOpenCommandCenter
+                        onOpenCommandCenter = onOpenCommandCenter,
+                        onOpenFuturisticSuite = onOpenFuturisticSuite
                     )
                 }
 
