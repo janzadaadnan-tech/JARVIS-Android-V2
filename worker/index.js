@@ -1589,52 +1589,63 @@ async function runGroundedSearch(env, query, timeoutMs) {
   }
   const configuredModel = syncCachedGeminiModel(env);
   const modelName = configuredModel || cachedGeminiModel || "gemini-2.5-flash";
-
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const res = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(modelName)}:generateContent`,
-      {
-        method: "POST",
-        headers: {
-          "x-goog-api-key": env.GEMINI_API_KEY,
-          "Content-Type": "application/json"
+    const endpoint = "https://generativelanguage.googleapis.com/v1beta/models/" +
+      encodeURIComponent(modelName) + ":generateContent";
+    const requestOptions = {
+      method: "POST",
+      headers: {
+        "x-goog-api-key": env.GEMINI_API_KEY,
+        "Content-Type": "application/json"
+      },
+      body: JSON.stringify({
+        systemInstruction: {
+          parts: [{ text: SYSTEM_PROMPT + "\nAnswer using live web search results. Be factual and concise. Cite real facts only — never invent news or links." }]
         },
-        body: JSON.stringify({
-          systemInstruction: {
-            parts: [{ text: `${SYSTEM_PROMPT}\nAnswer using live web search results. Be factual and concise. Cite real facts only — never invent news or links.` }]
-          },
-          contents: [{ role: "user", parts: [{ text: query }] }],
-          tools: [{ google_search: {} }],
-          generationConfig: { temperature: 0.3, maxOutputTokens: 768 }
-        }),
-        signal: controller.signal
-      }
-    );
+        contents: [{ role: "user", parts: [{ text: query }] }],
+        tools: [{ google_search: {} }],
+        generationConfig: { temperature: 0.3, maxOutputTokens: 768 }
+      }),
+      signal: controller.signal
+    };
+
+    let res;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      res = await fetch(endpoint, requestOptions);
+      if (![429, 503].includes(res.status) || attempt === 1) break;
+      const retryAfter = Number(res.headers.get("Retry-After"));
+      const delayMs = Number.isFinite(retryAfter) && retryAfter > 0
+        ? Math.min(1_200, Math.max(250, retryAfter * 1_000))
+        : 500;
+      await new Promise((resolve) => setTimeout(resolve, delayMs));
+    }
+
     const data = await res.json().catch(() => null);
     if (!res.ok) {
       return {
         ok: false,
-        status: res.status === 429 ? 429 : 502,
-        error: res.status === 429 ? "Search rate limit reached. Please retry shortly." : "Live web search failed on Gemini."
+        status: res.status === 429 ? 429 : (res.status === 503 ? 503 : 502),
+        error: res.status === 429
+          ? "Search rate limit reached on Gemini."
+          : "Live web search failed on Gemini."
       };
     }
     const candidate = data?.candidates?.[0];
     const parts = candidate?.content?.parts;
     const reply = Array.isArray(parts)
-      ? parts.map((p) => (typeof p?.text === "string" ? p.text : "")).join("").trim()
+      ? parts.map((part) => (typeof part?.text === "string" ? part.text : "")).join("").trim()
       : "";
-    if (!reply) {
-      return { ok: false, status: 502, error: "Empty search answer from Gemini." };
-    }
+    if (!reply) return { ok: false, status: 502, error: "Empty search answer from Gemini." };
+
     const chunks = candidate?.groundingMetadata?.groundingChunks;
     const sources = [];
     const seenUrls = new Set();
     if (Array.isArray(chunks)) {
-      for (const ch of chunks) {
-        const uri = ch?.web?.uri;
-        const title = ch?.web?.title;
+      for (const chunk of chunks) {
+        const uri = chunk?.web?.uri;
+        const title = chunk?.web?.title;
         if (typeof uri === "string" && /^https:\/\//i.test(uri) && !seenUrls.has(uri)) {
           seenUrls.add(uri);
           sources.push({ title: typeof title === "string" && title.trim() ? title.trim() : uri, url: uri });
@@ -1642,7 +1653,7 @@ async function runGroundedSearch(env, query, timeoutMs) {
         }
       }
     }
-    return { ok: true, reply, sources };
+    return { ok: true, reply, sources, model: modelName };
   } catch (error) {
     if (error && error.name === "AbortError") {
       return { ok: false, status: 504, error: "Live web search timed out." };
@@ -1652,6 +1663,7 @@ async function runGroundedSearch(env, query, timeoutMs) {
     clearTimeout(timeoutId);
   }
 }
+
 
 function unescapeXmlEntities(input) {
   if (typeof input !== "string") return "";
@@ -1764,6 +1776,76 @@ function mergeSources(...lists) {
   return out;
 }
 
+async function resolveLiveSearch(env, query) {
+  const key = query.toLowerCase().replace(/\s+/g, " ").trim();
+  const now = Date.now();
+  const cached = searchResultCache.get(key);
+  if (cached && cached.expiresAt > now) {
+    return {
+      status: 200,
+      body: { ...cached.body, generatedAt: new Date().toISOString(), cached: true }
+    };
+  }
+  if (cached) searchResultCache.delete(key);
+
+  const inFlight = searchInFlight.get(key);
+  if (inFlight) return inFlight;
+
+  const promise = (async () => {
+    const isNewsQuery = /\b(news|headlines|breaking news|top stories|current affairs|khabar|khabrein|akhbar)\b/i.test(query);
+    const geminiPromise = env.GEMINI_API_KEY
+      ? runGroundedSearch(env, query, UPSTREAM_TIMEOUT_MS).catch(() => null)
+      : Promise.resolve(null);
+    const rssPromise = isNewsQuery
+      ? fetchGoogleNewsRss(query, 5, 10_000).catch(() => null)
+      : Promise.resolve(null);
+    const [geminiRes, rssRes] = await Promise.all([geminiPromise, rssPromise]);
+    const generatedAt = new Date().toISOString();
+
+    let body;
+    if (geminiRes && geminiRes.ok) {
+      body = {
+        mode: "search",
+        generatedAt,
+        searchProvider: rssRes && rssRes.ok ? "gemini+rss" : "gemini",
+        reply: geminiRes.reply,
+        sources: mergeSources(geminiRes.sources, rssRes && rssRes.ok ? rssRes.sources : [])
+      };
+    } else if (rssRes && rssRes.ok) {
+      body = {
+        mode: "search",
+        generatedAt,
+        searchProvider: "rss",
+        reply: "Latest verified news headlines (Google News RSS fallback):\n\n" + rssRes.reply,
+        sources: rssRes.sources
+      };
+    } else {
+      const error = geminiRes?.status === 429
+        ? "Gemini search rate limit reached and no live news fallback was available. Please retry later."
+        : (geminiRes?.error || rssRes?.error || "Live web search is currently unavailable.");
+      return {
+        status: geminiRes?.status || rssRes?.status || 502,
+        body: { error, searchProvider: "none", searchAttempted: Boolean(env.GEMINI_API_KEY) }
+      };
+    }
+
+    const result = { status: 200, body };
+    if (searchResultCache.size >= SEARCH_CACHE_MAX_ENTRIES) {
+      const oldestKey = searchResultCache.keys().next().value;
+      if (oldestKey) searchResultCache.delete(oldestKey);
+    }
+    searchResultCache.set(key, { body, expiresAt: Date.now() + SEARCH_CACHE_TTL_MS });
+    return result;
+  })();
+
+  searchInFlight.set(key, promise);
+  try {
+    return await promise;
+  } finally {
+    if (searchInFlight.get(key) === promise) searchInFlight.delete(key);
+  }
+}
+
 async function handleIntelRequest(request, env, headers, respond) {
   if (request.method !== "POST") {
     return respond({ error: "POST method required." }, 405, { Allow: "POST, OPTIONS" });
@@ -1809,35 +1891,8 @@ async function handleIntelRequest(request, env, headers, respond) {
   if (mode === "search") {
     const query = typeof body?.query === "string" ? body.query.trim().slice(0, 500) : "";
     if (!query) return respond({ error: "A non-empty search query is required." }, 400);
-    const [geminiRes, rssRes] = await Promise.all([
-      env.GEMINI_API_KEY ? runGroundedSearch(env, query, UPSTREAM_TIMEOUT_MS).catch(() => null) : Promise.resolve(null),
-      fetchGoogleNewsRss(query, 5, 10_000).catch(() => null)
-    ]);
-    if (geminiRes && geminiRes.ok) {
-      const merged = mergeSources(geminiRes.sources, rssRes && rssRes.ok ? rssRes.sources : []);
-      return respond({
-        mode: "search",
-        generatedAt,
-        searchProvider: rssRes && rssRes.ok ? "gemini+rss" : "gemini",
-        reply: geminiRes.reply,
-        sources: merged
-      });
-    }
-    if (rssRes && rssRes.ok) {
-      const note = geminiRes && !geminiRes.ok
-        ? "Latest verified headlines (Google News RSS; Gemini live search is briefly rate-limited):\n\n"
-        : "Latest verified headlines (Google News RSS):\n\n";
-      return respond({
-        mode: "search",
-        generatedAt,
-        searchProvider: "rss",
-        reply: note + rssRes.reply,
-        sources: rssRes.sources
-      });
-    }
-    const errMsg = (geminiRes && geminiRes.error) || (rssRes && rssRes.error) || "Live web search is currently unavailable.";
-    const status = (geminiRes && geminiRes.status) || (rssRes && rssRes.status) || 502;
-    return respond({ error: errMsg, searchProvider: "none" }, status);
+    const result = await resolveLiveSearch(env, query);
+    return respond(result.body, result.status || 200);
   }
 
   if (mode === "briefing") {
