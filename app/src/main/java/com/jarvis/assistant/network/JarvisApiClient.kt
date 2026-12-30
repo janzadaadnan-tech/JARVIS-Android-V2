@@ -283,14 +283,19 @@ class JarvisApiClient {
                         shouldRetryNonStream = !emittedAnyDelta
                         ApiResult.Error(errMsg, isOffline = false)
                     }
-                    finalReply.isNotEmpty() -> ApiResult.Success(
+                    finalReply.isNotEmpty() && streamCompletionEvent?.done == true -> ApiResult.Success(
                         reply = finalReply,
-                        provider = streamCompletionEvent?.provider,
-                        model = streamCompletionEvent?.model,
-                        routeReason = streamCompletionEvent?.routeReason,
-                        latencyMs = streamCompletionEvent?.latencyMs,
-                        fallbackFrom = streamCompletionEvent?.fallbackFrom
+                        provider = streamCompletionEvent.provider,
+                        model = streamCompletionEvent.model,
+                        routeReason = streamCompletionEvent.routeReason,
+                        latencyMs = streamCompletionEvent.latencyMs,
+                        fallbackFrom = streamCompletionEvent.fallbackFrom
                     )
+                    finalReply.isNotEmpty() -> {
+                        DiagnosticsLog.record("ChatStream", "SSE ended before a completion event")
+                        shouldRetryNonStream = !emittedAnyDelta
+                        ApiResult.Error("Streaming response ended before completion.", isOffline = false)
+                    }
                     else -> {
                         DiagnosticsLog.record("ChatStream", "Empty SSE response")
                         shouldRetryNonStream = true
