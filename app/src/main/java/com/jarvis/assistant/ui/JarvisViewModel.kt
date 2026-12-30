@@ -176,7 +176,7 @@ data class JarvisUiState(
     val workerVersion: String? = null,
     val workerLatencyMs: Long = 0L,
     val workerProvider: String = "none",
-    val workerProviderHealth: String = "unknown",
+    val workerProviderHealth: String = "not observed yet",
     val workerIsLegacyHealth: Boolean = false,
     val isTestingBackend: Boolean = false,
     val backendTestMessage: String? = null,

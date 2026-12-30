@@ -235,4 +235,7 @@ test("health exposes configured providers without claiming a per-request active 
   assert.deepEqual(body.configuredProviders, ["groq", "gemini"]);
   assert.equal(body.routingMode, "task-aware");
   assert.equal(body.provider, "groq+gemini");
+  assert.ok(body.lastObservedProviderHealth.groq);
+  assert.ok(body.lastObservedProviderHealth.gemini);
+  assert.ok(["healthy", "degraded", "unknown"].includes(body.lastObservedProviderHealth.groq.status));
 });
