@@ -1703,6 +1703,9 @@ async function runGroundedSearch(env, query, timeoutMs) {
         }
       }
     }
+    if (sources.length === 0) {
+      return { ok: false, status: 502, error: "Search returned no verifiable sources." };
+    }
     return { ok: true, reply, sources, model: modelName };
   } catch (error) {
     if (error && error.name === "AbortError") {
@@ -1834,7 +1837,7 @@ async function resolveLiveSearch(env, query) {
   if (cached && cached.expiresAt > now) {
     return {
       status: 200,
-      body: { ...cached.body, generatedAt: new Date().toISOString(), cached: true, latencyMs: Date.now() - startedAt }
+      body: { ...cached.body, servedAt: new Date().toISOString(), cached: true, latencyMs: Date.now() - startedAt }
     };
   }
   if (cached) searchResultCache.delete(key);

@@ -81,7 +81,10 @@ test("successful search is cached for repeated normalized queries", async () => 
   globalThis.fetch = async (url) => {
     calls++;
     if (String(url).includes("generativelanguage.googleapis.com")) {
-      return json({ candidates: [{ content: { parts: [{ text: "Cached verified answer" }] } }] });
+      return json({ candidates: [{
+        content: { parts: [{ text: "Cached verified answer" }] },
+        groundingMetadata: { groundingChunks: [{ web: { uri: "https://example.com/cache-source", title: "Cache source" } }] }
+      }] });
     }
     throw new Error("RSS not expected");
   };
@@ -95,6 +98,8 @@ test("successful search is cached for repeated normalized queries", async () => 
     assert.equal(firstBody.reply, "Cached verified answer");
     assert.equal(secondBody.reply, "Cached verified answer");
     assert.equal(secondBody.cached, true);
+    assert.equal(secondBody.generatedAt, firstBody.generatedAt);
+    assert.ok(secondBody.servedAt);
     assert.equal(calls, callsAfterFirst);
   } finally {
     globalThis.fetch = originalFetch;
@@ -107,7 +112,10 @@ test("concurrent duplicate queries share one upstream search", async () => {
     calls++;
     await new Promise((resolve) => setTimeout(resolve, 40));
     if (String(url).includes("generativelanguage.googleapis.com")) {
-      return json({ candidates: [{ content: { parts: [{ text: "One shared result" }] } }] });
+      return json({ candidates: [{
+        content: { parts: [{ text: "One shared result" }] },
+        groundingMetadata: { groundingChunks: [{ web: { uri: "https://example.com/dedupe-source", title: "Dedupe source" } }] }
+      }] });
     }
     throw new Error("RSS not expected");
   };
