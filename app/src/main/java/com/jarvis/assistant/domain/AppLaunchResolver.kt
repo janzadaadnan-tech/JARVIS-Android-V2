@@ -1,0 +1,72 @@
+package com.jarvis.assistant.domain
+
+import com.jarvis.assistant.data.model.InstalledAppInfo
+import java.util.Locale
+
+/** Conservative resolver for partial spoken launcher labels. Ambiguous matches are rejected. */
+object AppLaunchResolver {
+    private val aliases = mapOf(
+        "yt" to "youtube", "you tube" to "youtube",
+        "insta" to "instagram", "ig" to "instagram",
+        "fb" to "facebook", "wa" to "whatsapp",
+        "tg" to "telegram", "snap" to "snapchat"
+    )
+
+    fun resolve(apps: List<InstalledAppInfo>, rawQuery: String): InstalledAppInfo? {
+        val raw = rawQuery.trim()
+        if (raw.isEmpty()) return null
+        val query = normalize(aliases[raw.lowercase(Locale.ROOT)] ?: raw)
+        if (query.isEmpty()) return null
+
+        val candidates = apps.distinctBy { it.packageName }
+        val exact = candidates.filter {
+            normalize(it.label) == query || normalize(it.packageName.substringAfterLast('.')) == query
+        }
+        if (exact.size == 1) return exact.single()
+        if (exact.size > 1) return null
+
+        val prefix = candidates.filter { normalize(it.label).startsWith(query) }
+        if (prefix.size == 1) return prefix.single()
+        if (prefix.size > 1) return null
+
+        val contained = candidates.filter { normalize(it.label).contains(query) }
+        if (contained.size == 1) return contained.single()
+        if (contained.size > 1) return null
+
+        val maxDistance = when {
+            query.length <= 4 -> 1
+            query.length <= 8 -> 2
+            else -> 3
+        }
+        val ranked = candidates.map { it to distance(query, normalize(it.label)) }
+            .filter { it.second <= maxDistance }
+            .sortedBy { it.second }
+        if (ranked.isEmpty()) return null
+        val best = ranked.first().second
+        val winners = ranked.filter { it.second == best }
+        return winners.singleOrNull()?.first
+    }
+
+    private fun normalize(value: String): String =
+        value.lowercase(Locale.ROOT).filter { it.isLetterOrDigit() }
+
+    private fun distance(a: String, b: String): Int {
+        if (a.isEmpty()) return b.length
+        if (b.isEmpty()) return a.length
+        var previous = IntArray(b.length + 1) { it }
+        for (i in a.indices) {
+            val current = IntArray(b.length + 1)
+            current[0] = i + 1
+            for (j in b.indices) {
+                val cost = if (a[i] == b[j]) 0 else 1
+                current[j + 1] = minOf(
+                    current[j] + 1,
+                    previous[j + 1] + 1,
+                    previous[j] + cost
+                )
+            }
+            previous = current
+        }
+        return previous[b.length]
+    }
+}
