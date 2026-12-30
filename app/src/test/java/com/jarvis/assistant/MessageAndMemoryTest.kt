@@ -2,6 +2,7 @@ package com.jarvis.assistant
 
 import com.jarvis.assistant.data.model.MemoryItem
 import com.jarvis.assistant.domain.MemorySelector
+import com.jarvis.assistant.domain.OfflineAssistantEngine
 import com.jarvis.assistant.domain.NaturalCommandParser
 import com.jarvis.assistant.domain.ParsedCommand
 import org.junit.Assert.assertEquals
@@ -47,6 +48,17 @@ class MessageAndMemoryTest {
         assertTrue(MemorySelector.select(memories, "kya hai").isEmpty())
         assertTrue(MemorySelector.select(memories, "کیا ہے").isEmpty())
         assertTrue(MemorySelector.select(memories, "क्या है").isEmpty())
+    }
+
+    @Test
+    fun `large integer square is routed through the deterministic calculator`() {
+        val command = NaturalCommandParser.parse("square of 98765432123456789")
+        assertTrue(command is ParsedCommand.Calculate)
+        val expression = (command as ParsedCommand.Calculate).expression
+        assertEquals(
+            "9754610582533150213077274750190521",
+            OfflineAssistantEngine.evaluateSimpleMath(expression)
+        )
     }
 
 }
