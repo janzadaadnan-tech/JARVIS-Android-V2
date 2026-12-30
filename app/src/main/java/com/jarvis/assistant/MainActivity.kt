@@ -474,7 +474,8 @@ private fun JarvisRootApp(
                     animated = state.settings.animatedEffectsEnabled && !state.settings.lowPowerMode,
                     onFaceTap = handleMicClick,
                     onOpenAssistant = { vm.selectTab(JarvisTab.CHAT) },
-                    onOpenTab = vm::selectTab
+                    onOpenTab = vm::selectTab,
+                    lipSync = vm.lipSync
                 )
             } else when (state.selectedTab) {
                 JarvisTab.CHAT -> ChatScreen(

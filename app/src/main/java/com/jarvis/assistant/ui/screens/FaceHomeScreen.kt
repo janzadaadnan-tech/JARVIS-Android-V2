@@ -40,10 +40,11 @@ import com.jarvis.assistant.ui.components.FaceVisualState
 import com.jarvis.assistant.ui.components.cinematicFaceHeightDp
 import com.jarvis.assistant.ui.components.faceVisualStateFor
 import com.jarvis.assistant.ui.components.rememberCinematicFaceMotion
+import com.jarvis.assistant.voice.LipSyncTracker
 
 /**
  * Full-screen cinematic AI face: the JARVIS home screen.
- * - The face is the approved static image (see CinematicFaceImage). It is not redrawn with Canvas.
+ * - The face is the approved image, animated by a mesh rig (see RiggedFace). It is not redrawn with Canvas.
  * - Tapping the face starts the existing voice flow (same handler as the chat mic).
  * - "Assistant" opens the chat in one tap.
  * - "Menu" opens Controls, Memory, Tasks and Settings.
@@ -56,7 +57,8 @@ fun FaceHomeScreen(
     onFaceTap: () -> Unit,
     onOpenAssistant: () -> Unit,
     onOpenTab: (JarvisTab) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    lipSync: LipSyncTracker? = null
 ) {
     val faceState = faceVisualStateFor(
         status = state.status,
@@ -99,7 +101,8 @@ fun FaceHomeScreen(
                 animated = animated,
                 onClick = onFaceTap,
                 faceHeight = faceHeight,
-                modifier = Modifier.testTag("face_home_avatar")
+                modifier = Modifier.testTag("face_home_avatar"),
+                lipSync = lipSync
             )
 
             Spacer(modifier = Modifier.weight(1f))

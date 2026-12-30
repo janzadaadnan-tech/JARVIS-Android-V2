@@ -167,6 +167,11 @@ class VoiceAssistantManager(
     private var lastSpokenStyle: VoiceStyle = VoiceStyle.PROFESSIONAL
     private var activeTtsUtteranceId: String? = null
     private val activeTtsUtteranceIds = mutableSetOf<String>()
+    /** Text of each queued system-TTS chunk, so word ranges from the engine can be turned into mouth pulses. */
+    private val ttsChunkTexts = java.util.concurrent.ConcurrentHashMap<String, String>()
+
+    /** Follows the real playback position for the animated face. Closed mouth whenever nothing plays. */
+    val lipSync = LipSyncTracker()
     private var lastTtsUtteranceId: String? = null
     @Volatile
     private var dynamicTtsCooldownUntilMs: Long = 0L
@@ -206,6 +211,26 @@ class VoiceAssistantManager(
     private fun buildTtsAudioParams(): Bundle = Bundle().apply {
         putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, 1.0f)
         putInt(TextToSpeech.Engine.KEY_PARAM_STREAM, AudioManager.STREAM_MUSIC)
+    }
+
+    /**
+     * Follows the real playback position of [mp] for the face animation. The position is only
+     * reported while the player is actually playing, so the mouth is closed on pause or stop.
+     */
+    private fun attachLipSync(mp: MediaPlayer, audio: LipSyncAudio?) {
+        if (audio == null) return
+        val appContext = context.applicationContext
+        lipSync.attach(
+            position = {
+                try {
+                    if (mp.isPlaying) mp.currentPosition else -1
+                } catch (_: Exception) {
+                    -1
+                }
+            },
+            cacheKey = audio.cacheKey,
+            decode = { AudioEnvelopeDecoder.decode(appContext, audio) }
+        )
     }
 
     private fun attachLoudnessBoost(player: MediaPlayer) {
@@ -273,6 +298,18 @@ class VoiceAssistantManager(
                         if (utteranceId != null && (utteranceId == activeTtsUtteranceId || utteranceId in activeTtsUtteranceIds)) {
                             _isSpeaking.value = true
                             _activeSource.value = VoicePlaybackSource.SYSTEM_TTS
+                        }
+                    }
+                }
+
+                @androidx.annotation.RequiresApi(Build.VERSION_CODES.O)
+                override fun onRangeStart(utteranceId: String?, start: Int, end: Int, frame: Int) {
+                    val chunk = utteranceId?.let { ttsChunkTexts[it] } ?: return
+                    if (start < 0 || end > chunk.length || start >= end) return
+                    val word = chunk.substring(start, end)
+                    mainHandler.post {
+                        if (_activeSource.value == VoicePlaybackSource.SYSTEM_TTS && _isSpeaking.value) {
+                            lipSync.onTtsWord(word)
                         }
                     }
                 }
@@ -680,6 +717,7 @@ class VoiceAssistantManager(
                     TextToSpeech.QUEUE_ADD
                 }
                 activeTtsUtteranceIds.add(utteranceId)
+                ttsChunkTexts[utteranceId] = clean
                 activeTtsUtteranceId = utteranceId
                 lastTtsUtteranceId = utteranceId
                 streamUtteranceStarted = true
@@ -1007,6 +1045,7 @@ class VoiceAssistantManager(
                         mp.setVolume(1.0f, 1.0f)
                         attachLoudnessBoost(mp)
                         mp.start()
+                        attachLipSync(mp, LipSyncAudio.FromFile(file))
                         applyPlaybackParamsIfSupported(isNaturalCloudVoice = true)
                         logVoiceDiag("MediaPlayer started (${source.label}, dur=${mp.duration}ms, gain=+${TARGET_LOUDNESS_GAIN_MB}mB)")
                     }
@@ -1065,7 +1104,8 @@ class VoiceAssistantManager(
                         fallbackText = fallbackText,
                         language = language,
                         gen = gen,
-                        notifyFallback = notifyFallback
+                        notifyFallback = notifyFallback,
+                        lipSyncAudio = LipSyncAudio.FromRaw(rawResId)
                     )
                 } else {
                     val cacheCopy = copyRawResourceToCache(rawResId)
@@ -1140,7 +1180,8 @@ class VoiceAssistantManager(
                     language = language,
                     gen = gen,
                     notifyFallback = notifyFallback,
-                    infoNote = infoNote
+                    infoNote = infoNote,
+                    lipSyncAudio = LipSyncAudio.FromFile(file)
                 )
             } catch (e: Exception) {
                 releaseMediaPlayer()
@@ -1161,7 +1202,8 @@ class VoiceAssistantManager(
         language: VoiceLanguage,
         gen: Int,
         notifyFallback: Boolean,
-        infoNote: String? = null
+        infoNote: String? = null,
+        lipSyncAudio: LipSyncAudio? = null
     ) {
         player.setOnCompletionListener {
             mainHandler.post {
@@ -1199,6 +1241,7 @@ class VoiceAssistantManager(
                 mp.setVolume(1.0f, 1.0f)
                 attachLoudnessBoost(mp)
                 mp.start()
+                attachLipSync(mp, lipSyncAudio)
                 applyPlaybackParamsIfSupported(isNaturalCloudVoice = true)
                 logVoiceDiag("MediaPlayer started (${source.label}, dur=${mp.duration}ms, gain=+${TARGET_LOUDNESS_GAIN_MB}mB)")
             }
@@ -1237,10 +1280,12 @@ class VoiceAssistantManager(
                 val chunks = chunkTextForTts(cleanText, maxLen)
                 val params = buildTtsAudioParams()
                 activeTtsUtteranceIds.clear()
+                ttsChunkTexts.clear()
                 logVoiceDiag("Android TTS speak (rate=${ttsRate}, chunks=${chunks.size})")
                 chunks.forEachIndexed { index, chunk ->
                     val utteranceId = UUID.randomUUID().toString()
                     activeTtsUtteranceIds.add(utteranceId)
+                    ttsChunkTexts[utteranceId] = chunk
                     activeTtsUtteranceId = utteranceId
                     if (index == chunks.lastIndex) {
                         lastTtsUtteranceId = utteranceId
@@ -1300,6 +1345,7 @@ class VoiceAssistantManager(
     private fun finishPlayback() {
         activeTtsUtteranceId = null
         activeTtsUtteranceIds.clear()
+        ttsChunkTexts.clear()
         lastTtsUtteranceId = null
         releaseMediaPlayer()
         abandonAudioFocus()
@@ -1310,6 +1356,7 @@ class VoiceAssistantManager(
     }
 
     private fun releaseMediaPlayer() {
+        lipSync.detach()
         releaseLoudnessEnhancer()
         try {
             mediaPlayer?.let { player ->

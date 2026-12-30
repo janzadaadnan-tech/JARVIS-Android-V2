@@ -8,7 +8,6 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
@@ -30,15 +29,13 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import com.jarvis.assistant.R
+import com.jarvis.assistant.voice.LipSyncTracker
 import com.jarvis.assistant.ui.theme.JarvisAmber
 import com.jarvis.assistant.ui.theme.JarvisEmerald
 import com.jarvis.assistant.ui.theme.JarvisRose
@@ -50,10 +47,11 @@ import kotlin.math.sin
 /*
  * Cinematic AI face, built on the approved static image R.drawable.jarvis_cinematic_face.
  *
- * The face is NOT redrawn with Canvas. The Canvas layers below only add light and motion around
- * or over the image: a state-coloured glow, a scan line, drifting ambient particles and a gentle float.
- * The image is static, so there is no genuine eye blinking and no lip-sync here. The
- * SPEAKING state only changes the glow and the status label.
+ * The face is NOT redrawn with Canvas. RiggedFace warps small patches of the approved image (eyelids,
+ * eye gaze, mouth and jaw) with a mesh, and the Canvas layers here only add light and motion around it:
+ * a state-coloured glow, a scan line, drifting ambient particles and a gentle float.
+ * Blinking and gaze are timed by FaceAnimator. The mouth follows the real audio playback position
+ * through LipSyncTracker and is closed whenever JARVIS is silent.
  */
 
 /**
@@ -175,7 +173,8 @@ fun CinematicFaceImage(
     animated: Boolean,
     onClick: () -> Unit,
     faceHeight: Dp,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    lipSync: LipSyncTracker? = null
 ) {
     val faceWidth = faceHeight * CINEMATIC_FACE_ASPECT
     val glowColor = glowColorFor(faceState)
@@ -210,14 +209,15 @@ fun CinematicFaceImage(
             .clickable(interactionSource = interaction, indication = null, onClick = onClick),
         contentAlignment = Alignment.Center
     ) {
-        Image(
-            painter = painterResource(id = R.drawable.jarvis_cinematic_face),
-            contentDescription = null,
-            contentScale = ContentScale.Crop,
+        RiggedFace(
+            faceState = faceState,
+            audioLevel = audioLevel,
+            animated = animated,
+            lipSync = lipSync,
             modifier = Modifier
                 .fillMaxSize()
                 .graphicsLayer {
-                    // Offscreen so the edge fade below only affects the image, not the glow behind it.
+                    // Offscreen so the edge fade below only affects the face, not the glow behind it.
                     compositingStrategy = CompositingStrategy.Offscreen
                     val breath = 1f + 0.006f * motion.pulse.value
                     scaleX = breath

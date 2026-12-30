@@ -320,6 +320,9 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     private var lastInputWasVoice = false
     private var followUpListening = false
 
+    /** Real playback position -> mouth shape for the animated face. */
+    val lipSync: com.jarvis.assistant.voice.LipSyncTracker get() = voiceManager.lipSync
+
     private val voiceManager = VoiceAssistantManager(
         context = application,
         onRecognizedText = { transcript ->
