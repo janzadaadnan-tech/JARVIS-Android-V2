@@ -138,7 +138,7 @@ fun CinematicHomeScreen(
                     }
                 }
                 Column(
-                    Modifier.align(Alignment.CenterEnd).fillMaxHeight(.55f).width(maxWidth * .25f),
+                    Modifier.align(Alignment.CenterEnd).fillMaxHeight(.55f).width(containerMaxWidth * .25f),
                     verticalArrangement = Arrangement.Center
                 ) {
                     HudPanel(Modifier.fillMaxWidth(), "SYSTEM STATUS", if(state.backendReachable) "ONLINE" else "OFFLINE") {
