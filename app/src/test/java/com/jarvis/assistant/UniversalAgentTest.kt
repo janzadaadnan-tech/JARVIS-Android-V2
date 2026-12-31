@@ -8,7 +8,7 @@ import com.jarvis.assistant.automation.AutomationStep
 import com.jarvis.assistant.automation.ButtonIntent
 import com.jarvis.assistant.automation.LaunchResult
 import com.jarvis.assistant.automation.MultiStepPlanner
-import com.jarvis.assistant.automation.PendingConfirmation
+import com.jarvis.assistant.automation.PendingAutomation
 import com.jarvis.assistant.automation.ScreenAgentLoop
 import com.jarvis.assistant.automation.ScreenHeuristics
 import com.jarvis.assistant.automation.ScreenNode
@@ -89,10 +89,10 @@ class UniversalAgentTest {
         val held = AutomationExecutor(device).run(delete)
         assertNotNull(held.pending)
         assertTrue(tapped.isEmpty())
-        PendingConfirmation.hold(held.pending!!, now = 0)
-        assertEquals(delete, PendingConfirmation.take("Jarvis confirm", now = 5_000))
-        PendingConfirmation.hold(delete, now = 0)
-        assertNull(PendingConfirmation.take("confirm", now = 60_000))
+        PendingAutomation.hold(held.pending!!, now = 0)
+        assertEquals(delete, PendingAutomation.take("Jarvis confirm", now = 5_000))
+        PendingAutomation.hold(delete, now = 0)
+        assertNull(PendingAutomation.take("confirm", now = 60_000))
         assertTrue(AutomationExecutor(device, confirmedFirst = true).run(delete).success)
         val pay = AutomationPlan(listOf(AutomationStep(StepAction.CLICK, "Pay now")))
         assertNull(AutomationExecutor(device, confirmedFirst = true).run(pay).pending)

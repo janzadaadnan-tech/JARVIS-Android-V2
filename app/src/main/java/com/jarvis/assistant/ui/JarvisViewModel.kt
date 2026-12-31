@@ -7,7 +7,7 @@ import androidx.lifecycle.viewModelScope
 import com.jarvis.assistant.automation.AndroidAutomationDevice
 import com.jarvis.assistant.automation.AndroidAgentPhone
 import com.jarvis.assistant.automation.AutomationExecutor
-import com.jarvis.assistant.automation.PendingConfirmation
+import com.jarvis.assistant.automation.PendingAutomation
 import com.jarvis.assistant.automation.ScreenAgentLoop
 import com.jarvis.assistant.automation.MultiStepPlanner
 import com.jarvis.assistant.automation.PermissionGuide
@@ -989,7 +989,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         }
 
         // In-app automation ("open X, search Y, open the first video"): strict ordered steps.
-        val confirmed = PendingConfirmation.take(text)
+        val confirmed = PendingAutomation.take(text)
         val automation = confirmed ?: AndroidAutomationDevice(getApplication<Application>())
             .let { MultiStepPlanner.plan(text, it::isInstalledApp) }
         if (automation != null) {
@@ -1002,7 +1002,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                     PermissionGuide.open(context, PermissionGuide.ACCESSIBILITY)
                 }
                 val report = AutomationExecutor(device, confirmedFirst = confirmed != null).run(automation)
-                report.pending?.let { PendingConfirmation.hold(it) }
+                report.pending?.let { PendingAutomation.hold(it) }
                 appendAssistantReply(report.text, isError = !report.success)
                 if (report.stuck && device.canControlScreen) {
                     val result = ScreenAgentLoop(AndroidAgentPhone(context)).run(text, report.lines)

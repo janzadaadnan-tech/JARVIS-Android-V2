@@ -41,7 +41,7 @@ object HandsFreeRunner {
         // Android only lets a hidden app open other apps with one of these two.
         val canLaunch = JarvisControlService.isEnabled || Settings.canDrawOverlays(app)
 
-        val confirmed = PendingConfirmation.take(command)
+        val confirmed = PendingAutomation.take(command)
         val plan = confirmed ?: AndroidAutomationDevice(app).let { MultiStepPlanner.plan(command, it::isInstalledApp) }
         if (plan != null) {
             job?.cancel()
@@ -52,7 +52,7 @@ object HandsFreeRunner {
                     PermissionGuide.open(app, PermissionGuide.ACCESSIBILITY)
                 }
                 val report = AutomationExecutor(device, confirmedFirst = confirmed != null).run(plan)
-                report.pending?.let { PendingConfirmation.hold(it) }
+                report.pending?.let { PendingAutomation.hold(it) }
                 if (report.stuck && device.canControlScreen) {
                     // Let the screen agent finish from where the fixed steps stopped.
                     val result = ScreenAgentLoop(AndroidAgentPhone(app)).run(command, report.lines)
