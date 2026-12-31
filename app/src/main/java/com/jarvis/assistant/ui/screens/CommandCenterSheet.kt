@@ -927,6 +927,7 @@ private fun SmartHomeAndIntegrationsContent(
                     delay(1500)
                 }
             }
+            val providerOn = remember(shizukuStatus) { ShizukuBridge.providerEnabled(context) }
             val shizukuOk = shizukuStatus == ShizukuBridge.Status.CONNECTED_ADB ||
                 shizukuStatus == ShizukuBridge.Status.CONNECTED_ROOT
 
@@ -943,7 +944,8 @@ private fun SmartHomeAndIntegrationsContent(
                 okText = if (shizukuStatus == ShizukuBridge.Status.CONNECTED_ROOT) "Connected (Root)" else "Connected (ADB)",
                 badText = when (shizukuStatus) {
                     ShizukuBridge.Status.PERMISSION_REQUIRED -> "Permission required"
-                    ShizukuBridge.Status.NOT_RUNNING -> "Not running"
+                    ShizukuBridge.Status.NOT_RUNNING ->
+                        if (providerOn) "Stop & Start Shizuku once, then Refresh" else "Not running"
                     ShizukuBridge.Status.UNAVAILABLE -> "Not checked: tap Refresh"
                     else -> "Unavailable"
                 }
