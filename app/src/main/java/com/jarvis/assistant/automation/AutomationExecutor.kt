@@ -15,8 +15,17 @@ interface AutomationDevice {
 
 data class LaunchResult(val packageName: String?, val message: String)
 
-data class ExecutionReport(val lines: List<String>, val completed: Int, val total: Int) {
+data class ExecutionReport(
+    val lines: List<String>,
+    val completed: Int,
+    val total: Int,
+    /** Steps waiting for a spoken "confirm" because they delete something. */
+    val pending: AutomationPlan? = null,
+    /** True when a step could not be done, so the screen agent may try. */
+    val stuck: Boolean = false
+) {
     val success: Boolean get() = completed == total
+    
     val spoken: String
         get() = if (success) "Done. All $total steps finished."
         else "I finished $completed of $total steps. ${lines.lastOrNull().orEmpty()}"
@@ -27,10 +36,17 @@ data class ExecutionReport(val lines: List<String>, val completed: Int, val tota
 class AutomationExecutor(
     private val device: AutomationDevice,
     private val appWaitMs: Long = 6_000L,
-    private val settleMs: Long = 1_200L
+    private val settleMs: Long = 1_200L,
+    /** The user has just confirmed the first step aloud. */
+    private val confirmedFirst: Boolean = false
 ) {
-    private val risky = Regex(
-        """\b(pay|payment|buy|purchase|order|checkout|delete|remove|uninstall|transfer|withdraw|send money|factory reset|wipe)\b""",
+    /** Money is always left to the user's own finger. */
+    private val financial = Regex(
+        """\b(pay|payment|buy|purchase|order|checkout|transfer|withdraw|send money|kharido)\b""",
+        RegexOption.IGNORE_CASE
+    )
+    private val destructive = Regex(
+        """\b(delete|remove|uninstall|factory reset|reset|wipe|format|hatao|mitao)\b""",
         RegexOption.IGNORE_CASE
     )
 
@@ -39,9 +55,10 @@ class AutomationExecutor(
         var completed = 0
         var expectedPackage: String? = null
 
-        fun report() = ExecutionReport(lines.toList(), completed, plan.steps.size)
+        fun report(stuck: Boolean = false, pending: AutomationPlan? = null) =
+            ExecutionReport(lines.toList(), completed, plan.steps.size, pending, stuck)
 
-        for (step in plan.steps) {
+        for ((index, step) in plan.steps.withIndex()) {
             val name = step.describe()
             if (step.action != StepAction.TIMER && !device.canControlScreen &&
                 !(plan.steps.size == 1 && step.action == StepAction.OPEN_APP)
@@ -49,9 +66,14 @@ class AutomationExecutor(
                 lines += "❌ $name: turn on JARVIS in Accessibility settings first."
                 return report()
             }
-            if (step.action == StepAction.CLICK && risky.containsMatchIn(step.target)) {
-                lines += "❌ $name: this is a risky action, so please tap it yourself."
+            val taps = step.action == StepAction.CLICK || step.action == StepAction.LONG_PRESS
+            if (taps && financial.containsMatchIn(step.target)) {
+                lines += "❌ $name: this involves money, so please tap it yourself."
                 return report()
+            }
+            if (taps && destructive.containsMatchIn(step.target) && !(confirmedFirst && index == 0)) {
+                lines += "⏸ $name: say \"Jarvis confirm\" to do this."
+                return report(pending = AutomationPlan(plan.steps.drop(index)))
             }
             if (step.action == StepAction.OPEN_APP) {
                 val result = device.launch(step.target)
@@ -72,7 +94,7 @@ class AutomationExecutor(
             }
             // Back and Home are meant to leave the current screen.
             val expected = expectedPackage
-            if (expected != null && step.action != StepAction.BACK && step.action != StepAction.HOME &&
+            if (expected != null && step.action !in leavesApp &&
                 !waitForPackage(expected)
             ) {
                 lines += "❌ $name: a different app is in front, so I stopped."
@@ -86,15 +108,17 @@ class AutomationExecutor(
                 outcome = device.perform(step)
                 attempt++
             }
+            if (step.action == StepAction.BUTTON && step.target == ButtonIntent.SHARE.name) expectedPackage = null
             when (outcome) {
                 is ActionOutcome.Verified -> { lines += "✅ $name"; completed++ }
                 is ActionOutcome.Unverified -> lines += "⚠️ $name: ${outcome.message}"
                 is ActionOutcome.Failed -> {
                     lines += "❌ $name: ${outcome.message}"
-                    return report()
+                    return report(stuck = true)
                 }
             }
-            if (step.action == StepAction.BACK || step.action == StepAction.HOME) expectedPackage = null
+            // These may legitimately move to another app or panel.
+            if (step.action in leavesApp) expectedPackage = null
             delay(settleMs)
         }
         return report()
@@ -109,6 +133,8 @@ class AutomationExecutor(
         }
         return true
     }
+
+    private val leavesApp = setOf(StepAction.BACK, StepAction.HOME, StepAction.TOGGLE, StepAction.DEVICE)
 
     private companion object {
         const val MAX_ATTEMPTS = 3

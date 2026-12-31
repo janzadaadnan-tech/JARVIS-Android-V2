@@ -11,7 +11,12 @@ data class ScreenNode(
     val left: Int = 0,
     val top: Int = 0,
     val right: Int = 0,
-    val bottom: Int = 0
+    val bottom: Int = 0,
+    val className: String = "",
+    val scrollable: Boolean = false,
+    val checkable: Boolean = false,
+    val checked: Boolean = false,
+    val password: Boolean = false
 ) {
     val label: String get() = listOf(text, description, hint).filter { it.isNotBlank() }.joinToString(" ")
     val centerX: Float get() = (left + right) / 2f
@@ -44,6 +49,14 @@ object ScreenHeuristics {
                 it.width >= screenWidth * 0.40f && it.height >= screenHeight * 0.06f &&
                 !advert.containsMatchIn(it.label)
         }
+        // Photo and product grids have narrow cells; use them only when there are no wide rows.
+        val cells = content.ifEmpty {
+            nodes.filter {
+                it.clickable && !it.editable && it.top >= screenHeight * 0.10f && it.centerY <= screenHeight * 0.90f &&
+                    it.width >= screenWidth * 0.22f && it.height >= screenHeight * 0.08f && !advert.containsMatchIn(it.label)
+            }
+        }
+        if (content.isEmpty()) return cells.sortedWith(compareBy<ScreenNode> { it.top }.thenBy { it.left })
         val videos = content.filter { videoMeta.containsMatchIn(it.label) }
         val chosen = videos.ifEmpty { content }
         // A row and its thumbnail overlap; count them once.

@@ -17,18 +17,18 @@ object MultiStepPlanner {
     private val messageWords = Regex("""\b(?:message|msg|sms)\b|میسج|پیغام|मैसेज|संदेश""", ignoreCase)
 
     private val connectors = Regex(
-        """\s*(?:[,;،؛।]|(?<=\s|^)(?:and then|aur phir|uske baad|us ke baad|then|phir|and|aur|اور|پھر|और|फिर)(?=\s|$))\s*""",
+        """\s*(?:[,;،؛।]|(?<=\s|^)(?:and then|aur phir|uske baad|us ke baad|and after that|after that|iske baad|then|phir|and|aur|اس کے بعد|उसके बाद|اور|پھر|और|फिर)(?=\s|$))\s*""",
         ignoreCase
     )
 
     /** A verb that ends a Roman Urdu / Urdu / Hindi clause even without "aur". */
     private val verbEnd = Regex(
-        """(?<=(?:^|\s)(?:karo|karein|kardo|kar do|karke|kar ke|jao|kholo|dabao|chalao|کرو|کر کے|جاؤ|کھولو|करो|करके|जाओ|खोलो))\s+""",
+        """(?<=(?:^|\s)(?:karo|karein|kardo|kar do|karke|kar ke|jao|kholo|dabao|chalao|bhejo|کرو|کر کے|جاؤ|کھولو|करो|करके|जाओ|खोलो))\s+""",
         ignoreCase
     )
 
     private val endsWithVerb = Regex(
-        """(?:^|\s)(?:karo|karein|kardo|kar do|batao|kholo|chalao|lagao|jao|کرو|بتاؤ|کھولو|چلاؤ|करो|बताओ|खोलो|चलाओ)$""",
+        """(?:^|\s)(?:karo|karein|kardo|kar do|batao|kholo|chalao|lagao|jao|bhejo|dabao|کرو|بتاؤ|کھولو|چلاؤ|करो|बताओ|खोलो|चलाओ)$""",
         RegexOption.IGNORE_CASE
     )
 
@@ -55,9 +55,16 @@ object MultiStepPlanner {
     private val ordinals = listOf(
         1 to """first|1st|pehli|pehle|pehla|pahli|pahla|پہلی|پہلا|पहली|पहला""",
         2 to """second|2nd|doosri|dusri|doosra|dusra|دوسری|دوسرا|दूसरी|दूसरा""",
-        3 to """third|3rd|teesri|tisri|teesra|تیسری|तीसरी"""
+        3 to """third|3rd|teesri|tisri|teesra|تیسری|तीसरी""",
+        4 to """fourth|4th|chauthi|chautha|چوتھی|चौथी""",
+        5 to """fifth|5th|paanchvi|panchvi|paanchwi|پانچویں|पांचवी""",
+        6 to """sixth|6th|chhati|chati""",
+        7 to """seventh|7th|saatvi|satvi""",
+        8 to """eighth|8th|aathvi|athvi""",
+        9 to """ninth|9th|nauvi""",
+        10 to """tenth|10th|dasvi"""
     )
-    private val resultNoun = """video|result|song|gana|gaana|link|ویڈیو|वीडियो"""
+    private val resultNoun = """video|result|song|gana|gaana|link|post|reel|photo|picture|tasveer|item|chat|product|option|ویڈیو|पोस्ट|پوسٹ|تصویر|वीडियो"""
     private val resultVerb = Regex("""\b(?:click|tap|play|open|chalao|chala\s+do|kholo|lagao|dabao)\b|چلاؤ|کلک|کھولو|चलाओ|क्लिक|खोलो""", ignoreCase)
 
     private val openPrefix = Regex("""^(?:open|launch|start)\s+(.+?)(?:\s+app)?$""", ignoreCase)
@@ -70,15 +77,36 @@ object MultiStepPlanner {
 
     private val appHint = Regex("""^(youtube|you tube|google|chrome|play store|whatsapp|instagram|facebook|spotify|tiktok|یوٹیوب|यूट्यूब)\s+(?:par|pe|per|mein|me|پر|میں|पर|में)(?:\s+|$)""", ignoreCase)
 
-    private val typeSuffix = Regex("""^(.+?)\s+(?:type$VERB_SUFFIX|likho|لکھو|लिखो)$""", ignoreCase)
+    /** "<anything> par/mein ..." counts as an app only when [plan]'s isApp says so. */
+    private val anyAppHint = Regex("""^(.{2,30}?)\s+(?:app\s+)?(?:par|pe|per|mein|me|پر|میں|पर|में)\s+(.+)$""", ignoreCase)
+    private val trailingApp = Regex("""^(.+?)\s+(?:on|in)\s+(.{2,30}?)(?:\s+app)?$""", ignoreCase)
+
+    private val swipe = Regex("""\b(?:swipe)\b|سوائپ|स्वाइप""", ignoreCase)
+    private val leftWords = Regex("""\b(?:left|bayen|baen)\b|بائیں|बाएं|बाएँ""", ignoreCase)
+    private val rightWords = Regex("""\b(?:right|dayen|daen)\b|دائیں|दाएं|दाएँ""", ignoreCase)
+    private val longPress = Regex("""^(?:long\s+press|hold)\s+(?:on\s+)?(.+)$|^(.+?)\s+(?:par|pe|ko)\s+(?:long\s+press\s+karo|der\s+tak\s+dabao)$""", ignoreCase)
+
+    private val switches = listOf(
+        "wifi" to """wi-?fi|وائی فائی|वाईफाई|वाई फाई""",
+        "bluetooth" to """bluetooth|بلوٹوتھ|ब्लूटूथ""",
+        "dnd" to """dnd|do not disturb|ڈسٹرب|डिस्टर्ब"""
+    )
+    private val onWords = Regex("""\b(?:on|enable|chalu|chala\s+do|jalao)\b|آن|चालू|ऑन""", ignoreCase)
+    private val offWords = Regex("""\b(?:off|disable|band|bujhao)\b|آف|بند|बंद|ऑफ""", ignoreCase)
+    private val deviceWords = Regex("""\b(?:torch|flashlight|brightness|volume|awaaz|awaz)\b|ٹارچ|ٹارچ|टॉर्च|برائٹنس|ब्राइटनेस|آواز|आवाज़""", ignoreCase)
+
+    private val typeSuffix = Regex("""^(.+?)\s+(?:type$VERB_SUFFIX|likho(?:\s+do)?|لکھو|लिखो)$""", ignoreCase)
     private val typePrefix = Regex("""^type\s+(.+)$""", ignoreCase)
     private val clickSuffix = Regex("""^(.+?)(?:\s+(?:par|pe|ko|button))*\s+(?:click$VERB_SUFFIX?|tap$VERB_SUFFIX?|dabao|کلک\s+کرو|दबाओ)$""", ignoreCase)
     private val clickPrefix = Regex("""^(?:click|tap|press)\s+(?:on\s+)?(.+)$""", ignoreCase)
     private val playPause = Regex("""^(?:(?:video|song)\s+)?(?:pause|play|resume|roko|rok\s+do|chalao)(?:\s+(?:karo|kar\s+do))?(?:\s+video)?$""", ignoreCase)
 
-    private val notAnApp = Regex("""setting|torch|flashlight|wifi|wi-fi|bluetooth|volume|brightness|video|result|gallery se""", ignoreCase)
+    private val notAnApp = Regex("""torch|flashlight|wifi|wi-fi|bluetooth|volume|brightness|video|result|gallery se|(?:wifi|bluetooth|display|sound) setting""", ignoreCase)
 
-    fun plan(input: String): AutomationPlan? {
+    private val knownApps = Regex("""^(?:youtube|you tube|google|chrome|play store|whatsapp|instagram|facebook|spotify|tiktok|snapchat|telegram|gmail|maps|gallery|settings|یوٹیوب|यूट्यूब)$""", ignoreCase)
+
+    /** [isApp] tells whether a spoken name is an installed app, so any app can follow "par/mein/on". */
+    fun plan(input: String, isApp: (String) -> Boolean = { knownApps.matches(it) }): AutomationPlan? {
         val text = input.trim().replace(wake, "").trim().trimEnd('.', '?', '!', '۔', '।').trim()
         if (text.isEmpty() || messageWords.containsMatchIn(text)) return null
 
@@ -104,6 +132,8 @@ object MultiStepPlanner {
                 val before = verbFirst.groupValues[1].trim()
                 val after = verbFirst.groupValues[2].trim()
                 val app = appHint.matchEntire(before)?.groupValues?.get(1)
+                    ?: before.replace(Regex("""\s+(?:app\s+)?(?:par|pe|per|mein|me|پر|میں|पर|में)$""", ignoreCase), "")
+                        .takeIf { it != before && isApp(it) }
                 if (app != null || before.isEmpty()) {
                     if (app != null) addOpen(steps, app)
                     if (after.isEmpty()) awaitingQuery = true else steps += AutomationStep(StepAction.SEARCH, after)
@@ -112,7 +142,7 @@ object MultiStepPlanner {
                     continue
                 }
             }
-            val parsed = classify(candidate)
+            val parsed = classify(candidate, isApp)
             if (parsed != null) {
                 parsed.forEach { if (it.action == StepAction.OPEN_APP) addOpen(steps, it.target) else steps += it }
                 lastSearchWasVerbFirst = searchPrefix.matches(candidate)
@@ -130,6 +160,8 @@ object MultiStepPlanner {
         // One spoken clause the existing parser understands stays with the existing parser.
         if (clauses.size == 1 && steps.first().action != StepAction.TIMER &&
             steps.first().action != StepAction.CLICK_RESULT &&
+            steps.first().action != StepAction.TOGGLE &&
+            steps.first().action != StepAction.BUTTON &&
             NaturalCommandParser.parse(text) !is ParsedCommand.None
         ) return null
         if (!needsAutomation(steps, text)) return null
@@ -138,12 +170,16 @@ object MultiStepPlanner {
 
     /** Single commands the existing parser already handles stay where they are. */
     private fun needsAutomation(steps: List<AutomationStep>, text: String): Boolean {
-        val inApp = setOf(StepAction.SEARCH, StepAction.TYPE, StepAction.CLICK, StepAction.CLICK_RESULT)
+        val inApp = setOf(
+            StepAction.SEARCH, StepAction.TYPE, StepAction.CLICK, StepAction.CLICK_RESULT, StepAction.BUTTON,
+            StepAction.LONG_PRESS, StepAction.TOGGLE, StepAction.SWIPE_LEFT, StepAction.SWIPE_RIGHT
+        )
         if (steps.size == 1) {
             return when (steps.single().action) {
                 StepAction.TIMER -> true
                 StepAction.CLICK_RESULT -> true
-                StepAction.SEARCH -> true
+                StepAction.SEARCH, StepAction.BUTTON, StepAction.LONG_PRESS, StepAction.TOGGLE,
+                StepAction.SWIPE_LEFT, StepAction.SWIPE_RIGHT -> true
                 else -> false
             }
         }
@@ -158,7 +194,7 @@ object MultiStepPlanner {
 
     private fun toNumber(value: String): Int = value.toIntOrNull() ?: numberWords[value.lowercase()] ?: 0
 
-    private fun classify(clause: String): List<AutomationStep>? {
+    private fun classify(clause: String, isApp: (String) -> Boolean): List<AutomationStep>? {
         fun one(action: StepAction, target: String = "", amount: Int = 0) = listOf(AutomationStep(action, target, amount))
 
         timer.find(clause)?.let { m ->
@@ -176,6 +212,23 @@ object MultiStepPlanner {
             if (forwardWords.containsMatchIn(clause)) return one(StepAction.SEEK_FORWARD, amount = value)
             if (backwardWords.containsMatchIn(clause)) return one(StepAction.SEEK_BACKWARD, amount = value)
         }
+        ButtonIntent.entries.firstOrNull { it.isSpoken(clause) }?.let { return one(StepAction.BUTTON, it.name) }
+        if (swipe.containsMatchIn(clause)) {
+            if (leftWords.containsMatchIn(clause)) return one(StepAction.SWIPE_LEFT)
+            if (rightWords.containsMatchIn(clause)) return one(StepAction.SWIPE_RIGHT)
+            return one(if (upWords.containsMatchIn(clause)) StepAction.SCROLL_DOWN else StepAction.SCROLL_UP)
+        }
+        longPress.matchEntire(clause)?.let { m ->
+            return one(StepAction.LONG_PRESS, m.groupValues[1].ifEmpty { m.groupValues[2] }.trim())
+        }
+        val turnOn = onWords.containsMatchIn(clause)
+        if (turnOn != offWords.containsMatchIn(clause)) {
+            switches.firstOrNull { Regex("(?<!\\p{L})(?:${it.second})(?!\\p{L})", ignoreCase).containsMatchIn(clause) }
+                ?.let { return one(StepAction.TOGGLE, it.first, if (turnOn) 1 else 0) }
+        }
+        if (deviceWords.containsMatchIn(clause) && NaturalCommandParser.parse(clause) !is ParsedCommand.None) {
+            return one(StepAction.DEVICE, clause)
+        }
         if (back.matches(clause)) return one(StepAction.BACK)
         if (home.matches(clause)) return one(StepAction.HOME)
         if (scroll.containsMatchIn(clause)) {
@@ -189,11 +242,20 @@ object MultiStepPlanner {
 
         (searchSuffix.matchEntire(clause) ?: searchPrefix.matchEntire(clause))?.let { m ->
             var query = m.groupValues[1].trim()
-            val app = appHint.find(query)?.groupValues?.get(1)
+            var app = appHint.find(query)?.groupValues?.get(1)
             if (app != null) query = query.replace(appHint, "").trim()
+            if (app == null) anyAppHint.matchEntire(query)?.takeIf { isApp(it.groupValues[1]) }?.let {
+                app = it.groupValues[1]
+                query = it.groupValues[2].trim()
+            }
+            if (app == null) trailingApp.matchEntire(query)?.takeIf { isApp(it.groupValues[2]) }?.let {
+                app = it.groupValues[2]
+                query = it.groupValues[1].trim()
+            }
             if (query.isEmpty()) return null
             val search = AutomationStep(StepAction.SEARCH, query)
-            return if (app != null) listOf(AutomationStep(StepAction.OPEN_APP, app), search) else listOf(search)
+            val found = app
+            return if (found != null) listOf(AutomationStep(StepAction.OPEN_APP, found), search) else listOf(search)
         }
         (openSuffix.matchEntire(clause) ?: openPrefix.matchEntire(clause))?.let { m ->
             val app = m.groupValues[1].trim()

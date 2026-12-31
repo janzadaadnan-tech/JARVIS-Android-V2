@@ -8,6 +8,7 @@ import android.graphics.Bitmap
 import android.graphics.Rect
 import android.util.Base64
 import android.view.Display
+import com.jarvis.assistant.automation.ButtonIntent
 import com.jarvis.assistant.automation.ScreenHeuristics
 import com.jarvis.assistant.automation.ScreenNode
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -156,7 +157,12 @@ class JarvisControlService : AccessibilityService() {
                 hint = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) node.hintText?.toString().orEmpty() else "",
                 editable = node.isEditable,
                 clickable = node.isClickable,
-                left = box.left, top = box.top, right = box.right, bottom = box.bottom
+                left = box.left, top = box.top, right = box.right, bottom = box.bottom,
+                className = node.className?.toString().orEmpty(),
+                scrollable = node.isScrollable,
+                checkable = node.isCheckable,
+                checked = node.isChecked,
+                password = node.isPassword
             ) to node
         }
         for (i in 0 until node.childCount) node.getChild(i)?.let { collect(it, out) }
@@ -448,6 +454,56 @@ class JarvisControlService : AccessibilityService() {
                     }
                 })
             }
+        }
+
+        /** What is on screen now, for the planner. */
+        fun observe(): List<ScreenNode> = instance?.nodes()?.map { it.first }.orEmpty()
+
+        /** Taps one element returned by [observe], matched again on the live screen. */
+        suspend fun tapNode(wanted: ScreenNode): ActionOutcome {
+            val service = instance ?: return ActionOutcome.Failed(NOT_ENABLED)
+            return service.tapAndCheck({
+                val live = service.nodes().firstOrNull { it.first == wanted }
+                if (live != null) service.activate(live.second, live.first)
+                else service.tapAt(wanted.centerX, wanted.centerY)
+            }, "That item is no longer on screen.")
+        }
+
+        suspend fun tapPercentChecked(x: Int, y: Int): ActionOutcome {
+            val service = instance ?: return ActionOutcome.Failed(NOT_ENABLED)
+            return service.tapAndCheck({ service.tapPercent(x to y) }, "Android did not accept the tap.")
+        }
+
+        suspend fun button(intent: ButtonIntent, locate: suspend (String) -> Pair<Int, Int>?): ActionOutcome {
+            val service = instance ?: return ActionOutcome.Failed(NOT_ENABLED)
+            val name = intent.name.lowercase(Locale.ROOT)
+            return service.tapAndCheck({
+                val found = service.nodes()
+                val target = intent.find(found.map { it.first })
+                if (target != null) service.activate(found.first { it.first === target }.second, target)
+                else locate("the $name button or icon")?.let { service.tapPercent(it) } == true
+            }, "I couldn't find a $name button on this screen.")
+        }
+
+        suspend fun swipe(left: Boolean): ActionOutcome {
+            val service = instance ?: return ActionOutcome.Failed(NOT_ENABLED)
+            return service.tapAndCheck(
+                { service.dragPercent(if (left) 85 else 15, 50, if (left) 15 else 85, 50) },
+                "Android did not accept the swipe."
+            )
+        }
+
+        /** Sets a settings-panel switch and reads it back; never claims a change it cannot see. */
+        suspend fun setSwitch(on: Boolean): ActionOutcome {
+            val service = instance ?: return ActionOutcome.Failed(NOT_ENABLED)
+            fun first() = service.nodes().firstOrNull { it.first.checkable }
+            val found = first() ?: return ActionOutcome.Failed("I opened the settings, but couldn't find the switch.")
+            val state = if (on) "on" else "off"
+            if (found.first.checked == on) return ActionOutcome.Verified("It was already $state.")
+            if (!service.activate(found.second, found.first)) return ActionOutcome.Failed("The switch did not respond.")
+            delay(1_200)
+            return if (first()?.first?.checked == on) ActionOutcome.Verified("Turned $state.")
+            else ActionOutcome.Unverified("tapped the switch, but I can't confirm it is $state.")
         }
 
         fun openSettings(context: Context) {

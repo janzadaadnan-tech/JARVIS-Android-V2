@@ -3,6 +3,11 @@ package com.jarvis.assistant.automation
 import android.content.Context
 import android.content.Intent
 import android.provider.AlarmClock
+import android.provider.Settings
+import com.jarvis.assistant.data.model.PhoneActionResult
+import com.jarvis.assistant.domain.NaturalCommandParser
+import com.jarvis.assistant.domain.ParsedCommand
+import kotlinx.coroutines.delay
 import com.jarvis.assistant.config.JarvisConfig
 import com.jarvis.assistant.control.ActionOutcome
 import com.jarvis.assistant.control.JarvisControlService
@@ -52,6 +57,48 @@ class AndroidAutomationDevice(private val context: Context) : AutomationDevice {
             } else outcomeOf(result.succeeded, result.verified, result.message)
         }
         StepAction.TIMER -> timer(step.amount)
+        StepAction.BUTTON -> JarvisControlService.button(ButtonIntent.valueOf(step.target), ::locate)
+        StepAction.SWIPE_LEFT -> JarvisControlService.swipe(left = true)
+        StepAction.SWIPE_RIGHT -> JarvisControlService.swipe(left = false)
+        StepAction.LONG_PRESS -> JarvisControlService.verifiedLongPress(step.target)
+        StepAction.TOGGLE -> toggle(step.target, step.amount == 1)
+        StepAction.DEVICE -> phone(NaturalCommandParser.parse(step.target))
+    }
+
+    fun isInstalledApp(name: String): Boolean = engine.resolveInstalledApp(name) != null
+
+    private suspend fun toggle(target: String, on: Boolean): ActionOutcome {
+        val action = when (target) {
+            "wifi" -> Settings.ACTION_WIFI_SETTINGS
+            "bluetooth" -> Settings.ACTION_BLUETOOTH_SETTINGS
+            else -> "android.settings.ZEN_MODE_SETTINGS"
+        }
+        val opened = runCatching { context.startActivity(Intent(action).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }.isSuccess
+        if (!opened) return ActionOutcome.Failed("This phone did not open the $target settings.")
+        delay(1_500)
+        return JarvisControlService.setSwitch(on)
+    }
+
+    private fun phone(command: ParsedCommand): ActionOutcome {
+        val result = when (command) {
+            is ParsedCommand.ToggleFlashlight -> engine.setFlashlight(command.enabled, command.brightnessPercent)
+            is ParsedCommand.AdjustVolume -> when {
+                command.mute -> engine.setMediaVolumePercent(0)
+                command.absolutePercent != null -> engine.setMediaVolumePercent(command.absolutePercent)
+                else -> engine.adjustMediaVolumeBy(command.delta ?: 1)
+            }
+            is ParsedCommand.SetBrightness -> engine.setScreenBrightness(command.percent)
+            else -> return ActionOutcome.Failed("I can't run that as part of a sequence yet.")
+        }
+        return when (result) {
+            is PhoneActionResult.Success -> ActionOutcome.Verified(result.message)
+            is PhoneActionResult.Failed -> ActionOutcome.Failed(result.message)
+            is PhoneActionResult.NeedsPermission -> {
+                PermissionGuide.open(context, result.permission)
+                ActionOutcome.Failed(result.message)
+            }
+            is PhoneActionResult.RequiresConfirmation -> ActionOutcome.Failed("Please open JARVIS to confirm.")
+        }
     }
 
     private suspend fun seek(seconds: Int, forward: Boolean): ActionOutcome {
@@ -83,7 +130,7 @@ class AndroidAutomationDevice(private val context: Context) : AutomationDevice {
      * Vision fallback for controls with no accessibility node: one screenshot goes to the existing
      * Worker /vision endpoint. Used only during a command the user spoke, never on password screens.
      */
-    private suspend fun locate(description: String): Pair<Int, Int>? {
+    suspend fun locate(description: String): Pair<Int, Int>? {
         val image = JarvisControlService.screenshotBase64() ?: return null
         val url = JarvisRepository(context).loadSettings().workerUrl.ifBlank { JarvisConfig.DEFAULT_WORKER_URL }
         val reply = JarvisApiClient().analyzeVision(
