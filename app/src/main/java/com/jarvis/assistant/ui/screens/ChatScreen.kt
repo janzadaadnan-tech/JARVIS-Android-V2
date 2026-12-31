@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -80,6 +81,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import android.app.Activity
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -355,7 +357,10 @@ fun ChatScreen(
 
         // Pinned AI Core: the face card stays outside the scrolling message history.
         
-            HoloCard(
+        val heroMaxHeight = (LocalConfiguration.current.screenHeightDp.dp * 0.40f).coerceIn(220.dp, 320.dp)
+        val avatarStageHeight = (heroMaxHeight - 132.dp).coerceIn(108.dp, 150.dp)
+            Box(modifier = Modifier.fillMaxWidth().heightIn(max = heroMaxHeight)) {
+                HoloCard(
                 cornerLength = 18.dp,
                 cornerRadius = 24.dp,
                 contentPadding = 8.dp
@@ -365,7 +370,7 @@ fun ChatScreen(
                     BoxWithConstraints(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(142.dp)
+                            .height(avatarStageHeight)
                     ) {
                         val avatarSize = if (maxWidth < 360.dp) 132.dp else 146.dp
                         NeutralAiAvatar3D(
@@ -505,6 +510,7 @@ fun ChatScreen(
                         }
                     }
                 }
+            }
             }
 
 
