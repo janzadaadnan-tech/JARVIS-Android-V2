@@ -59,6 +59,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.runtime.collectAsState
+import android.app.Activity
+import com.jarvis.assistant.control.ShizukuBridge
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.jarvis.assistant.data.model.InstalledAppInfo
@@ -96,6 +100,8 @@ fun ControlsScreen(
     modifier: Modifier = Modifier
 ) {
     val hud = LocalJarvisHudStyle.current
+    val context = LocalContext.current
+    val shizukuStatus by ShizukuBridge.status.collectAsState()
     var torchBrightness by remember { mutableFloatStateOf(70f) }
     var screenBrightness by remember { mutableFloatStateOf(65f) }
     var volumeDraft by remember(state.mediaVolumePercent) { mutableFloatStateOf(state.mediaVolumePercent.toFloat()) }
@@ -123,6 +129,56 @@ fun ControlsScreen(
                         }
                     }
                 )
+            }
+
+            item {
+                HoloCard(accentColor = hud.primary, cornerLength = 16.dp, contentPadding = 14.dp) {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("SHIZUKU ENGINE", style = MaterialTheme.typography.titleSmall, color = hud.primary)
+                                Text(
+                                    when (shizukuStatus) {
+                                        ShizukuBridge.Status.CONNECTED_ADB -> "Connected (ADB)"
+                                        ShizukuBridge.Status.CONNECTED_ROOT -> "Connected (Root)"
+                                        ShizukuBridge.Status.PERMISSION_REQUIRED -> "Permission Required"
+                                        ShizukuBridge.Status.NOT_RUNNING -> "Shizuku Not Running"
+                                        ShizukuBridge.Status.UNAVAILABLE -> "Unavailable"
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = if (shizukuStatus == ShizukuBridge.Status.CONNECTED_ADB || shizukuStatus == ShizukuBridge.Status.CONNECTED_ROOT) JarvisEmerald else JarvisRose
+                                )
+                            }
+                            Icon(Icons.Filled.Settings, contentDescription = "Shizuku status", tint = hud.primary)
+                        }
+                        Text(
+                            "Start Shizuku with Wireless Debugging or USB debugging, then grant JARVIS permission.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(
+                                onClick = {
+                                    (context as? Activity)?.let { ShizukuBridge.requestPermission(it) }
+                                    ShizukuBridge.refreshStatus()
+                                },
+                                modifier = Modifier.weight(1f).testTag("shizuku_request_permission")
+                            ) { Text("Request Permission") }
+                            androidx.compose.material3.OutlinedButton(
+                                onClick = { ShizukuBridge.openShizukuApp(context) },
+                                modifier = Modifier.weight(1f).testTag("shizuku_open_app")
+                            ) { Text("Open Shizuku") }
+                        }
+                        androidx.compose.material3.OutlinedButton(
+                            onClick = ShizukuBridge::refreshStatus,
+                            modifier = Modifier.fillMaxWidth().testTag("shizuku_refresh_status")
+                        ) { Text("Refresh Status") }
+                    }
+                }
             }
 
             // Video 3 inspired circular telemetry ring deck with 100% REAL hardware values

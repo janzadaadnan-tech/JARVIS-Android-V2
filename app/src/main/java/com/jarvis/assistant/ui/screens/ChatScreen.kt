@@ -47,6 +47,7 @@ import androidx.compose.material.icons.filled.Replay
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.StopCircle
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.AssistChipDefaults
 import androidx.compose.material3.Button
@@ -64,6 +65,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -148,7 +150,8 @@ fun ChatScreen(
     val listState = rememberLazyListState()
     val clipboard = LocalClipboardManager.current
     val context = LocalContext.current
-    var shizukuStatus by remember { mutableStateOf(ShizukuBridge.status()) }
+    val shizukuStatus by ShizukuBridge.status.collectAsState()
+    var showShizukuDialog by remember { mutableStateOf(false) }
     val focusRequester = remember { FocusRequester() }
     val keyboardController = LocalSoftwareKeyboardController.current
     val density = LocalDensity.current
@@ -229,21 +232,21 @@ fun ChatScreen(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 TextButton(
                     onClick = {
-                        (context as? Activity)?.let { ShizukuBridge.requestPermission(it) }
-                        shizukuStatus = ShizukuBridge.status()
+                        ShizukuBridge.refreshStatus()
+                        showShizukuDialog = true
                     },
                     modifier = Modifier.testTag("shizuku_permission_button")
                 ) {
                     Text(
                         text = when (shizukuStatus) {
-                            ShizukuBridge.Status.CONNECTED -> "SHIZUKU ON"
+                            ShizukuBridge.Status.CONNECTED_ADB -> "SHIZUKU ON"
                             ShizukuBridge.Status.PERMISSION_REQUIRED -> "SHIZUKU GRANT"
-                            ShizukuBridge.Status.ROOT_AVAILABLE -> "ROOT ON"
+                            ShizukuBridge.Status.CONNECTED_ROOT -> "ROOT ON"
                             ShizukuBridge.Status.NOT_RUNNING -> "SHIZUKU OFF"
                             ShizukuBridge.Status.UNAVAILABLE -> "SECURITY N/A"
                         },
                         style = MaterialTheme.typography.labelSmall,
-                        color = if (shizukuStatus == ShizukuBridge.Status.CONNECTED || shizukuStatus == ShizukuBridge.Status.ROOT_AVAILABLE) JarvisEmerald else hud.primary
+                        color = if (shizukuStatus == ShizukuBridge.Status.CONNECTED_ADB || shizukuStatus == ShizukuBridge.Status.CONNECTED_ROOT) JarvisEmerald else hud.primary
                     )
                 }
                 if (state.isSpeaking) {
@@ -362,9 +365,9 @@ fun ChatScreen(
                     BoxWithConstraints(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(250.dp)
+                            .height(142.dp)
                     ) {
-                        val avatarSize = if (maxWidth < 360.dp) 206.dp else 230.dp
+                        val avatarSize = if (maxWidth < 360.dp) 132.dp else 146.dp
                         NeutralAiAvatar3D(
                             isListening = state.isListening,
                             isThinking = state.isProcessing,
@@ -408,7 +411,7 @@ fun ChatScreen(
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurface,
                         fontWeight = FontWeight.Medium,
-                        maxLines = 2,
+                        maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                     VoiceWaveformVisualizer(
@@ -416,7 +419,7 @@ fun ChatScreen(
                         isListening = state.isListening,
                         isThinking = state.isProcessing,
                         audioLevel = if (state.isSpeaking) 0.72f else if (state.isProcessing) 0.45f else state.audioLevel,
-                        height = 34.dp,
+                        height = 14.dp,
                         modifier = Modifier.padding(horizontal = 8.dp)
                     )
                     Row(
@@ -706,6 +709,36 @@ fun ChatScreen(
             }
         }
     }
+    }
+
+    if (showShizukuDialog) {
+        AlertDialog(
+            onDismissRequest = { showShizukuDialog = false },
+            title = { Text("Shizuku Engine") },
+            text = {
+                Text(
+                    when (shizukuStatus) {
+                        ShizukuBridge.Status.CONNECTED_ADB -> "Connected (ADB) — permission granted."
+                        ShizukuBridge.Status.CONNECTED_ROOT -> "Connected (Root)."
+                        ShizukuBridge.Status.PERMISSION_REQUIRED -> "Permission required. Start Shizuku using Wireless Debugging, then grant JARVIS access."
+                        ShizukuBridge.Status.NOT_RUNNING -> "Shizuku service is not running. Open Shizuku and start its service."
+                        ShizukuBridge.Status.UNAVAILABLE -> "Shizuku / Root is unavailable on this device."
+                    }
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    (context as? Activity)?.let { ShizukuBridge.requestPermission(it) }
+                    ShizukuBridge.refreshStatus()
+                }) { Text("Request Permission") }
+            },
+            dismissButton = {
+                Row {
+                    TextButton(onClick = { ShizukuBridge.openShizukuApp(context) }) { Text("Open Shizuku") }
+                    TextButton(onClick = { ShizukuBridge.refreshStatus() }) { Text("Refresh") }
+                }
+            }
+        )
     }
 
     if (state.showHistorySheet) {
