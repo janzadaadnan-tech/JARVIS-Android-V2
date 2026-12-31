@@ -93,6 +93,6 @@ class AndroidAutomationDevice(private val context: Context) : AutomationDevice {
                 "where N is the centre as a percentage 0-100 of width and height, or {\"found\":false}.",
             source = "screen"
         )
-        return (reply as? VisionResult.Success)?.let { ScreenHeuristics.parseVisionPoint(it.reply) }
+        return (reply as? VisionResult.Success)?.let { ScreenHeuristics.parseVisionPoint(it.analysis) }
     }
 }
