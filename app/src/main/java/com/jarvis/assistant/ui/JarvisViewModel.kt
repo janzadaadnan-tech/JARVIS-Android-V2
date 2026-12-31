@@ -681,6 +681,16 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    private suspend fun searchCurrentAppAction(query: String) {
+        if (JarvisControlService.isEnabled && JarvisControlService.searchCurrentApp(query)) {
+            appendAssistantReply("Searched for '$query' in the current app.")
+        } else if (shizukuShellAvailable()) {
+            val result = runCatching { ShizukuActionEngine.searchCurrentApp(query) }
+            appendAssistantReply(result.getOrElse { it.message ?: "Search failed." }, isError = result.isFailure)
+        } else {
+            appendAssistantReply("Searching in the current app needs JARVIS Accessibility or Shizuku permission.", isError = true)
+        }
+    }
     private fun appendActionOutcome(outcome: ActionOutcome) {
         when (outcome) {
             is ActionOutcome.Verified -> appendAssistantReply(outcome.message)
@@ -1561,7 +1571,8 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
             is ParsedCommand.LongPressOnScreen,
             is ParsedCommand.DragOnScreen,
             is ParsedCommand.TypeOnScreen,
-            is ParsedCommand.SearchInCurrentApp -> Unit
+            is ParsedCommand.SearchInCurrentApp,
+            is ParsedCommand.OpenAndSearch -> Unit
             is ParsedCommand.ChromeSearch -> {
                 lastSearchQuery = command.query
                 handleActionResult(phoneControl.openChromeSearch(command.query))
