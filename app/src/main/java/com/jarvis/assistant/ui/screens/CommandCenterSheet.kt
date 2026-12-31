@@ -57,6 +57,13 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import android.app.Activity
+import kotlinx.coroutines.delay
+import com.jarvis.assistant.control.JarvisControlService
+import com.jarvis.assistant.control.ShizukuBridge
+import com.jarvis.assistant.voice.ContinuousListeningService
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -909,12 +916,39 @@ private fun SmartHomeAndIntegrationsContent(
             }
         }
 
-        HudCard(title = "App Automation & Accessibility") {
+        HudCard(title = "JARVIS Setup") {
+            val context = LocalContext.current
+            val shizukuStatus by ShizukuBridge.status.collectAsState()
+            val handsFreeRunning by ContinuousListeningService.isRunning.collectAsState()
+            var accessibilityOn by remember { mutableStateOf(JarvisControlService.isEnabled) }
+            LaunchedEffect(Unit) {
+                while (true) {
+                    accessibilityOn = JarvisControlService.isEnabled
+                    delay(1500)
+                }
+            }
+            val shizukuOk = shizukuStatus == ShizukuBridge.Status.CONNECTED_ADB ||
+                shizukuStatus == ShizukuBridge.Status.CONNECTED_ROOT
+
             Text(
-                "JARVIS uses safe Android Intents for app launches, calls, WhatsApp, and alarms. Android Accessibility Settings can be opened below if you want to review system accessibility services.",
+                "Complete these three steps so JARVIS can act across apps. Safe actions run directly; destructive ones still ask first.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
+            Spacer(Modifier.height(8.dp))
+            SetupStepRow(label = "1. Accessibility Service", ok = accessibilityOn, okText = "ON", badText = "OFF")
+            SetupStepRow(
+                label = "2. Shizuku / Root",
+                ok = shizukuOk,
+                okText = if (shizukuStatus == ShizukuBridge.Status.CONNECTED_ROOT) "Connected (Root)" else "Connected (ADB)",
+                badText = when (shizukuStatus) {
+                    ShizukuBridge.Status.PERMISSION_REQUIRED -> "Permission required"
+                    ShizukuBridge.Status.NOT_RUNNING -> "Not running"
+                    else -> "Unavailable"
+                }
+            )
+            SetupStepRow(label = "3. Hands-Free", ok = handsFreeRunning, okText = "ON", badText = "OFF")
+
             Spacer(Modifier.height(8.dp))
             OutlinedButton(
                 onClick = onOpenAccessibilitySettings,
@@ -922,9 +956,52 @@ private fun SmartHomeAndIntegrationsContent(
             ) {
                 Icon(Icons.Filled.AccessibilityNew, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(Modifier.width(8.dp))
-                Text("Open Accessibility Settings")
+                Text("Enable Accessibility")
+            }
+            Spacer(Modifier.height(6.dp))
+            Button(
+                onClick = {
+                    (context as? Activity)?.let { ShizukuBridge.requestPermission(it) }
+                    ShizukuBridge.refreshStatus()
+                },
+                modifier = Modifier.fillMaxWidth().testTag("setup_shizuku_permission_button")
+            ) {
+                Text("Request Shizuku Permission")
+            }
+            Spacer(Modifier.height(6.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(
+                    onClick = { ShizukuBridge.openShizukuApp(context) },
+                    modifier = Modifier.weight(1f).testTag("open_shizuku_button")
+                ) {
+                    Text("Open Shizuku")
+                }
+                OutlinedButton(
+                    onClick = { ShizukuBridge.refreshStatus() },
+                    modifier = Modifier.weight(1f).testTag("refresh_shizuku_button")
+                ) {
+                    Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Refresh")
+                }
             }
         }
+    }
+}
+
+@Composable
+private fun SetupStepRow(label: String, ok: Boolean, okText: String, badText: String) {
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Text(label, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium)
+        Text(
+            if (ok) okText else badText,
+            style = MaterialTheme.typography.labelSmall,
+            color = if (ok) JarvisEmerald else JarvisRose
+        )
     }
 }
 
