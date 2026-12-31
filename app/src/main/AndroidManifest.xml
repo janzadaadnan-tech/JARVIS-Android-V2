@@ -76,6 +76,7 @@
         <intent>
             <action android:name="android.settings.SETTINGS" />
         </intent>
+        <package android:name="moe.shizuku.privileged.api" />
         <package android:name="com.whatsapp" />
         <package android:name="com.whatsapp.w4b" />
         <package android:name="com.google.android.youtube" />

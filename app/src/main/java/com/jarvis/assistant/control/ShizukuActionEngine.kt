@@ -80,7 +80,7 @@ object ShizukuActionEngine {
     }
 
     private fun attribute(tag: String, name: String): String {
-        val pattern = Regex("""\\b${Regex.escape(name)}="([^"]*)"""")
+        val pattern = Regex("""\b${Regex.escape(name)}="([^"]*)"""")
         val value = pattern.find(tag)?.groupValues?.get(1).orEmpty()
         return value.replace("&amp;", "&").replace("&quot;", "\"").replace("&lt;", "<").replace("&gt;", ">")
     }
