@@ -45,6 +45,16 @@ object ShizukuActionEngine {
         return "Long-pressed '$label' using Shizuku."
     }
 
+    suspend fun drag(fromX: Int, fromY: Int, toX: Int, toY: Int): String {
+        require(listOf(fromX, fromY, toX, toY).all { it in 0..100 }) { "Swipe coordinates must be between 0 and 100 percent." }
+        val sizeText = run("wm size").getOrDefault("")
+        val match = Regex("(\\\\d+)x(\\\\d+)").findAll(sizeText).lastOrNull()
+        val width = match?.groupValues?.get(1)?.toIntOrNull() ?: 1080
+        val height = match?.groupValues?.get(2)?.toIntOrNull() ?: 2400
+        val command = "input swipe ${width * fromX / 100} ${height * fromY / 100} ${width * toX / 100} ${height * toY / 100} 450"
+        run(command).getOrThrow()
+        return "Swiped the screen using Shizuku."
+    }
     suspend fun typeText(text: String, submit: Boolean = false): String {
         require(text.isNotBlank()) { "Tell me what to type." }
         val escaped = text.replace("%", "%25").replace(" ", "%s")
