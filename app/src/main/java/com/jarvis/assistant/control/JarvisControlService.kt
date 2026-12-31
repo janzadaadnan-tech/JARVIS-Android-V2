@@ -4,6 +4,15 @@ import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.Rect
+import android.util.Base64
+import android.view.Display
+import com.jarvis.assistant.automation.ScreenHeuristics
+import com.jarvis.assistant.automation.ScreenNode
+import kotlinx.coroutines.suspendCancellableCoroutine
+import java.io.ByteArrayOutputStream
+import kotlin.coroutines.resume
 import android.graphics.Path
 import android.os.Build
 import android.os.Bundle
@@ -134,6 +143,104 @@ class JarvisControlService : AccessibilityService() {
         }
         return null
     }
+    // ---- Multi-step automation primitives ----
+
+    private fun collect(node: AccessibilityNodeInfo, out: MutableList<Pair<ScreenNode, AccessibilityNodeInfo>>) {
+        if (out.size >= MAX_NODES) return
+        val box = Rect().also { node.getBoundsInScreen(it) }
+        if (node.isVisibleToUser) {
+            out += ScreenNode(
+                text = node.text?.toString().orEmpty(),
+                description = node.contentDescription?.toString().orEmpty(),
+                viewId = node.viewIdResourceName.orEmpty(),
+                hint = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) node.hintText?.toString().orEmpty() else "",
+                editable = node.isEditable,
+                clickable = node.isClickable,
+                left = box.left, top = box.top, right = box.right, bottom = box.bottom
+            ) to node
+        }
+        for (i in 0 until node.childCount) node.getChild(i)?.let { collect(it, out) }
+    }
+
+    private fun nodes(): List<Pair<ScreenNode, AccessibilityNodeInfo>> {
+        val root = rootInActiveWindow ?: return emptyList()
+        return mutableListOf<Pair<ScreenNode, AccessibilityNodeInfo>>().also { collect(root, it) }
+    }
+
+    private fun tapAt(x: Float, y: Float, times: Int = 1): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return false
+        val gesture = GestureDescription.Builder()
+        repeat(times) { index ->
+            val path = Path().apply { moveTo(x, y) }
+            gesture.addStroke(GestureDescription.StrokeDescription(path, index * 150L, 50L))
+        }
+        return dispatchGesture(gesture.build(), null, null)
+    }
+
+    private fun tapPercent(point: Pair<Int, Int>): Boolean {
+        val metrics = resources.displayMetrics
+        return tapAt(metrics.widthPixels * point.first / 100f, metrics.heightPixels * point.second / 100f)
+    }
+
+    private fun activate(node: AccessibilityNodeInfo, data: ScreenNode): Boolean {
+        var target: AccessibilityNodeInfo? = node
+        while (target != null) {
+            if (target.isClickable && target.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true
+            target = target.parent
+        }
+        return tapAt(data.centerX, data.centerY)
+    }
+
+    private fun editableNode(): AccessibilityNodeInfo? = rootInActiveWindow?.let { findEditable(it) }
+
+    private suspend fun searchField(locate: suspend (String) -> Pair<Int, Int>?): AccessibilityNodeInfo? {
+        editableNode()?.let { return it }
+        val found = nodes()
+        val icon = ScreenHeuristics.searchControl(found.map { it.first })
+        val opened = if (icon != null) {
+            activate(found.first { it.first === icon }.second, icon)
+        } else {
+            locate("the search icon or search box")?.let { tapPercent(it) } == true
+        }
+        if (!opened) return null
+        repeat(8) {
+            delay(400)
+            editableNode()?.let { return it }
+        }
+        return null
+    }
+
+    private suspend fun runSearch(query: String, locate: suspend (String) -> Pair<Int, Int>?): ActionOutcome {
+        val field = searchField(locate) ?: return ActionOutcome.Failed("I couldn't find a search box here.")
+        field.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+        val args = Bundle().apply { putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, query) }
+        if (!field.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)) {
+            return ActionOutcome.Failed("The search box did not accept text.")
+        }
+        delay(700)
+        val before = snapshot()
+        var submitted = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
+            field.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
+        if (!submitted) {
+            // Older Android: use the matching suggestion or a Search/Go button.
+            val found = nodes().filter { !it.first.editable }
+            val target = found.firstOrNull { it.first.label.trim().equals(query, ignoreCase = true) }
+                ?: found.firstOrNull { it.first.label.trim().lowercase(Locale.ROOT) in setOf("search", "go") }
+            submitted = target != null && activate(target.second, target.first)
+        }
+        if (!submitted) return ActionOutcome.Failed("I typed the text but could not press Search.")
+        val after = ActionVerification.awaitChange(before) { snapshot() }
+        delay(1_200)
+        return ActionVerification.decide(true, before, after, "Searched.", "pressed Search, but the screen did not change.", "")
+    }
+
+    private suspend fun tapAndCheck(tap: suspend () -> Boolean, notFound: String): ActionOutcome {
+        val before = snapshot()
+        if (!tap()) return ActionOutcome.Failed(notFound)
+        val after = ActionVerification.awaitChange(before) { snapshot() }
+        return ActionVerification.decide(true, before, after, "Tapped.", "tapped, but the screen did not change.", notFound)
+    }
+
     private fun visibleText(node: AccessibilityNodeInfo, output: MutableList<String>) {
         node.text?.toString()?.trim()?.takeIf { it.isNotEmpty() }?.let(output::add)
         node.contentDescription?.toString()?.trim()?.takeIf { it.isNotEmpty() }?.let(output::add)
@@ -154,6 +261,7 @@ class JarvisControlService : AccessibilityService() {
     }
 
     companion object {
+        private const val MAX_NODES = 600
         private const val NOT_ENABLED = "Accessibility is not enabled for JARVIS. Turn it on in Accessibility settings, then try again."
 
         @Volatile private var instance: JarvisControlService? = null
@@ -254,6 +362,94 @@ class JarvisControlService : AccessibilityService() {
             val root = service.rootInActiveWindow ?: return emptyList()
             return mutableListOf<String>().also { service.visibleText(root, it) }.distinct().take(120)
         }
+        /** Package of the window in front right now. */
+        fun foregroundPackage(): String? =
+            instance?.rootInActiveWindow?.packageName?.toString() ?: activePackage
+
+        fun launchPackage(packageName: String): Boolean {
+            val service = instance ?: return false
+            val intent = service.packageManager.getLaunchIntentForPackage(packageName) ?: return false
+            return runCatching { service.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }.isSuccess
+        }
+
+        suspend fun search(query: String, locate: suspend (String) -> Pair<Int, Int>?): ActionOutcome =
+            instance?.runSearch(query, locate) ?: ActionOutcome.Failed(NOT_ENABLED)
+
+        suspend fun click(label: String, locate: suspend (String) -> Pair<Int, Int>?): ActionOutcome {
+            val service = instance ?: return ActionOutcome.Failed(NOT_ENABLED)
+            return service.tapAndCheck({
+                service.clickLabel(label) ||
+                    locate("the button or item labelled \"$label\"")?.let { service.tapPercent(it) } == true
+            }, "I couldn't find \"$label\" on this screen.")
+        }
+
+        suspend fun clickResult(position: Int, locate: suspend (String) -> Pair<Int, Int>?): ActionOutcome {
+            val service = instance ?: return ActionOutcome.Failed(NOT_ENABLED)
+            return service.tapAndCheck({
+                val found = service.nodes()
+                val metrics = service.resources.displayMetrics
+                val target = ScreenHeuristics.results(found.map { it.first }, metrics.widthPixels, metrics.heightPixels)
+                    .getOrNull(position - 1)
+                if (target != null) {
+                    service.activate(found.first { it.first === target }.second, target)
+                } else {
+                    locate("the thumbnail of video or result number $position, ignoring adverts")
+                        ?.let { service.tapPercent(it) } == true
+                }
+            }, "I couldn't find result $position on this screen.")
+        }
+
+        /** Uses the player's seek button, or a double tap on YouTube. Null when neither applies. */
+        suspend fun seekOnScreen(seconds: Int, forward: Boolean): ActionOutcome? {
+            val service = instance ?: return null
+            val word = if (forward) "forward" else "rewind"
+            val found = service.nodes()
+            val button = found.firstOrNull { it.first.clickable && it.first.label.contains(word, ignoreCase = true) }
+            if (button != null && service.activate(button.second, button.first)) {
+                return ActionOutcome.Unverified("pressed the $word button; its jump length depends on the app.")
+            }
+            if (foregroundPackage() != "com.google.android.youtube") return null
+            val metrics = service.resources.displayMetrics
+            val player = found.firstOrNull { it.first.viewId.contains("player", ignoreCase = true) && it.first.height > 0 }?.first
+            val x = metrics.widthPixels * if (forward) 0.8f else 0.2f
+            val y = player?.centerY ?: (metrics.widthPixels * 9f / 32f + metrics.density * 30f)
+            // Each double tap on YouTube moves 10 seconds.
+            val jumps = ((seconds + 5) / 10).coerceAtLeast(1)
+            repeat(jumps) {
+                if (!service.tapAt(x, y, times = 2)) return null
+                delay(500)
+            }
+            return ActionOutcome.Unverified("double-tapped to skip about ${jumps * 10} seconds.")
+        }
+
+        /** One downscaled JPEG of the screen (Android 11+), or null. Never taken on password screens. */
+        suspend fun screenshotBase64(): String? {
+            val service = instance ?: return null
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null
+            if (service.nodes().any { it.second.isPassword }) return null
+            return suspendCancellableCoroutine { continuation ->
+                service.takeScreenshot(Display.DEFAULT_DISPLAY, service.mainExecutor, object : AccessibilityService.TakeScreenshotCallback {
+                    override fun onSuccess(screenshot: AccessibilityService.ScreenshotResult) {
+                        val encoded = runCatching {
+                            val buffer = screenshot.hardwareBuffer
+                            val hardware = Bitmap.wrapHardwareBuffer(buffer, screenshot.colorSpace)!!
+                            val soft = hardware.copy(Bitmap.Config.ARGB_8888, false)
+                            buffer.close()
+                            val small = Bitmap.createScaledBitmap(soft, 540, soft.height * 540 / soft.width, true)
+                            val bytes = ByteArrayOutputStream()
+                            small.compress(Bitmap.CompressFormat.JPEG, 70, bytes)
+                            Base64.encodeToString(bytes.toByteArray(), Base64.NO_WRAP)
+                        }.getOrNull()
+                        if (continuation.isActive) continuation.resume(encoded)
+                    }
+
+                    override fun onFailure(errorCode: Int) {
+                        if (continuation.isActive) continuation.resume(null)
+                    }
+                })
+            }
+        }
+
         fun openSettings(context: Context) {
             runCatching {
                 context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))

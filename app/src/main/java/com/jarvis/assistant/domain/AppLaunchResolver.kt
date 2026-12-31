@@ -9,13 +9,37 @@ object AppLaunchResolver {
         "yt" to "youtube", "you tube" to "youtube",
         "insta" to "instagram", "ig" to "instagram",
         "fb" to "facebook", "wa" to "whatsapp",
-        "tg" to "telegram", "snap" to "snapchat"
+        "tg" to "telegram", "snap" to "snapchat",
+        "یوٹیوب" to "youtube", "यूट्यूब" to "youtube",
+        "واٹس ایپ" to "whatsapp", "واٹسایپ" to "whatsapp", "व्हाट्सएप" to "whatsapp", "व्हाट्सऐप" to "whatsapp",
+        "whats app" to "whatsapp", "watsapp" to "whatsapp",
+        "انسٹاگرام" to "instagram", "इंस्टाग्राम" to "instagram",
+        "فیس بک" to "facebook", "फेसबुक" to "facebook",
+        "کیمرہ" to "camera", "कैमरा" to "camera",
+        "گیلری" to "gallery", "गैलरी" to "gallery",
+        "سیٹنگز" to "settings", "सेटिंग्स" to "settings",
+        "کروم" to "chrome", "क्रोम" to "chrome"
     )
+
+    private val filler = Regex("""(?i)\s+(?:app|application|ایپ|ऐप)$|^(?:the|my|meri|mera)\s+""")
+
+    /** Spoken name with filler words removed and common aliases applied. */
+    fun canonical(rawQuery: String): String {
+        val trimmed = rawQuery.trim().trimEnd('.', '?', '!', ',', '،', '।').replace(filler, "").trim()
+        return aliases[trimmed.lowercase(Locale.ROOT)] ?: trimmed
+    }
+
+    /** Only an app whose visible label equals the spoken name. */
+    fun exact(apps: List<InstalledAppInfo>, rawQuery: String): InstalledAppInfo? {
+        val query = normalize(canonical(rawQuery))
+        if (query.isEmpty()) return null
+        return apps.distinctBy { it.packageName }.filter { normalize(it.label) == query }.singleOrNull()
+    }
 
     fun resolve(apps: List<InstalledAppInfo>, rawQuery: String): InstalledAppInfo? {
         val raw = rawQuery.trim()
         if (raw.isEmpty()) return null
-        val query = normalize(aliases[raw.lowercase(Locale.ROOT)] ?: raw)
+        val query = normalize(canonical(raw))
         if (query.isEmpty()) return null
 
         val candidates = apps.distinctBy { it.packageName }
@@ -32,6 +56,9 @@ object AppLaunchResolver {
         val contained = candidates.filter { normalize(it.label).contains(query) }
         if (contained.size == 1) return contained.single()
         if (contained.size > 1) return null
+
+        // Very short names are too easy to confuse with another app.
+        if (query.length < 4) return null
 
         val maxDistance = when {
             query.length <= 4 -> 1

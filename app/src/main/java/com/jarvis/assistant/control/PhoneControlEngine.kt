@@ -1082,7 +1082,7 @@ class PhoneControlEngine(private val context: Context) {
         }
 
         val normalizedQuery = normalizeAppKey(cleanQuery)
-        if (normalizedQuery in setOf("youtube", "yt", "you")) {
+        if (normalizedQuery in setOf("youtube", "yt")) {
             return openYouTube(mode = YouTubeActionMode.OPEN)
         }
         if (normalizedQuery in setOf("settings", "phonesettings", "mobilesettings", "androidsettings")) {
@@ -1092,6 +1092,10 @@ class PhoneControlEngine(private val context: Context) {
             return openCamera()
         }
         val pm = context.packageManager
+
+        // 0. An installed app whose label is exactly what was said always wins.
+        val installed = getInstalledApps()
+        AppLaunchResolver.exact(installed, cleanQuery)?.let { return launchApp(it.packageName, it.label) }
 
         // 1. Check well-known app aliases directly (reliable even if launcher labels are localized)
         val knownCandidates = KNOWN_APP_PACKAGES[normalizedQuery].orEmpty()
@@ -1107,9 +1111,7 @@ class PhoneControlEngine(private val context: Context) {
         }
 
         // 2. Match against all visible installed launcher apps
-        val apps = getInstalledApps()
-        val match = AppLaunchResolver.resolve(apps, cleanQuery)
-            ?: AppNameMatcher.indexOfSoundMatch(apps.map { it.label }, cleanQuery)?.let { apps[it] }
+        val match = resolveInstalledApp(cleanQuery, installed)
         if (match != null) {
             return launchApp(match.packageName, match.label)
         }
@@ -1129,6 +1131,16 @@ class PhoneControlEngine(private val context: Context) {
         } else {
             PhoneActionResult.Failed("I couldn't find an installed app matching \"$cleanQuery\" on this device.")
         }
+    }
+
+    /** The one installed app meant by [query], or null when unknown or ambiguous. */
+    fun resolveInstalledApp(query: String, apps: List<InstalledAppInfo> = getInstalledApps()): InstalledAppInfo? {
+        AppLaunchResolver.exact(apps, query)?.let { return it }
+        KNOWN_APP_PACKAGES[normalizeAppKey(AppLaunchResolver.canonical(query))].orEmpty().forEach { pkg ->
+            apps.firstOrNull { it.packageName == pkg }?.let { return it }
+        }
+        return AppLaunchResolver.resolve(apps, query)
+            ?: AppNameMatcher.indexOfSoundMatch(apps.map { it.label }, query)?.let { apps[it] }
     }
 
     fun launchApp(packageName: String, label: String): PhoneActionResult {

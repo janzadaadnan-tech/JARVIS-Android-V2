@@ -1,0 +1,174 @@
+package com.jarvis.assistant.automation
+
+import android.content.Context
+import android.provider.Settings
+import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
+import com.jarvis.assistant.control.JarvisControlService
+import com.jarvis.assistant.control.PhoneControlEngine
+import com.jarvis.assistant.data.model.PhoneActionResult
+import com.jarvis.assistant.domain.CommandPlanner
+import com.jarvis.assistant.domain.NaturalCommandParser
+import com.jarvis.assistant.domain.ParsedCommand
+import com.jarvis.assistant.domain.YouTubeActionMode
+import com.jarvis.assistant.voice.ContinuousListeningService
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+/** Runs "Jarvis <command>" while the JARVIS UI is hidden, with a short spoken confirmation. */
+object HandsFreeRunner {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    private var job: Job? = null
+    private var tts: TextToSpeech? = null
+    private var ttsReady = false
+
+    /** True when the command was taken over here; false sends it down the existing app path. */
+    fun handle(context: Context, command: String, status: (String) -> Unit): Boolean {
+        val app = context.applicationContext
+        if (NaturalCommandParser.parse(command) is ParsedCommand.StopSpeaking) {
+            val wasRunning = job?.isActive == true
+            job?.cancel()
+            tts?.stop()
+            ContinuousListeningService.notifyTtsSpeaking(false)
+            if (wasRunning) status("Stopped")
+            return wasRunning
+        }
+        // Android only lets a hidden app open other apps with one of these two.
+        val canLaunch = JarvisControlService.isEnabled || Settings.canDrawOverlays(app)
+
+        val plan = MultiStepPlanner.plan(command)
+        if (plan != null) {
+            job?.cancel()
+            job = scope.launch {
+                val device = AndroidAutomationDevice(app)
+                val needsScreen = plan.steps.any { it.action != StepAction.TIMER }
+                if (needsScreen && !device.canControlScreen) {
+                    PermissionGuide.open(app, PermissionGuide.ACCESSIBILITY)
+                }
+                val report = AutomationExecutor(device).run(plan)
+                status(report.lines.lastOrNull().orEmpty())
+                say(app, report.spoken)
+            }
+            return true
+        }
+
+        val commands = CommandPlanner.plan(command)?.map { it.command }
+            ?: listOf(NaturalCommandParser.parse(command))
+        if (commands.any { !runsHeadless(it) }) return false
+        if (!canLaunch && commands.any { it is ParsedCommand.OpenApp || it is ParsedCommand.PlayOnYouTube }) return false
+
+        job?.cancel()
+        job = scope.launch {
+            val engine = PhoneControlEngine(app)
+            val replies = mutableListOf<String>()
+            commands.forEachIndexed { index, parsed ->
+                if (index > 0) delay(1_500)
+                val result = run(app, engine, parsed)
+                if (result is PhoneActionResult.NeedsPermission) PermissionGuide.open(app, result.permission)
+                replies += when (result) {
+                    is PhoneActionResult.Success -> result.message
+                    is PhoneActionResult.Failed -> result.message
+                    is PhoneActionResult.NeedsPermission -> result.message
+                    is PhoneActionResult.RequiresConfirmation -> "Please open JARVIS to confirm."
+                }
+            }
+            val reply = replies.joinToString(" ")
+            status(reply)
+            say(app, reply)
+        }
+        return true
+    }
+
+    internal fun runsHeadless(command: ParsedCommand): Boolean = when (command) {
+        is ParsedCommand.OpenApp,
+        is ParsedCommand.OpenSetting,
+        is ParsedCommand.PlayOnYouTube,
+        is ParsedCommand.ToggleFlashlight,
+        is ParsedCommand.AdjustVolume,
+        is ParsedCommand.SetBrightness,
+        is ParsedCommand.SetAlarm,
+        is ParsedCommand.SetRingerMode,
+        is ParsedCommand.OpenMaps,
+        is ParsedCommand.WebSearch,
+        is ParsedCommand.ChromeSearch,
+        is ParsedCommand.MediaControl,
+        is ParsedCommand.SeekMedia,
+        is ParsedCommand.Navigate,
+        ParsedCommand.OpenCamera,
+        ParsedCommand.OpenGallery,
+        ParsedCommand.OpenDialer,
+        ParsedCommand.OpenContacts,
+        ParsedCommand.OpenCalculator,
+        ParsedCommand.VibratePhone -> true
+        is ParsedCommand.CreateReminder -> false
+        else -> false
+    }
+
+    private suspend fun run(context: Context, engine: PhoneControlEngine, command: ParsedCommand): PhoneActionResult =
+        when (command) {
+            is ParsedCommand.OpenApp -> engine.launchAppByQuery(command.appQuery)
+            is ParsedCommand.OpenSetting -> engine.openSetting(command.type)
+            is ParsedCommand.PlayOnYouTube -> {
+                val videoId = command.videoId ?: command.query
+                    .takeIf { command.mode == YouTubeActionMode.PLAY_VIDEO && it.isNotBlank() }
+                    ?.let { withContext(Dispatchers.IO) { engine.resolveFirstYouTubeVideoId(it) } }
+                engine.openYouTube(command.query, command.mode, videoId)
+            }
+            is ParsedCommand.ToggleFlashlight -> engine.setFlashlight(command.enabled, command.brightnessPercent)
+            is ParsedCommand.AdjustVolume -> when {
+                command.mute -> engine.setMediaVolumePercent(0)
+                command.absolutePercent != null -> engine.setMediaVolumePercent(command.absolutePercent)
+                else -> engine.adjustMediaVolumeBy(command.delta ?: 1)
+            }
+            is ParsedCommand.SetBrightness -> engine.setScreenBrightness(command.percent)
+            is ParsedCommand.SetAlarm -> engine.setSystemAlarm(command.hour, command.minute, command.label)
+            is ParsedCommand.SetRingerMode -> engine.setRingerMode(command.mode)
+            is ParsedCommand.OpenMaps -> engine.openMaps(command.query)
+            is ParsedCommand.WebSearch -> engine.webSearch(command.query)
+            is ParsedCommand.ChromeSearch -> engine.openChromeSearch(command.query)
+            is ParsedCommand.MediaControl -> engine.dispatchMediaAction(command.action)
+            is ParsedCommand.SeekMedia -> engine.seekMedia(command.seconds, command.forward)
+            is ParsedCommand.Navigate ->
+                if (JarvisControlService.perform(command.action)) PhoneActionResult.Success("Done.")
+                else {
+                    PermissionGuide.open(context, PermissionGuide.ACCESSIBILITY)
+                    PhoneActionResult.Failed("Turn on JARVIS in Accessibility settings first.")
+                }
+            ParsedCommand.OpenCamera -> engine.openCamera()
+            ParsedCommand.OpenGallery -> engine.openGallery()
+            ParsedCommand.OpenDialer -> engine.openDialer()
+            ParsedCommand.OpenContacts -> engine.openContacts()
+            ParsedCommand.OpenCalculator -> engine.openCalculator()
+            ParsedCommand.VibratePhone -> engine.vibratePhone()
+            else -> PhoneActionResult.Failed("Please open JARVIS for this command.")
+        }
+
+    private fun say(context: Context, text: String) {
+        val current = tts
+        if (current == null || !ttsReady) {
+            current?.shutdown()
+            tts = TextToSpeech(context) { code ->
+                ttsReady = code == TextToSpeech.SUCCESS
+                if (ttsReady) speakNow(text)
+            }
+        } else {
+            speakNow(text)
+        }
+    }
+
+    private fun speakNow(text: String) {
+        val engine = tts ?: return
+        engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+            override fun onStart(utteranceId: String?) = ContinuousListeningService.notifyTtsSpeaking(true)
+            override fun onDone(utteranceId: String?) = ContinuousListeningService.notifyTtsSpeaking(false)
+            @Deprecated("Deprecated in Java")
+            override fun onError(utteranceId: String?) = ContinuousListeningService.notifyTtsSpeaking(false)
+        })
+        engine.speak(text.take(220), TextToSpeech.QUEUE_FLUSH, null, "jarvis-handsfree")
+    }
+}

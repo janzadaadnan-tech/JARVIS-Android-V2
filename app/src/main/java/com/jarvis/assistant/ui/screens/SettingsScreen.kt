@@ -136,9 +136,6 @@ fun SettingsScreen(
             if (event == Lifecycle.Event.ON_RESUME) {
                 permRefreshTick++
                 onRefreshUpdatePermission()
-                if (com.jarvis.assistant.voice.ContinuousListeningService.isRunning.value) {
-                    com.jarvis.assistant.voice.JarvisAgentService.start(context)
-                }
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -757,7 +754,7 @@ fun SettingsScreen(
                         modifier = Modifier.fillMaxWidth()
                     ) { Text("Enable Accessibility Service") }
 
-                    PermissionRow("Floating voice orb (Overlay)", hasOverlay)
+                    PermissionRow("Open apps from background (Overlay)", hasOverlay)
                     OutlinedButton(
                         onClick = {
                             val intent = Intent(
