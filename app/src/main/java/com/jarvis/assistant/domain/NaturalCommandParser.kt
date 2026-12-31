@@ -280,6 +280,11 @@ object NaturalCommandParser {
                 val query = match.groupValues[1].trim()
                 if (query.isNotBlank()) return ParsedCommand.SearchInCurrentApp(query)
             }
+        Regex("""^(?:search|find|dhoondo|dhundo)\\s+(?:for\\s+)?(.+)$""", RegexOption.IGNORE_CASE)
+            .find(cleaned)?.let { match ->
+                val query = match.groupValues[1].trim()
+                if (query.isNotBlank()) return ParsedCommand.SearchInCurrentApp(query)
+            }
         // Stop speaking
         if (text in setOf("stop", "jarvis stop", "stop automation", "cancel mission", "stop speaking", "chup", "chup ho jao", "bas", "quiet", "silence", "ruko", "رک जाओ", "رک جاؤ", "रुको", "चुप")) {
             return ParsedCommand.StopSpeaking
