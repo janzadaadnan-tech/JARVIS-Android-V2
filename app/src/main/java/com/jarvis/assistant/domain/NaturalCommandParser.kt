@@ -262,6 +262,11 @@ object NaturalCommandParser {
         val text = cleaned.lowercase()
         if (text.isEmpty()) return ParsedCommand.None
 
+        // Resolve repeat-search and YouTube-specific requests before the generic
+        // "X search karo" rule can misroute them to the current app.
+        if (repeatSearchRegex.matches(cleaned)) return ParsedCommand.RepeatLastSearch
+        parseYouTubeAction(cleaned)?.let { return it }
+
         // Launch an app and search inside it as one ordered voice action.
         Regex("""^(?:open|launch|start)\s+(.+?)\s+(?:and|aur)\s+(?:search|find)\s+(?:for\s+)?(.+)$""", RegexOption.IGNORE_CASE)
             .find(cleaned)?.let { match ->

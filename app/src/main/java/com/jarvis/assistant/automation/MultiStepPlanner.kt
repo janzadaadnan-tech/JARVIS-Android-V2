@@ -110,6 +110,38 @@ object MultiStepPlanner {
         val text = input.trim().replace(wake, "").trim().trimEnd('.', '?', '!', '۔', '।').trim()
         if (text.isEmpty() || messageWords.containsMatchIn(text)) return null
 
+        // Preserve app-search sequences that include a follow-up action as one plan.
+        Regex("""^(.+?)\s+(?:par|pe|per|mein|me|پر|میں|पर|में)\s+(.+?)\s+search\s+(?:karo|kar\s+do)\s+(?:phir|then|and then)\s+(.+)$""", ignoreCase)
+            .matchEntire(text)?.let { match ->
+                val app = match.groupValues[1].trim()
+                val query = match.groupValues[2].trim()
+                val followUp = classify(match.groupValues[3].trim(), isApp)?.singleOrNull()
+                if (isApp(app) && query.isNotBlank() && followUp != null) {
+                    return AutomationPlan(
+                        listOf(
+                            AutomationStep(StepAction.OPEN_APP, app),
+                            AutomationStep(StepAction.SEARCH, query),
+                            followUp
+                        )
+                    )
+                }
+            }
+
+        // "search for cricket on Instagram" must open the named app, then search there.
+        Regex("""^search\s+(?:for\s+)?(.+?)\s+on\s+(.+)$""", ignoreCase)
+            .matchEntire(text)?.let { match ->
+                val query = match.groupValues[1].trim()
+                val app = match.groupValues[2].trim().removeSuffix(" app").trim()
+                if (query.isNotBlank() && isApp(app)) {
+                    return AutomationPlan(
+                        listOf(
+                            AutomationStep(StepAction.OPEN_APP, app),
+                            AutomationStep(StepAction.SEARCH, query)
+                        )
+                    )
+                }
+            }
+
         val clauses = text.split(connectors)
             .flatMap { it.split(verbEnd) }
             .map { it.trim() }
@@ -259,7 +291,7 @@ object MultiStepPlanner {
         }
         (openSuffix.matchEntire(clause) ?: openPrefix.matchEntire(clause))?.let { m ->
             val app = m.groupValues[1].trim()
-            if (!notAnApp.containsMatchIn(app) && app.split(Regex("\\s+")).size <= 4) return one(StepAction.OPEN_APP, app)
+            if (!notAnApp.containsMatchIn(app) && app.split(Regex("""\s+""")).size <= 4) return one(StepAction.OPEN_APP, app)
         }
         (typeSuffix.matchEntire(clause) ?: typePrefix.matchEntire(clause))?.let { return one(StepAction.TYPE, it.groupValues[1].trim()) }
         (clickSuffix.matchEntire(clause) ?: clickPrefix.matchEntire(clause))?.let { return one(StepAction.CLICK, it.groupValues[1].trim()) }
