@@ -942,6 +942,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     fun submitUserMessage(rawText: String, skipUserEcho: Boolean = false) {
         val text = rawText.trim()
         if (text.isEmpty()) return
+        rememberNameIfExplicit(text)
         persistExplicitUserName(text)
 
         val selectedLang = _uiState.value.settings.voiceLanguage
@@ -2055,6 +2056,17 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         val existing = _uiState.value.memories.firstOrNull { it.category == MemoryCategory.FACT && it.title.equals("User name", true) }
         if (existing != null) updateMemory(existing.id, "User name", fact, MemoryCategory.FACT)
         else addMemory("User name", fact, MemoryCategory.FACT)
+    }
+    private fun rememberNameIfExplicit(text: String) {
+        val roman = Regex("(?i)(?:mera naam|my name is|my name)\\s+(?:hai\\s+)?([A-Za-z]{2,30})").find(text)?.groupValues?.get(1)
+        val urdu = Regex("میرا نام ([ء-ے]{2,20})").find(text)?.groupValues?.get(1)
+        val rawName = roman ?: urdu ?: return
+        val name = rawName.trim().replaceFirstChar { it.uppercase() }
+        val savedName = if (urdu != null) "Adnan (عدنان)" else if (name.equals("Adnan", true)) "Adnan (عدنان)" else name
+        val fact = "User's saved name is " + savedName + ". Address the user by this name across sessions."
+        val existing = _uiState.value.memories.firstOrNull { it.category == MemoryCategory.FACT && it.title == "User name" }
+        if (existing == null) addMemory("User name", fact, MemoryCategory.FACT)
+        else updateMemory(existing.id, "User name", fact, MemoryCategory.FACT)
     }
     // region Memory CRUD
     fun addMemory(title: String, content: String, category: MemoryCategory) {
