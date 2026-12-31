@@ -36,6 +36,32 @@ object ShizukuActionEngine {
         return "Tapped '$label' using Shizuku."
     }
 
+    suspend fun tapResult(index: Int): String {
+        require(index in 1..10) { "Result number must be between 1 and 10." }
+        val xml = run("uiautomator dump /sdcard/window.xml >/dev/null 2>&1; cat /sdcard/window.xml").getOrThrow()
+        val clickableBounds = Regex("<node\\b[^>]*>").findAll(xml).mapNotNull { match ->
+            val tag = match.value
+            if (!attribute(tag, "clickable").equals("true", ignoreCase = true)) return@mapNotNull null
+            val values = Regex("\\d+").findAll(attribute(tag, "bounds")).mapNotNull { it.value.toIntOrNull() }.toList()
+            if (values.size == 4) values.toIntArray() else null
+        }.toList()
+        val bounds = clickableBounds.getOrNull(index - 1)
+            ?: error("I couldn't find clickable result $index on the current screen.")
+        run("input tap ${(bounds[0] + bounds[2]) / 2} ${(bounds[1] + bounds[3]) / 2}").getOrThrow()
+        return "Tapped result $index using Shizuku."
+    }
+
+    suspend fun toggle(target: String, enabled: Boolean): String {
+        val state = if (enabled) "enable" else "disable"
+        val command = when (target.trim().lowercase(Locale.ROOT)) {
+            "wifi" -> "svc wifi $state"
+            "bluetooth" -> "cmd bluetooth_manager $state"
+            "dnd" -> "cmd notification set_dnd ${if (enabled) "on" else "off"}"
+            else -> error("Shizuku toggle is not supported for '$target'.")
+        }
+        return run(command).getOrThrow().ifBlank { "${target.replaceFirstChar { it.uppercase() }} ${if (enabled) "enabled" else "disabled"} through Shizuku." }
+    }
+
     suspend fun longPressText(label: String): String {
         val target = findNode(label) ?: error("I couldn't find '$label' on the current screen.")
         val b = target.second
@@ -48,7 +74,7 @@ object ShizukuActionEngine {
     suspend fun drag(fromX: Int, fromY: Int, toX: Int, toY: Int): String {
         require(listOf(fromX, fromY, toX, toY).all { it in 0..100 }) { "Swipe coordinates must be between 0 and 100 percent." }
         val sizeText = run("wm size").getOrDefault("")
-        val match = Regex("(\\\\d+)x(\\\\d+)").findAll(sizeText).lastOrNull()
+        val match = Regex("(\\d+)x(\\d+)").findAll(sizeText).lastOrNull()
         val width = match?.groupValues?.get(1)?.toIntOrNull() ?: 1080
         val height = match?.groupValues?.get(2)?.toIntOrNull() ?: 2400
         val command = "input swipe ${width * fromX / 100} ${height * fromY / 100} ${width * toX / 100} ${height * toY / 100} 450"

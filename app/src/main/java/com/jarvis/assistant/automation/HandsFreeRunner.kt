@@ -53,7 +53,7 @@ object HandsFreeRunner {
                 }
                 val report = AutomationExecutor(device, confirmedFirst = confirmed != null).run(plan)
                 report.pending?.let { PendingAutomation.hold(it) }
-                if (report.stuck && device.canControlScreen) {
+                if (report.stuck && JarvisControlService.isEnabled) {
                     // Let the screen agent finish from where the fixed steps stopped.
                     val result = ScreenAgentLoop(AndroidAgentPhone(app)).run(command, report.lines)
                     if (!result.chat) {

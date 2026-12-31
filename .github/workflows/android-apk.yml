@@ -19,6 +19,7 @@ on:
 
 permissions:
   contents: read
+  actions: write
 
 jobs:
   build-and-release:
@@ -236,6 +237,25 @@ jobs:
           echo "file=$OUT_NAME" >> "$GITHUB_OUTPUT"
           echo "sha256=$APK_SHA256" >> "$GITHUB_OUTPUT"
           echo "Verified $OUT_NAME (pkg=$PKG, sha256=$APK_SHA256, cert=${APK_CERT:0:8}...${APK_CERT: -8})"
+
+      - name: Prune older APK artifacts to stay within Actions storage quota
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          REPO="$GITHUB_REPOSITORY"
+          # Keep the newest previously uploaded APK as a fallback; old large APKs
+          # are the source of the repository's exhausted 500 MB artifact quota.
+          KEEP_ID="$(gh api "repos/$REPO/actions/artifacts?per_page=100" --jq '[.artifacts[] | select(.expired == false and (.name | startswith("JARVIS-Android-V2-") or startswith("JARVIS-Android-APK") or startswith("JARVIS-Talking-Face") or startswith("JARVIS-Classic-Assistant"))) ] | sort_by(.created_at) | last | .id // empty')"
+          echo "Keeping most recent APK artifact: ${KEEP_ID:-none}"
+          gh api "repos/$REPO/actions/artifacts?per_page=100" --jq '.artifacts[] | select(.size_in_bytes > 5000000) | .id' |
+          while IFS= read -r ARTIFACT_ID; do
+            [ -n "$ARTIFACT_ID" ] || continue
+            if [ "$ARTIFACT_ID" != "$KEEP_ID" ]; then
+              gh api --method DELETE "repos/$REPO/actions/artifacts/$ARTIFACT_ID" >/dev/null
+              echo "Pruned old APK artifact $ARTIFACT_ID"
+            fi
+          done
 
       - name: Upload APK to GitHub Actions Artifacts
         uses: actions/upload-artifact@v4

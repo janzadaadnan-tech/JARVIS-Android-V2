@@ -1,5 +1,6 @@
 package com.jarvis.assistant.security
 
+import android.app.Activity
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -55,6 +56,8 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
@@ -75,6 +78,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.jarvis.assistant.control.ShizukuBridge
 import com.jarvis.assistant.ui.JarvisUiState
 import com.jarvis.assistant.ui.theme.JarvisAmber
 import com.jarvis.assistant.ui.theme.JarvisCyan
@@ -255,6 +259,9 @@ fun CyberOpsCenterScreen(
 // -------------------------------------------------------------
 @Composable
 private fun DeviceSecurityTab(state: JarvisUiState) {
+    val context = LocalContext.current
+    val shizukuStatus by ShizukuBridge.status.collectAsState()
+    LaunchedEffect(Unit) { ShizukuBridge.refreshStatus() }
     var isScanning by remember { mutableStateOf(false) }
     var scanCompleted by remember { mutableStateOf(true) }
     var score by remember { mutableIntStateOf(92) }
@@ -267,6 +274,52 @@ private fun DeviceSecurityTab(state: JarvisUiState) {
         verticalArrangement = Arrangement.spacedBy(12.dp),
         modifier = Modifier.fillMaxSize()
     ) {
+        item {
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = Color(0xFF071426),
+                border = BorderStroke(1.dp, JarvisCyan.copy(alpha = 0.55f)),
+                modifier = Modifier.fillMaxWidth().testTag("security_shizuku_engine_card")
+            ) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("SHIZUKU ENGINE", color = JarvisCyan, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                    Text(
+                        when (shizukuStatus) {
+                            ShizukuBridge.Status.CONNECTED_ADB -> "Connected (ADB)"
+                            ShizukuBridge.Status.CONNECTED_ROOT -> "Connected (Root)"
+                            ShizukuBridge.Status.PERMISSION_REQUIRED -> "Permission Required"
+                            ShizukuBridge.Status.NOT_RUNNING -> "Shizuku Not Running"
+                            ShizukuBridge.Status.UNAVAILABLE -> "Unavailable"
+                        },
+                        color = if (shizukuStatus == ShizukuBridge.Status.CONNECTED_ADB || shizukuStatus == ShizukuBridge.Status.CONNECTED_ROOT) JarvisEmerald else JarvisRose,
+                        style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier.testTag("security_shizuku_status")
+                    )
+                    Text(
+                        "Start Shizuku from Wireless Debugging or USB debugging, then grant JARVIS permission. Root access is detected separately when available.",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        Button(
+                            onClick = { (context as? Activity)?.let(ShizukuBridge::requestPermission) },
+                            colors = ButtonDefaults.buttonColors(containerColor = JarvisCyan),
+                            modifier = Modifier.weight(1f).testTag("security_shizuku_request")
+                        ) { Text("Grant Permission", color = Color.Black) }
+                        Button(
+                            onClick = { ShizukuBridge.openShizukuApp(context) },
+                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF15334A)),
+                            modifier = Modifier.weight(1f).testTag("security_shizuku_open")
+                        ) { Text("Open Shizuku", color = JarvisCyan) }
+                    }
+                    Button(
+                        onClick = ShizukuBridge::refreshStatus,
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF15334A)),
+                        modifier = Modifier.fillMaxWidth().testTag("security_shizuku_refresh")
+                    ) { Text("Refresh Status", color = JarvisCyan) }
+                }
+            }
+        }
         item {
             Surface(
                 shape = RoundedCornerShape(16.dp),

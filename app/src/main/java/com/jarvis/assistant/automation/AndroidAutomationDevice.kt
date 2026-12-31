@@ -11,6 +11,8 @@ import kotlinx.coroutines.delay
 import com.jarvis.assistant.config.JarvisConfig
 import com.jarvis.assistant.control.ActionOutcome
 import com.jarvis.assistant.control.JarvisControlService
+import com.jarvis.assistant.control.ShizukuActionEngine
+import com.jarvis.assistant.control.ShizukuBridge
 import com.jarvis.assistant.control.MediaTransport
 import com.jarvis.assistant.control.PhoneControlEngine
 import com.jarvis.assistant.data.repository.JarvisRepository
@@ -22,10 +24,12 @@ import com.jarvis.assistant.network.VisionResult
 class AndroidAutomationDevice(private val context: Context) : AutomationDevice {
     private val engine = PhoneControlEngine(context)
     private val media = MediaTransport(context)
+    @Volatile private var shizukuForegroundPackage: String? = null
 
-    override val canControlScreen: Boolean get() = JarvisControlService.isEnabled
+    override val canControlScreen: Boolean get() = JarvisControlService.isEnabled || ShizukuBridge.isConnected
 
-    override fun foregroundPackage(): String? = JarvisControlService.foregroundPackage()
+    override fun foregroundPackage(): String? =
+        JarvisControlService.foregroundPackage() ?: if (ShizukuBridge.isConnected) shizukuForegroundPackage else null
 
     override fun launch(appName: String): LaunchResult {
         val app = engine.resolveInstalledApp(appName)
@@ -33,11 +37,18 @@ class AndroidAutomationDevice(private val context: Context) : AutomationDevice {
         // The accessibility service may start activities while JARVIS is in the background.
         val launched = JarvisControlService.launchPackage(app.packageName) ||
             engine.launchApp(app.packageName, app.label) is com.jarvis.assistant.data.model.PhoneActionResult.Success
+        if (launched && !JarvisControlService.isEnabled && ShizukuBridge.isConnected) {
+            shizukuForegroundPackage = app.packageName
+        }
         return if (launched) LaunchResult(app.packageName, "Opened ${app.label}.")
         else LaunchResult(null, "${app.label} could not be opened.")
     }
 
-    override suspend fun perform(step: AutomationStep): ActionOutcome = when (step.action) {
+    override suspend fun perform(step: AutomationStep): ActionOutcome {
+        if (!JarvisControlService.isEnabled && ShizukuBridge.isConnected) {
+            return performWithShizuku(step)
+        }
+        return when (step.action) {
         StepAction.OPEN_APP -> ActionOutcome.Failed("Handled by launch.")
         StepAction.SEARCH -> JarvisControlService.search(step.target, ::locate)
         StepAction.TYPE -> JarvisControlService.verifiedType(step.target)
@@ -63,6 +74,43 @@ class AndroidAutomationDevice(private val context: Context) : AutomationDevice {
         StepAction.LONG_PRESS -> JarvisControlService.verifiedLongPress(step.target)
         StepAction.TOGGLE -> toggle(step.target, step.amount == 1)
         StepAction.DEVICE -> phone(NaturalCommandParser.parse(step.target))
+        }
+    }
+
+    private suspend fun performWithShizuku(step: AutomationStep): ActionOutcome {
+        return try {
+            val message = when (step.action) {
+                StepAction.OPEN_APP -> error("App launch is handled before screen actions.")
+                StepAction.SEARCH -> ShizukuActionEngine.searchCurrentApp(step.target)
+                StepAction.TYPE -> ShizukuActionEngine.typeText(step.target)
+                StepAction.CLICK -> ShizukuActionEngine.tapText(step.target)
+                StepAction.CLICK_RESULT -> ShizukuActionEngine.tapResult(step.amount)
+                StepAction.SCROLL_DOWN -> ShizukuActionEngine.navigate(NavigationAction.SCROLL_DOWN)
+                StepAction.SCROLL_UP -> ShizukuActionEngine.navigate(NavigationAction.SCROLL_UP)
+                StepAction.BACK -> ShizukuActionEngine.navigate(NavigationAction.BACK)
+                StepAction.HOME -> ShizukuActionEngine.navigate(NavigationAction.HOME)
+                StepAction.SEEK_FORWARD -> return seek(step.amount, true)
+                StepAction.SEEK_BACKWARD -> return seek(step.amount, false)
+                StepAction.PLAY_PAUSE -> {
+                    when (val result = engine.dispatchMediaAction(MediaAction.PLAY_PAUSE)) {
+                        is PhoneActionResult.Success -> result.message
+                        is PhoneActionResult.Failed -> error(result.message)
+                        is PhoneActionResult.NeedsPermission -> error(result.message)
+                        is PhoneActionResult.RequiresConfirmation -> error("This action needs confirmation.")
+                    }
+                }
+                StepAction.TIMER -> return timer(step.amount)
+                StepAction.BUTTON -> ShizukuActionEngine.tapText(step.target.replace("_", " "))
+                StepAction.SWIPE_LEFT -> ShizukuActionEngine.drag(80, 50, 20, 50)
+                StepAction.SWIPE_RIGHT -> ShizukuActionEngine.drag(20, 50, 80, 50)
+                StepAction.LONG_PRESS -> ShizukuActionEngine.longPressText(step.target)
+                StepAction.TOGGLE -> ShizukuActionEngine.toggle(step.target, step.amount == 1)
+                StepAction.DEVICE -> return phone(NaturalCommandParser.parse(step.target))
+            }
+            ActionOutcome.Verified(message)
+        } catch (error: Exception) {
+            ActionOutcome.Failed(error.message ?: "Shizuku could not complete this action.")
+        }
     }
 
     fun isInstalledApp(name: String): Boolean = engine.resolveInstalledApp(name) != null

@@ -22,6 +22,8 @@ object ShizukuBridge {
     private val executor = Executors.newSingleThreadExecutor()
     private val mutableStatus = MutableStateFlow(Status.UNAVAILABLE)
     val status: StateFlow<Status> = mutableStatus.asStateFlow()
+    val isConnected: Boolean
+        get() = mutableStatus.value == Status.CONNECTED_ADB || mutableStatus.value == Status.CONNECTED_ROOT
     @Volatile private var registered = false
 
     private val binderReceived = Shizuku.OnBinderReceivedListener { refreshStatus() }
