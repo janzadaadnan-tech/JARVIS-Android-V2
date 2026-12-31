@@ -944,6 +944,7 @@ private fun SmartHomeAndIntegrationsContent(
                 badText = when (shizukuStatus) {
                     ShizukuBridge.Status.PERMISSION_REQUIRED -> "Permission required"
                     ShizukuBridge.Status.NOT_RUNNING -> "Not running"
+                    ShizukuBridge.Status.UNAVAILABLE -> "Not checked: tap Refresh"
                     else -> "Unavailable"
                 }
             )
@@ -961,8 +962,9 @@ private fun SmartHomeAndIntegrationsContent(
             Spacer(Modifier.height(6.dp))
             Button(
                 onClick = {
+                    // Lazy: Shizuku is only activated by this user tap, never at app start.
+                    ShizukuBridge.activateOnDemand(context)
                     (context as? Activity)?.let { ShizukuBridge.requestPermission(it) }
-                    ShizukuBridge.refreshStatus()
                 },
                 modifier = Modifier.fillMaxWidth().testTag("setup_shizuku_permission_button")
             ) {
@@ -977,7 +979,7 @@ private fun SmartHomeAndIntegrationsContent(
                     Text("Open Shizuku")
                 }
                 OutlinedButton(
-                    onClick = { ShizukuBridge.refreshStatus() },
+                    onClick = { ShizukuBridge.activateOnDemand(context) },
                     modifier = Modifier.weight(1f).testTag("refresh_shizuku_button")
                 ) {
                     Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))

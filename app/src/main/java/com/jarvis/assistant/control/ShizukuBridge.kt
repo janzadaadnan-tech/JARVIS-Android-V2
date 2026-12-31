@@ -1,6 +1,7 @@
 package com.jarvis.assistant.control
 
 import android.app.Activity
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -73,6 +74,22 @@ object ShizukuBridge {
             if (!Shizuku.pingBinder()) openShizukuApp(activity)
             else if (Shizuku.checkSelfPermission() != PackageManager.PERMISSION_GRANTED) Shizuku.requestPermission(REQUEST_CODE)
         }.onFailure { mutableStatus.value = Status.UNAVAILABLE }
+    }
+
+    /**
+     * Lazy entry point, called only from a user tap on the JARVIS Setup card.
+     * The ShizukuProvider is declared disabled in the manifest, so nothing Shizuku-related
+     * runs at app start. Enabling it here lets the Shizuku manager deliver its binder.
+     */
+    fun activateOnDemand(context: Context) {
+        runCatching {
+            context.packageManager.setComponentEnabledSetting(
+                ComponentName(context.packageName, "rikka.shizuku.ShizukuProvider"),
+                PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
+                PackageManager.DONT_KILL_APP
+            )
+        }
+        register()
     }
 
     fun openShizukuApp(context: Context): Boolean {

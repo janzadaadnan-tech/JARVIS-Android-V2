@@ -171,6 +171,39 @@
 
         </activity>
 
+        <!--
+            Shizuku provider: DISABLED at install. ShizukuBridge.activateOnDemand() enables it only
+            after the user taps a button on the JARVIS Setup card, so it never runs at app start.
+        -->
+        <provider
+            android:name="rikka.shizuku.ShizukuProvider"
+            android:authorities="${applicationId}.shizuku"
+            android:enabled="false"
+            android:exported="true"
+            android:multiprocess="false"
+            android:permission="android.permission.INTERACT_ACROSS_USERS_FULL">
+            <meta-data
+                android:name="moe.shizuku.client.V3_SUPPORT"
+                android:value="true" />
+            <intent-filter>
+                <action android:name="rikka.shizuku.intent.action.REQUEST_PERMISSION" />
+            </intent-filter>
+        </provider>
+
+        <!-- Accessibility service: declared so it can appear in system settings. The system binds it only after the user enables it. -->
+        <service
+            android:name=".control.JarvisControlService"
+            android:exported="true"
+            android:label="@string/app_name"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/jarvis_control_service" />
+        </service>
+
         <!-- Visible foreground service for user-controlled continuous listening -->
         <service
             android:name=".voice.ContinuousListeningService"
