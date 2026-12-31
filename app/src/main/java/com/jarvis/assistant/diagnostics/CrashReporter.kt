@@ -20,7 +20,11 @@ object CrashReporter {
     private const val FILE_NAME = "last_crash.txt"
     private const val MAX_CHARS = 60_000
 
+    @Volatile private var installed = false
+
+    @Synchronized
     fun install(context: Context) {
+        if (installed) return
         val appContext = context.applicationContext
         val previous = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
@@ -32,6 +36,7 @@ object CrashReporter {
                 exitProcess(10)
             }
         }
+        installed = true
     }
 
     fun readLastCrash(context: Context): String? = runCatching {

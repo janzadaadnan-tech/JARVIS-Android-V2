@@ -150,6 +150,14 @@
         android:theme="@style/Theme.JARVIS"
         android:usesCleartextTraffic="false">
 
+        <!-- Run before ShizukuProvider so failures during provider startup are captured. -->
+        <provider
+            android:name=".diagnostics.EarlyCrashProvider"
+            android:authorities="${applicationId}.earlycrash"
+            android:enabled="true"
+            android:exported="false"
+            android:initOrder="1000" />
+
         <activity
             android:name=".MainActivity"
             android:exported="true"
