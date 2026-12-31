@@ -169,6 +169,18 @@
 
         </activity>
 
+        <provider
+            android:name="rikka.shizuku.ShizukuProvider"
+            android:authorities="${applicationId}.shizuku"
+            android:enabled="true"
+            android:exported="true"
+            android:multiprocess="false"
+            android:permission="android.permission.INTERACT_ACROSS_USERS_FULL">
+            <intent-filter>
+                <action android:name="rikka.shizuku.intent.action.REQUEST_PERMISSION" />
+            </intent-filter>
+        </provider>
+
         <!-- Visible foreground service for user-controlled continuous listening -->
         <service
             android:name=".voice.ContinuousListeningService"
