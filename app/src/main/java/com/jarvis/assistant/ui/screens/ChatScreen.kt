@@ -372,7 +372,7 @@ fun ChatScreen(
                             .fillMaxWidth()
                             .height(avatarStageHeight)
                     ) {
-                        val avatarSize = if (maxWidth < 360.dp) 132.dp else 146.dp
+                        val avatarSize = minOf(avatarStageHeight * 0.96f, if (maxWidth < 360.dp) 132.dp else 146.dp)
                         NeutralAiAvatar3D(
                             isListening = state.isListening,
                             isThinking = state.isProcessing,
