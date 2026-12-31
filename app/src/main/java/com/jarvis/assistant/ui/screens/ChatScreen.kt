@@ -76,6 +76,8 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import android.app.Activity
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -95,6 +97,7 @@ import com.jarvis.assistant.data.model.ConversationSession
 import com.jarvis.assistant.data.model.JarvisTab
 import com.jarvis.assistant.data.model.VoiceLanguage
 import com.jarvis.assistant.data.model.VoicePlaybackSource
+import com.jarvis.assistant.control.ShizukuBridge
 import com.jarvis.assistant.ui.CommandCenterSection
 import com.jarvis.assistant.ui.JarvisUiState
 import com.jarvis.assistant.ui.components.NeutralAiAvatar3D
@@ -144,6 +147,8 @@ fun ChatScreen(
     var inputText by remember { mutableStateOf("") }
     val listState = rememberLazyListState()
     val clipboard = LocalClipboardManager.current
+    val context = LocalContext.current
+    var shizukuStatus by remember { mutableStateOf(ShizukuBridge.status()) }
     val focusRequester = remember { FocusRequester() }
     val keyboardController = LocalSoftwareKeyboardController.current
     val density = LocalDensity.current
@@ -222,6 +227,25 @@ fun ChatScreen(
             }
 
             Row(verticalAlignment = Alignment.CenterVertically) {
+                TextButton(
+                    onClick = {
+                        (context as? Activity)?.let { ShizukuBridge.requestPermission(it) }
+                        shizukuStatus = ShizukuBridge.status()
+                    },
+                    modifier = Modifier.testTag("shizuku_permission_button")
+                ) {
+                    Text(
+                        text = when (shizukuStatus) {
+                            ShizukuBridge.Status.CONNECTED -> "SHIZUKU ON"
+                            ShizukuBridge.Status.PERMISSION_REQUIRED -> "SHIZUKU GRANT"
+                            ShizukuBridge.Status.ROOT_AVAILABLE -> "ROOT ON"
+                            ShizukuBridge.Status.NOT_RUNNING -> "SHIZUKU OFF"
+                            ShizukuBridge.Status.UNAVAILABLE -> "SECURITY N/A"
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (shizukuStatus == ShizukuBridge.Status.CONNECTED || shizukuStatus == ShizukuBridge.Status.ROOT_AVAILABLE) JarvisEmerald else hud.primary
+                    )
+                }
                 if (state.isSpeaking) {
                     IconButton(
                         onClick = onStopSpeaking,

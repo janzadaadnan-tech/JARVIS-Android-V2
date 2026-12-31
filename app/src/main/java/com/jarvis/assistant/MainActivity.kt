@@ -85,6 +85,7 @@ import com.jarvis.assistant.ui.components.ConfirmationDialog
 import com.jarvis.assistant.ui.components.JarvisBootSequence
 import com.jarvis.assistant.ui.screens.ChatScreen
 import com.jarvis.assistant.ui.screens.CommandCenterSheet
+import com.jarvis.assistant.control.ShizukuBridge
 import com.jarvis.assistant.ui.screens.ControlsScreen
 import com.jarvis.assistant.ui.screens.EmergencyConfirmDialog
 import com.jarvis.assistant.ui.screens.MemoryScreen
@@ -133,10 +134,12 @@ class MainActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
+        ShizukuBridge.register()
         AppForegroundTracker.setForeground(true)
     }
 
     override fun onStop() {
+        ShizukuBridge.unregister()
         AppForegroundTracker.setForeground(false)
         super.onStop()
     }
