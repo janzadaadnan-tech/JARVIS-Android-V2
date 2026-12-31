@@ -1,0 +1,98 @@
+package com.jarvis.assistant.automation
+
+import android.content.Context
+import android.content.Intent
+import android.provider.AlarmClock
+import com.jarvis.assistant.config.JarvisConfig
+import com.jarvis.assistant.control.ActionOutcome
+import com.jarvis.assistant.control.JarvisControlService
+import com.jarvis.assistant.control.MediaTransport
+import com.jarvis.assistant.control.PhoneControlEngine
+import com.jarvis.assistant.data.repository.JarvisRepository
+import com.jarvis.assistant.domain.MediaAction
+import com.jarvis.assistant.domain.NavigationAction
+import com.jarvis.assistant.network.JarvisApiClient
+import com.jarvis.assistant.network.VisionResult
+
+class AndroidAutomationDevice(private val context: Context) : AutomationDevice {
+    private val engine = PhoneControlEngine(context)
+    private val media = MediaTransport(context)
+
+    override val canControlScreen: Boolean get() = JarvisControlService.isEnabled
+
+    override fun foregroundPackage(): String? = JarvisControlService.foregroundPackage()
+
+    override fun launch(appName: String): LaunchResult {
+        val app = engine.resolveInstalledApp(appName)
+            ?: return LaunchResult(null, "I couldn't find one installed app matching \"$appName\".")
+        // The accessibility service may start activities while JARVIS is in the background.
+        val launched = JarvisControlService.launchPackage(app.packageName) ||
+            engine.launchApp(app.packageName, app.label) is com.jarvis.assistant.data.model.PhoneActionResult.Success
+        return if (launched) LaunchResult(app.packageName, "Opened ${app.label}.")
+        else LaunchResult(null, "${app.label} could not be opened.")
+    }
+
+    override suspend fun perform(step: AutomationStep): ActionOutcome = when (step.action) {
+        StepAction.OPEN_APP -> ActionOutcome.Failed("Handled by launch.")
+        StepAction.SEARCH -> JarvisControlService.search(step.target, ::locate)
+        StepAction.TYPE -> JarvisControlService.verifiedType(step.target)
+        StepAction.CLICK -> JarvisControlService.click(step.target, ::locate)
+        StepAction.CLICK_RESULT -> JarvisControlService.clickResult(step.amount, ::locate)
+        StepAction.SCROLL_DOWN -> JarvisControlService.verifiedNavigate(NavigationAction.SCROLL_DOWN)
+        StepAction.SCROLL_UP -> JarvisControlService.verifiedNavigate(NavigationAction.SCROLL_UP)
+        StepAction.BACK -> JarvisControlService.verifiedNavigate(NavigationAction.BACK)
+        StepAction.HOME -> JarvisControlService.verifiedNavigate(NavigationAction.HOME)
+        StepAction.SEEK_FORWARD -> seek(step.amount, true)
+        StepAction.SEEK_BACKWARD -> seek(step.amount, false)
+        StepAction.PLAY_PAUSE -> {
+            val result = media.control(MediaAction.PLAY_PAUSE)
+            if (result.fallbackToKeys) {
+                engine.dispatchMediaAction(MediaAction.PLAY_PAUSE)
+                ActionOutcome.Unverified("sent the media key; I could not confirm it.")
+            } else outcomeOf(result.succeeded, result.verified, result.message)
+        }
+        StepAction.TIMER -> timer(step.amount)
+    }
+
+    private suspend fun seek(seconds: Int, forward: Boolean): ActionOutcome {
+        val exact = media.seekRelative(seconds, forward)
+        if (exact.succeeded) return outcomeOf(true, exact.verified, exact.message)
+        return JarvisControlService.seekOnScreen(seconds, forward) ?: run {
+            engine.seekMedia(seconds, forward)
+            ActionOutcome.Unverified("sent the media seek key; the player decides how far it jumps.")
+        }
+    }
+
+    private fun outcomeOf(succeeded: Boolean, verified: Boolean, message: String): ActionOutcome = when {
+        !succeeded -> ActionOutcome.Failed(message)
+        verified -> ActionOutcome.Verified(message)
+        else -> ActionOutcome.Unverified(message)
+    }
+
+    private fun timer(seconds: Int): ActionOutcome {
+        val intent = Intent(AlarmClock.ACTION_SET_TIMER)
+            .putExtra(AlarmClock.EXTRA_LENGTH, seconds.coerceIn(1, 86_400))
+            .putExtra(AlarmClock.EXTRA_SKIP_UI, true)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        return if (runCatching { context.startActivity(intent) }.isSuccess) {
+            ActionOutcome.Unverified("asked the Clock app to start it; please check it is running.")
+        } else ActionOutcome.Failed("No Clock app accepted the timer.")
+    }
+
+    /**
+     * Vision fallback for controls with no accessibility node: one screenshot goes to the existing
+     * Worker /vision endpoint. Used only during a command the user spoke, never on password screens.
+     */
+    private suspend fun locate(description: String): Pair<Int, Int>? {
+        val image = JarvisControlService.screenshotBase64() ?: return null
+        val url = JarvisRepository(context).loadSettings().workerUrl.ifBlank { JarvisConfig.DEFAULT_WORKER_URL }
+        val reply = JarvisApiClient().analyzeVision(
+            workerBaseUrl = url,
+            imageBase64 = image,
+            prompt = "This is a phone screenshot. Find: $description. Reply with ONLY JSON {\"x\":N,\"y\":N} " +
+                "where N is the centre as a percentage 0-100 of width and height, or {\"found\":false}.",
+            source = "screen"
+        )
+        return (reply as? VisionResult.Success)?.let { ScreenHeuristics.parseVisionPoint(it.analysis) }
+    }
+}

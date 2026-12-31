@@ -4,6 +4,11 @@ import android.app.Application
 import android.widget.Toast
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.jarvis.assistant.automation.AndroidAutomationDevice
+import com.jarvis.assistant.automation.AutomationExecutor
+import com.jarvis.assistant.automation.MultiStepPlanner
+import com.jarvis.assistant.automation.PermissionGuide
+import com.jarvis.assistant.automation.StepAction
 import com.jarvis.assistant.agent.AgentMission
 import com.jarvis.assistant.agent.MissionControlEngine
 import com.jarvis.assistant.agent.MissionStepStatus
@@ -980,6 +985,23 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                 MissionFollowUp.CANCEL -> { cancelActiveMission(); return }
                 null -> Unit
             }
+        }
+
+        // In-app automation ("open X, search Y, open the first video"): strict ordered steps.
+        val automation = MultiStepPlanner.plan(text)
+        if (automation != null) {
+            _uiState.update { it.copy(neuralStage = NeuralStage.RESPONDING, neuralRouteLabel = "Action engine") }
+            screenAgentJob?.cancel()
+            screenAgentJob = viewModelScope.launch {
+                val context = getApplication<Application>()
+                val device = AndroidAutomationDevice(context)
+                if (!device.canControlScreen && automation.steps.any { it.action != StepAction.TIMER }) {
+                    PermissionGuide.open(context, PermissionGuide.ACCESSIBILITY)
+                }
+                val report = AutomationExecutor(device).run(automation)
+                appendAssistantReply(report.text, isError = !report.success)
+            }
+            return
         }
 
         // Several actions in one sentence: run them as an ordered plan with one honest report.

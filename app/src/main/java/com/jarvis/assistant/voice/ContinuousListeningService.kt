@@ -1,7 +1,7 @@
 package com.jarvis.assistant.voice
 
 import com.jarvis.assistant.domain.ParsedCommand
-import com.jarvis.assistant.control.JarvisControlService
+import com.jarvis.assistant.automation.HandsFreeRunner
 import com.jarvis.assistant.domain.NaturalCommandParser
 import android.Manifest
 import android.app.Notification
@@ -290,8 +290,8 @@ class ContinuousListeningService : Service() {
                     putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
                     putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
                     // Do NOT force EXTRA_PREFER_OFFLINE=true: devices without downloaded en-US pack fail silently.
-                    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, if (awaitingCommand) 1_200L else 1_100L)
-                    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, if (awaitingCommand) 800L else 800L)
+                    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, if (awaitingCommand) 1_800L else 1_100L)
+                    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, if (awaitingCommand) 1_200L else 800L)
                 }
 
                 if (awaitingCommand) {
@@ -439,7 +439,10 @@ class ContinuousListeningService : Service() {
             }
         }
 
-        override fun onBeginningOfSpeech() = Unit
+        // A long command must not be cut off by the wait-for-command timer.
+        override fun onBeginningOfSpeech() {
+            handler.removeCallbacks(commandTimeoutRunnable)
+        }
         override fun onRmsChanged(rmsdB: Float) = Unit
         override fun onBufferReceived(buffer: ByteArray?) = Unit
         override fun onEndOfSpeech() = Unit
@@ -737,9 +740,9 @@ class ContinuousListeningService : Service() {
         } else {
             System.currentTimeMillis()
         }
-        val parsed = NaturalCommandParser.parse(command)
-        if (parsed is ParsedCommand.Navigate && !AppForegroundTracker.isForeground.value &&
-            JarvisControlService.perform(parsed.action)
+        // Hidden UI: phone actions run right here, without opening JARVIS.
+        if (!AppForegroundTracker.isForeground.value &&
+            HandsFreeRunner.handle(this, command) { updateNotification(it) }
         ) {
             followUpRequestedAt = 0L
             return
@@ -835,7 +838,6 @@ class ContinuousListeningService : Service() {
     }
 
     override fun onDestroy() {
-        JarvisAgentService.stop(this)
         isStopping = true
         handler.removeCallbacksAndMessages(null)
         restoreSystemStreams()
@@ -958,7 +960,6 @@ class ContinuousListeningService : Service() {
             wakeWordEnabled: Boolean = true,
             soundFeedbackEnabled: Boolean = true
         ) {
-            JarvisAgentService.start(context)
             val intent = Intent(context, ContinuousListeningService::class.java).apply {
                 putExtra(EXTRA_LANGUAGE_CODE, languageCode)
                 putExtra(EXTRA_WAKE_WORD_ENABLED, wakeWordEnabled)
@@ -1008,7 +1009,6 @@ class ContinuousListeningService : Service() {
 
         fun stop(context: Context) {
             context.stopService(Intent(context, ContinuousListeningService::class.java))
-            JarvisAgentService.stop(context)
         }
     }
 }
