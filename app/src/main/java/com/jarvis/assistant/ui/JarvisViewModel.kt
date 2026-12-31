@@ -2233,11 +2233,28 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun refreshDeviceInfo() {
-        val info = phoneControl.getDeviceInfo()
+        // Runs during ViewModel init on the main thread: on any failure, fall back to safe defaults
+        // so startup and the UI never see a crash or missing values.
+        val info = runCatching { phoneControl.getDeviceInfo() }.getOrElse {
+            DeviceInfo(
+                batteryPercent = -1,
+                isCharging = false,
+                chargingSource = "Unknown",
+                manufacturer = android.os.Build.MANUFACTURER ?: "Unknown",
+                model = android.os.Build.MODEL ?: "Unknown",
+                androidVersion = android.os.Build.VERSION.RELEASE ?: "Unknown",
+                sdkInt = android.os.Build.VERSION.SDK_INT,
+                totalStorageGb = 0.0,
+                freeStorageGb = 0.0,
+                networkStatus = "Unknown",
+                isOnline = false
+            )
+        }
+        val batteryIgnored = runCatching { phoneControl.isIgnoringBatteryOptimizations() }.getOrDefault(true)
         _uiState.update {
             val next = it.copy(
                 deviceInfo = info,
-                batteryOptimizationIgnored = phoneControl.isIgnoringBatteryOptimizations()
+                batteryOptimizationIgnored = batteryIgnored
             )
             next.copy(status = computeStatus(next))
         }

@@ -98,10 +98,13 @@ import com.jarvis.assistant.vision.ScreenCaptureService
 import com.jarvis.assistant.voice.AppForegroundTracker
 import com.jarvis.assistant.voice.ContinuousListeningService
 import com.jarvis.assistant.voice.PendingVoiceCommand
+import com.jarvis.assistant.diagnostics.CrashLogScreen
+import com.jarvis.assistant.diagnostics.CrashReporter
 
 class MainActivity : ComponentActivity() {
     private val pendingLaunchAction = mutableStateOf<String?>(null)
     private val pendingOAuthCallbackUri = mutableStateOf<android.net.Uri?>(null)
+    private val lastCrashReport = mutableStateOf<String?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -109,7 +112,20 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         publishAgentShortcut()
         consumeLaunchAction(intent)
+        lastCrashReport.value = CrashReporter.readLastCrash(this)
         setContent {
+            val crashReport = lastCrashReport.value
+            if (crashReport != null) {
+                // Safe mode: the previous run crashed. Show the report without creating the ViewModel.
+                CrashLogScreen(
+                    report = crashReport,
+                    onClearAndContinue = {
+                        CrashReporter.clear(this@MainActivity)
+                        lastCrashReport.value = null
+                    }
+                )
+                return@setContent
+            }
             val vm: JarvisViewModel = viewModel()
             val state by vm.uiState.collectAsStateWithLifecycle()
 
