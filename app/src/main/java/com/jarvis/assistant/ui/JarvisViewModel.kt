@@ -699,7 +699,8 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         is ParsedCommand.LongPressOnScreen,
         is ParsedCommand.DragOnScreen,
         is ParsedCommand.TypeOnScreen,
-        is ParsedCommand.SearchInCurrentApp -> true
+        is ParsedCommand.SearchInCurrentApp,
+        is ParsedCommand.OpenAndSearch -> true
         else -> false
     }
 
@@ -731,6 +732,24 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                     )
                 } else {
                     appendAssistantReply(outcome.message, isError = !outcome.succeeded)
+                }
+            }
+            is ParsedCommand.OpenAndSearch -> {
+                when (val opened = phoneControl.launchAppByQuery(command.appQuery)) {
+                    is PhoneActionResult.Success -> {
+                        appendAssistantReply(opened.message)
+                        kotlinx.coroutines.delay(1_000L)
+                        val searched = if (JarvisControlService.isEnabled && JarvisControlService.searchCurrentApp(command.query)) {
+                            "Searched for '${command.query}' in ${command.appQuery}."
+                        } else if (shizukuShellAvailable()) {
+                            runCatching { ShizukuActionEngine.searchCurrentApp(command.query) }
+                                .getOrElse { it.message ?: "Search failed in ${command.appQuery}." }
+                        } else {
+                            "Opened ${command.appQuery}, but searching inside it needs JARVIS Accessibility or Shizuku permission."
+                        }
+                        appendAssistantReply(searched, isError = searched.startsWith("Opened ${command.appQuery}, but"))
+                    }
+                    else -> handleActionResult(opened)
                 }
             }
             is ParsedCommand.Navigate -> navigatePhone(command.action)
