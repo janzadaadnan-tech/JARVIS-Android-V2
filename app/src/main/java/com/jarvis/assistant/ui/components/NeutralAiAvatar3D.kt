@@ -28,10 +28,18 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
+import android.graphics.Bitmap
+import android.graphics.Paint
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.min
@@ -41,17 +49,14 @@ import kotlin.math.sin
 const val JARVIS_FACE_ASSET = "jarvis_face.png"
 
 // Landmarks are expressed in the coordinate space of the 640x840 face artwork.
-private const val ART_W = 640f
-private const val ART_H = 840f
-
 private val Cyan = Color(0xFF16DFFF)
 private val Blue = Color(0xFF087DFF)
 private val Ice = Color(0xFFB8F4FF)
 private val Cavity = Color(0xFF020E28)
 
 /**
- * Holographic AI face: the bundled portrait with live eyelids, mouth, scanlines,
- * particles, HUD rings and pedestal. Draws with a transparent background.
+ * The locked portrait, cut out from its background, popping out of the HUD: real-pixel blinking and
+ * lip movement, 3D head turn, depth shadow, rim light and rings that pass behind and in front.
  */
 @Composable
 fun NeutralAiAvatar3D(
@@ -68,6 +73,7 @@ fun NeutralAiAvatar3D(
             context.assets.open(JARVIS_FACE_ASSET).use { BitmapFactory.decodeStream(it) }?.asImageBitmap()
         }.getOrNull()
     }
+    val parts = remember(face) { face?.let { FaceParts(it.asAndroidBitmap()) } }
     val state by rememberUpdatedState(AvatarMotion.state(isListening, isThinking, isSpeaking))
     val level by rememberUpdatedState(audioLevel.coerceIn(0f, 1f))
 
@@ -93,21 +99,63 @@ fun NeutralAiAvatar3D(
             onClick = onClick
         )
     ) {
+        // Behind the face: glow, far halves of the rings and the floating pedestal.
         Canvas(Modifier.fillMaxSize()) {
             val frame = faceFrame()
             val pulse = pulseFor(state, time, level)
-            drawAura(frame, pulse)
-            drawRings(frame, ringAngle, pulse)
-            drawPedestal(frame, ringAngle, pulse)
+            // Moves against the head turn, which reads as depth.
+            translate(left = -sin(time * 0.6f) * frame.width * 0.018f) {
+                drawAura(frame, pulse)
+                drawRings(frame, ringAngle, pulse)
+                drawPedestal(frame, ringAngle, pulse)
+                drawOrbit(frame, ringAngle, pulse, front = false)
+            }
         }
-        // Offscreen layer so scanlines and tint touch only the face pixels.
-        Canvas(Modifier.fillMaxSize().graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)) {
-            if (face != null) drawFace(face, faceFrame(), time, state, level)
+        // The head itself, turned in perspective.
+        Canvas(
+            Modifier.fillMaxSize().graphicsLayer {
+                val thinking = state == AvatarState.THINKING
+                rotationY = sin(time * if (thinking) 1.4f else 0.6f) * 7f
+                rotationX = sin(time * 0.45f) * 2.5f + if (state == AvatarState.LISTENING) 3f else 0f
+                cameraDistance = 10f * density
+                val breathe = 1.015f + 0.012f * sin(time * 1.25f)
+                scaleX = breathe
+                scaleY = breathe
+                translationY = sin(time * 1.25f) * size.height * 0.008f
+                compositingStrategy = CompositingStrategy.Offscreen
+            }
+        ) {
+            val art = face ?: return@Canvas
+            val frame = faceFrame()
+            val pulse = pulseFor(state, time, level)
+            drawDepth(art, frame, pulse)
+            parts?.let { drawFace(art, it, frame, time, state, level) }
         }
+        // In front of the face: near half of the orbit ring and rising particles.
         Canvas(Modifier.fillMaxSize()) {
-            drawParticles(faceFrame(), time, state)
+            val frame = faceFrame()
+            drawOrbit(frame, ringAngle, pulseFor(state, time, level), front = true)
+            drawParticles(frame, time, state)
         }
     }
+}
+
+/** Cropped eye and mouth pieces that get bent by [AvatarWarp]. */
+private class FaceParts(source: Bitmap) {
+    class Part(source: Bitmap, val patch: AvatarWarp.Patch) {
+        private val sx = source.width / AvatarWarp.ART
+        private val sy = source.height / AvatarWarp.ART
+        val bitmap: Bitmap = Bitmap.createBitmap(
+            source, (patch.left * sx).toInt(), (patch.top * sy).toInt(),
+            (patch.width * sx).toInt(), (patch.height * sy).toInt()
+        )
+        val vertices = FloatArray(AvatarWarp.vertexCount(patch) * 2)
+    }
+
+    val leftEye = Part(source, AvatarWarp.leftEye.patch)
+    val rightEye = Part(source, AvatarWarp.rightEye.patch)
+    val mouth = Part(source, AvatarWarp.mouth)
+    val paint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG)
 }
 
 private fun pulseFor(state: AvatarState, time: Float, level: Float): Float = when (state) {
@@ -117,13 +165,93 @@ private fun pulseFor(state: AvatarState, time: Float, level: Float): Float = whe
     AvatarState.SPEAKING -> 0.55f + 0.40f * AvatarMotion.mouthOpen(time, state, level)
 }
 
-/** Where the artwork sits: aspect preserved, leaving room for the pedestal. */
+/** Square artwork, centred, with a little room for the pedestal. */
 private fun DrawScope.faceFrame(): Rect {
-    val width = min(size.width * 0.78f, size.height * 0.88f * ART_W / ART_H)
-    val height = width * ART_H / ART_W
-    val left = (size.width - width) / 2f
-    val top = (size.height * 0.94f - height).coerceAtLeast(0f) / 2f
-    return Rect(left, top, left + width, top + height)
+    val side = min(size.width, size.height) * 0.96f
+    val left = (size.width - side) / 2f
+    val top = (size.height - side) * 0.3f
+    return Rect(left, top, left + side, top + side)
+}
+
+private fun DrawScope.image(art: ImageBitmap, rect: Rect, alpha: Float = 1f, filter: ColorFilter? = null) {
+    drawImage(
+        art,
+        dstOffset = IntOffset(rect.left.toInt(), rect.top.toInt()),
+        dstSize = IntSize(rect.width.toInt(), rect.height.toInt()),
+        alpha = alpha,
+        colorFilter = filter
+    )
+}
+
+/** Drop shadow and cyan rim from the portrait's own silhouette, so there is no box edge. */
+private fun DrawScope.drawDepth(art: ImageBitmap, frame: Rect, pulse: Float) {
+    val d = frame.width * 0.012f
+    image(art, frame.translate(d * 2.5f, d * 3f), 0.45f, ColorFilter.tint(Color.Black, BlendMode.SrcIn))
+    val rim = ColorFilter.tint(Cyan, BlendMode.SrcIn)
+    val alpha = (0.18f + 0.28f * pulse).coerceAtMost(0.5f)
+    image(art, frame.translate(-d, -d * 0.6f), alpha, rim)
+    image(art, frame.translate(d, -d * 0.6f), alpha, rim)
+}
+
+private fun DrawScope.drawFace(art: ImageBitmap, parts: FaceParts, frame: Rect, time: Float, state: AvatarState, level: Float) {
+    image(art, frame)
+    val closed = 1f - AvatarMotion.eyeOpenness(time)
+    val open = AvatarMotion.mouthOpen(time, state, level)
+    val scale = frame.width / AvatarWarp.ART
+    withTransform({
+        translate(frame.left, frame.top)
+        scale(scale, scale, Offset.Zero)
+    }) {
+        drawIntoCanvas { canvas ->
+            fun bend(part: FaceParts.Part, mapY: (Float, Float) -> Float) {
+                AvatarWarp.mesh(part.patch, part.vertices, mapY)
+                canvas.nativeCanvas.drawBitmapMesh(
+                    part.bitmap, part.patch.columns, part.patch.rows, part.vertices, 0, null, 0, parts.paint
+                )
+            }
+            if (closed > 0.01f) {
+                bend(parts.leftEye) { x, y -> AvatarWarp.eyeY(AvatarWarp.leftEye, x, y, closed) }
+                bend(parts.rightEye) { x, y -> AvatarWarp.eyeY(AvatarWarp.rightEye, x, y, closed) }
+            }
+            if (open > 0.01f) {
+                bend(parts.mouth) { x, y -> AvatarWarp.mouthY(x, y, open) }
+                // Soft shade inside the parted lips.
+                val drop = open * AvatarWarp.MAX_JAW_DROP
+                val inside = Path().apply {
+                    moveTo(566f, 717f)
+                    quadraticTo(637f, 715f, 708f, 717f)
+                    quadraticTo(637f, 717f + drop * 1.7f, 566f, 717f)
+                    close()
+                }
+                drawPath(inside, Cavity.copy(alpha = 0.6f * open))
+            }
+        }
+    }
+    if (state == AvatarState.THINKING) {
+        val sweepY = frame.top + frame.height * ((time * 0.85f) % 1f)
+        val band = frame.height * 0.07f
+        drawRect(
+            Brush.verticalGradient(listOf(Color.Transparent, Ice.copy(alpha = 0.30f), Color.Transparent), sweepY - band, sweepY + band),
+            Offset(0f, sweepY - band), Size(size.width, band * 2), blendMode = BlendMode.SrcAtop
+        )
+    }
+}
+
+/** A tilted ring around the shoulders; its far half is drawn behind the head, its near half in front. */
+private fun DrawScope.drawOrbit(frame: Rect, angle: Float, pulse: Float, front: Boolean) {
+    val width = frame.width * 1.04f
+    val height = frame.width * 0.22f
+    val topLeft = Offset(frame.center.x - width / 2f, frame.top + frame.height * 0.80f - height / 2f)
+    val box = Size(width, height)
+    val start = if (front) 0f else 180f
+    val unit = frame.width / AvatarWarp.ART
+    drawArc(Cyan.copy(alpha = 0.30f + 0.35f * pulse), start, 180f, false, topLeft, box, style = Stroke(3f * unit))
+    repeat(3) {
+        val dot = ((angle * 1.5f + it * 120f) % 360f)
+        if ((dot < 180f) == front) {
+            drawArc(Ice.copy(alpha = 0.9f), dot, 14f, false, topLeft, box, style = Stroke(9f * unit, cap = StrokeCap.Round))
+        }
+    }
 }
 
 private fun DrawScope.drawAura(frame: Rect, pulse: Float) {
@@ -152,17 +280,17 @@ private fun DrawScope.drawRings(frame: Rect, angle: Float, pulse: Float) {
             style = Stroke(stroke, cap = StrokeCap.Round)
         )
     }
-    val unit = frame.width / ART_W
-    arc(base, 0f, 360f, 1.5f * unit, 0.22f)
-    arc(base * 0.90f, 0f, 360f, 1f * unit, 0.16f)
-    repeat(2) { arc(base, angle + it * 180f, 70f, 6f * unit, 0.35f + 0.6f * pulse) }
-    repeat(3) { arc(base * 0.90f, -angle * 1.4f + it * 120f, 38f, 3f * unit, 0.30f + 0.5f * pulse, Blue) }
-    repeat(36) { arc(base * 1.08f, angle * 0.4f + it * 10f, 2f, 7f * unit, 0.18f + 0.3f * pulse) }
+    val unit = frame.width / AvatarWarp.ART
+    arc(base, 0f, 360f, 1.5f * unit * 2f, 0.22f)
+    arc(base * 0.90f, 0f, 360f, 1f * unit * 2f, 0.16f)
+    repeat(2) { arc(base, angle + it * 180f, 70f, 6f * unit * 2f, 0.35f + 0.6f * pulse) }
+    repeat(3) { arc(base * 0.90f, -angle * 1.4f + it * 120f, 38f, 3f * unit * 2f, 0.30f + 0.5f * pulse, Blue) }
+    repeat(36) { arc(base * 1.08f, angle * 0.4f + it * 10f, 2f, 7f * unit * 2f, 0.18f + 0.3f * pulse) }
 }
 
 private fun DrawScope.drawPedestal(frame: Rect, angle: Float, pulse: Float) {
     val center = Offset(frame.center.x, frame.bottom - frame.height * 0.01f)
-    val unit = frame.width / ART_W
+    val unit = frame.width / AvatarWarp.ART
     fun oval(scale: Float) = Rect(
         center.x - frame.width * 0.46f * scale, center.y - frame.width * 0.075f * scale,
         center.x + frame.width * 0.46f * scale, center.y + frame.width * 0.075f * scale
@@ -174,116 +302,19 @@ private fun DrawScope.drawPedestal(frame: Rect, angle: Float, pulse: Float) {
     )
     listOf(1f, 0.74f, 0.46f).forEachIndexed { index, scale ->
         val rect = oval(scale)
-        drawOval(Cyan.copy(alpha = 0.28f), rect.topLeft, rect.size, style = Stroke(1.5f * unit))
+        drawOval(Cyan.copy(alpha = 0.28f), rect.topLeft, rect.size, style = Stroke(1.5f * unit * 2f))
         val direction = if (index % 2 == 0) 1f else -1f
         drawArc(
             Ice.copy(alpha = (0.35f + 0.6f * pulse).coerceAtMost(1f)),
             angle * direction * 1.6f + index * 90f, 80f, false,
-            rect.topLeft, rect.size, style = Stroke(3.5f * unit, cap = StrokeCap.Round)
+            rect.topLeft, rect.size, style = Stroke(3.5f * unit * 2f, cap = StrokeCap.Round)
         )
     }
 }
 
-private fun DrawScope.drawFace(face: ImageBitmap, frame: Rect, time: Float, state: AvatarState, level: Float) {
-    val bob = sin(time * 1.25f) * frame.height * 0.008f
-    val breathe = 1f + 0.008f * sin(time * 1.25f + 0.8f)
-    val tilt = if (state == AvatarState.THINKING) sin(time * 1.8f) * 1.8f else sin(time * 0.55f) * 0.7f
-    val scale = frame.width / ART_W
-
-    withTransform({
-        translate(0f, bob)
-        rotate(tilt, Offset(frame.center.x, frame.bottom))
-        scale(breathe, breathe, Offset(frame.center.x, frame.bottom))
-        translate(frame.left, frame.top)
-        scale(scale, scale, Offset.Zero)
-    }) {
-        drawArtwork(face)
-        drawMouth(face, AvatarMotion.mouthOpen(time, state, level))
-        val eyes = AvatarMotion.eyeOpenness(time)
-        drawEye(Offset(221f, 362f), eyes)
-        drawEye(Offset(410f, 361f), eyes)
-    }
-
-    // Moving scanlines plus a sweep bar, clipped to face pixels by SrcAtop.
-    val spacing = 9f * scale
-    var y = frame.top - spacing + (time * spacing * 1.4f) % spacing
-    while (y < frame.bottom + spacing) {
-        drawLine(Cavity.copy(alpha = 0.22f), Offset(0f, y), Offset(size.width, y), 2f * scale, blendMode = BlendMode.SrcAtop)
-        y += spacing
-    }
-    val sweepSpeed = if (state == AvatarState.THINKING) 0.85f else 0.22f
-    val sweepY = frame.top + frame.height * ((time * sweepSpeed) % 1f)
-    val band = frame.height * 0.07f
-    drawRect(
-        Brush.verticalGradient(listOf(Color.Transparent, Ice.copy(alpha = 0.35f), Color.Transparent), sweepY - band, sweepY + band),
-        Offset(0f, sweepY - band), Size(size.width, band * 2), blendMode = BlendMode.SrcAtop
-    )
-    if (state == AvatarState.LISTENING) {
-        val flash = 0.10f + 0.07f * sin(time * 6f) + 0.05f * level
-        drawRect(Cyan.copy(alpha = flash.coerceIn(0f, 1f)), blendMode = BlendMode.SrcAtop)
-    }
-}
-
-private fun DrawScope.drawArtwork(face: ImageBitmap) {
-    // Scales any replacement artwork into the 640x840 landmark space.
-    withTransform({ scale(ART_W / face.width, ART_H / face.height, Offset.Zero) }) {
-        drawImage(face)
-    }
-}
-
-/** Drops the lower lip and chin, and fills the gap with a dark lens between the lips. */
-private fun DrawScope.drawMouth(face: ImageBitmap, open: Float) {
-    if (open <= 0f) return
-    val drop = open * 14f
-    val jaw = Path().apply {
-        moveTo(254f, 557f + drop)
-        lineTo(318f, 562f + drop)
-        lineTo(384f, 557f + drop)
-        lineTo(418f, 598f + drop)
-        lineTo(392f, 646f + drop)
-        lineTo(318f, 676f + drop)
-        lineTo(244f, 646f + drop)
-        lineTo(218f, 598f + drop)
-        close()
-    }
-    clipPath(jaw) {
-        withTransform({ translate(0f, drop) }) { drawArtwork(face) }
-    }
-    val lips = Path().apply {
-        moveTo(256f, 556f)
-        quadraticTo(318f, 556f, 382f, 556f)
-        quadraticTo(318f, 562f + drop * 2f, 256f, 556f)
-        close()
-    }
-    drawPath(lips, Cavity.copy(alpha = 0.92f))
-    drawPath(lips, Cyan.copy(alpha = 0.75f), style = Stroke(2.5f))
-}
-
-/** The artwork has closed lids; an open eye is drawn over them and shrinks away to blink. */
-private fun DrawScope.drawEye(center: Offset, open: Float) {
-    if (open < 0.05f) return
-    val halfWidth = 44f
-    val height = 15f * open
-    val corners = center.y + 2f
-    val shape = Path().apply {
-        moveTo(center.x - halfWidth, corners)
-        quadraticTo(center.x, center.y - height * 1.7f, center.x + halfWidth, corners)
-        quadraticTo(center.x, center.y + height * 1.25f, center.x - halfWidth, corners)
-        close()
-    }
-    clipPath(shape) {
-        drawPath(shape, Color(0xFF03163A))
-        drawCircle(Color(0xFF0A8CEB), 15f, center)
-        drawCircle(Color(0xFF1ECDFF), 11f, center)
-        drawCircle(Color(0xFF031E46), 5.5f, center)
-        drawCircle(Ice, 2.8f, center + Offset(-3.5f, -4.5f))
-    }
-    drawPath(shape, Color(0xFF6EEBFF).copy(alpha = 0.9f), style = Stroke(2.2f))
-}
-
 private fun DrawScope.drawParticles(frame: Rect, time: Float, state: AvatarState) {
     val speed = if (state == AvatarState.THINKING) 0.16f else 0.055f
-    val unit = frame.width / ART_W
+    val unit = frame.width / AvatarWarp.ART
     repeat(44) { i ->
         val rise = (i * 0.6180339f + time * speed * (0.6f + (i % 5) * 0.15f)) % 1f
         val angle = i * 2.3999632f + time * 0.15f
@@ -291,6 +322,6 @@ private fun DrawScope.drawParticles(frame: Rect, time: Float, state: AvatarState
         val x = frame.center.x + cos(angle) * spread
         val y = frame.bottom - rise * frame.height
         val fade = sin(rise * PI.toFloat()).coerceIn(0f, 1f)
-        drawCircle(Cyan.copy(alpha = 0.75f * fade), (1.6f + (i % 3)) * unit * 1.4f, Offset(x, y))
+        drawCircle(Cyan.copy(alpha = 0.75f * fade), (1.6f + (i % 3)) * unit * 2.8f, Offset(x, y))
     }
 }

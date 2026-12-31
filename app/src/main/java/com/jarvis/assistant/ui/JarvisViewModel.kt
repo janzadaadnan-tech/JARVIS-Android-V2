@@ -5,7 +5,10 @@ import android.widget.Toast
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.jarvis.assistant.automation.AndroidAutomationDevice
+import com.jarvis.assistant.automation.AndroidAgentPhone
 import com.jarvis.assistant.automation.AutomationExecutor
+import com.jarvis.assistant.automation.PendingAutomation
+import com.jarvis.assistant.automation.ScreenAgentLoop
 import com.jarvis.assistant.automation.MultiStepPlanner
 import com.jarvis.assistant.automation.PermissionGuide
 import com.jarvis.assistant.automation.StepAction
@@ -16,8 +19,6 @@ import com.jarvis.assistant.friday.MissionCommandParser
 import com.jarvis.assistant.friday.MissionFollowUp
 import com.jarvis.assistant.config.JarvisConfig
 import com.jarvis.assistant.control.ActionOutcome
-import com.jarvis.assistant.control.AgentAction
-import com.jarvis.assistant.control.ScreenAgentPlanner
 import com.jarvis.assistant.control.MediaTransport
 import com.jarvis.assistant.control.PhoneControlEngine
 import com.jarvis.assistant.control.JarvisControlService
@@ -988,7 +989,9 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         }
 
         // In-app automation ("open X, search Y, open the first video"): strict ordered steps.
-        val automation = MultiStepPlanner.plan(text)
+        val confirmed = PendingAutomation.take(text)
+        val automation = confirmed ?: AndroidAutomationDevice(getApplication<Application>())
+            .let { MultiStepPlanner.plan(text, it::isInstalledApp) }
         if (automation != null) {
             _uiState.update { it.copy(neuralStage = NeuralStage.RESPONDING, neuralRouteLabel = "Action engine") }
             screenAgentJob?.cancel()
@@ -998,8 +1001,13 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                 if (!device.canControlScreen && automation.steps.any { it.action != StepAction.TIMER }) {
                     PermissionGuide.open(context, PermissionGuide.ACCESSIBILITY)
                 }
-                val report = AutomationExecutor(device).run(automation)
+                val report = AutomationExecutor(device, confirmedFirst = confirmed != null).run(automation)
+                report.pending?.let { PendingAutomation.hold(it) }
                 appendAssistantReply(report.text, isError = !report.success)
+                if (report.stuck && device.canControlScreen) {
+                    val result = ScreenAgentLoop(AndroidAgentPhone(context)).run(text, report.lines)
+                    if (!result.chat) appendAssistantReply(result.message, isError = !result.success)
+                }
             }
             return
         }
@@ -1064,67 +1072,13 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     /**
-     * Reads the screen, asks the AI for one step, runs it, checks the result, and repeats.
-     * Returns false when the AI says the message is only conversation. Stops at a sensitive step,
-     * after repeated failures, at [ScreenAgentPlanner.MAX_STEPS], or when the user says "jarvis stop".
+     * Observe -> plan -> act on the current screen. Returns false when the AI says the message is only
+     * conversation, so the normal chat path answers it.
      */
     private suspend fun runScreenAgent(goal: String): Boolean {
-        val workerUrl = _uiState.value.settings.workerUrl
-        var lastResult: String? = null
-        var failures = 0
-        for (step in 1..ScreenAgentPlanner.MAX_STEPS) {
-            val screen = JarvisControlService.readVisibleScreen()
-            val prompt = ScreenAgentPlanner.prompt(goal, screen, lastResult, step)
-            val reply = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                apiClient.sendChat(workerUrl, listOf(ChatMessage(role = ChatRole.USER, content = prompt)))
-            }
-            val text = when (reply) {
-                is ApiResult.Success -> reply.reply
-                is ApiResult.Error -> {
-                    appendAssistantReply(reply.message, isError = true)
-                    return true
-                }
-            }
-            val action = ScreenAgentPlanner.parse(text)
-            if (action is AgentAction.Chat) {
-                // Only a first-step "chat" means conversation; later it means the task is finished.
-                if (step == 1) return false
-                appendAssistantReply("Done.")
-                return true
-            }
-            ScreenAgentPlanner.sensitiveReason(action)?.let { reason ->
-                appendAssistantReply(
-                    "I stopped before this step because $reason. Please do that step yourself.",
-                    isError = true
-                )
-                return true
-            }
-            val outcome: ActionOutcome = when (action) {
-                is AgentAction.Tap -> JarvisControlService.verifiedClick(action.label)
-                is AgentAction.Type -> JarvisControlService.verifiedType(action.text)
-                is AgentAction.Navigate -> JarvisControlService.verifiedNavigate(action.action)
-                is AgentAction.OpenApp -> phoneControl.launchAppByQuery(action.name).toOutcome()
-                is AgentAction.Done -> {
-                    appendAssistantReply(action.message)
-                    return true
-                }
-                is AgentAction.Chat -> return false
-                is AgentAction.Unknown -> {
-                    appendAssistantReply("I couldn't read the next step from the AI. Stopping here.", isError = true)
-                    return true
-                }
-            }
-            when (outcome) {
-                is ActionOutcome.Verified -> { lastResult = "OK: ${outcome.message}"; failures = 0 }
-                is ActionOutcome.Unverified -> { lastResult = "UNCLEAR: ${outcome.message}"; failures++ }
-                is ActionOutcome.Failed -> { lastResult = "FAILED: ${outcome.message}"; failures++ }
-            }
-            if (failures >= ScreenAgentPlanner.MAX_CONSECUTIVE_FAILURES) {
-                appendAssistantReply("I couldn't finish this. Last result: ${lastResult.orEmpty()}", isError = true)
-                return true
-            }
-        }
-        appendAssistantReply("I stopped after ${ScreenAgentPlanner.MAX_STEPS} steps without finishing.", isError = true)
+        val result = ScreenAgentLoop(AndroidAgentPhone(getApplication<Application>())).run(goal)
+        if (result.chat) return false
+        appendAssistantReply(result.message, isError = !result.success)
         return true
     }
 

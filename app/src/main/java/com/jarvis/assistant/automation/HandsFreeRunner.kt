@@ -41,7 +41,8 @@ object HandsFreeRunner {
         // Android only lets a hidden app open other apps with one of these two.
         val canLaunch = JarvisControlService.isEnabled || Settings.canDrawOverlays(app)
 
-        val plan = MultiStepPlanner.plan(command)
+        val confirmed = PendingAutomation.take(command)
+        val plan = confirmed ?: AndroidAutomationDevice(app).let { MultiStepPlanner.plan(command, it::isInstalledApp) }
         if (plan != null) {
             job?.cancel()
             job = scope.launch {
@@ -50,7 +51,17 @@ object HandsFreeRunner {
                 if (needsScreen && !device.canControlScreen) {
                     PermissionGuide.open(app, PermissionGuide.ACCESSIBILITY)
                 }
-                val report = AutomationExecutor(device).run(plan)
+                val report = AutomationExecutor(device, confirmedFirst = confirmed != null).run(plan)
+                report.pending?.let { PendingAutomation.hold(it) }
+                if (report.stuck && device.canControlScreen) {
+                    // Let the screen agent finish from where the fixed steps stopped.
+                    val result = ScreenAgentLoop(AndroidAgentPhone(app)).run(command, report.lines)
+                    if (!result.chat) {
+                        status(result.message)
+                        say(app, result.message)
+                        return@launch
+                    }
+                }
                 status(report.lines.lastOrNull().orEmpty())
                 say(app, report.spoken)
             }
@@ -59,6 +70,19 @@ object HandsFreeRunner {
 
         val commands = CommandPlanner.plan(command)?.map { it.command }
             ?: listOf(NaturalCommandParser.parse(command))
+        // Unknown phone actions go to the screen agent without opening the chat.
+        if (commands.singleOrNull() is ParsedCommand.None && JarvisControlService.isEnabled &&
+            looksLikePhoneAction(command)
+        ) {
+            job?.cancel()
+            job = scope.launch {
+                val result = ScreenAgentLoop(AndroidAgentPhone(app)).run(command)
+                val reply = if (result.chat) "Open JARVIS to chat about that." else result.message
+                status(reply)
+                say(app, reply)
+            }
+            return true
+        }
         if (commands.any { !runsHeadless(it) }) return false
         if (!canLaunch && commands.any { it is ParsedCommand.OpenApp || it is ParsedCommand.PlayOnYouTube }) return false
 
@@ -83,6 +107,13 @@ object HandsFreeRunner {
         }
         return true
     }
+
+    /** Questions and conversation are left to the chat; only clear action words start the agent. */
+    internal fun looksLikePhoneAction(text: String): Boolean =
+        !Regex("""\b(?:kya|kyun|kaise|kaisay|kab|kahan|kon|kaun|what|why|how|who|when|where|batao|tell)\b|کیا|کیوں|क्या|क्यों""", RegexOption.IGNORE_CASE)
+            .containsMatchIn(text) &&
+            Regex("""\b(?:kholo|khol|open|tap|click|dabao|press|type|likho|scroll|swipe|search|dhoondo|play|chalao|lagao|select|choose|enable|disable|bhejo|send|like|subscribe|follow|share|comment|reply|download)\b|کھولو|چلاؤ|دباؤ|खोलो|चलाओ|दबाओ""", RegexOption.IGNORE_CASE)
+                .containsMatchIn(text)
 
     internal fun runsHeadless(command: ParsedCommand): Boolean = when (command) {
         is ParsedCommand.OpenApp,

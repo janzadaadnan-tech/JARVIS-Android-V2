@@ -5,7 +5,13 @@ import org.json.JSONObject
 
 enum class StepAction {
     OPEN_APP, SEARCH, TYPE, CLICK, CLICK_RESULT, SCROLL_DOWN, SCROLL_UP,
-    SEEK_FORWARD, SEEK_BACKWARD, PLAY_PAUSE, BACK, HOME, TIMER
+    SEEK_FORWARD, SEEK_BACKWARD, PLAY_PAUSE, BACK, HOME, TIMER,
+    /** [AutomationStep.target] is a [ButtonIntent] name. */
+    BUTTON, SWIPE_LEFT, SWIPE_RIGHT, LONG_PRESS,
+    /** A settings switch: target "wifi", "bluetooth" or "dnd"; amount 1 turns it on, 0 off. */
+    TOGGLE,
+    /** A phone control the existing command parser runs; target is the spoken clause. */
+    DEVICE
 }
 
 /**
@@ -27,6 +33,12 @@ data class AutomationStep(val action: StepAction, val target: String = "", val a
         StepAction.BACK -> "Go back"
         StepAction.HOME -> "Go home"
         StepAction.TIMER -> "Timer for $amount seconds"
+        StepAction.BUTTON -> "Tap ${target.lowercase()}"
+        StepAction.SWIPE_LEFT -> "Swipe left"
+        StepAction.SWIPE_RIGHT -> "Swipe right"
+        StepAction.LONG_PRESS -> "Long press \"$target\""
+        StepAction.TOGGLE -> "Turn $target ${if (amount == 1) "on" else "off"}"
+        StepAction.DEVICE -> target
     }
 }
 
