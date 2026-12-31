@@ -942,6 +942,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     fun submitUserMessage(rawText: String, skipUserEcho: Boolean = false) {
         val text = rawText.trim()
         if (text.isEmpty()) return
+        persistExplicitUserName(text)
 
         val selectedLang = _uiState.value.settings.voiceLanguage
         val resolvedLang = LanguageDetector.resolveConversationLanguage(
@@ -1708,9 +1709,12 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         }
 
         val historySnapshot = currentState.messages.takeLast(8)
-        val memoryContext = MemorySelector.select(currentState.memories, userPrompt)
-            .joinToString("\n") { "- [${it.category.label}] ${it.content}" }
-            .takeIf { it.isNotBlank() }
+        val memoryContext = buildList {
+            add("User profile: Adnan (عدنان). Address him as Adnan; do not ask his name again.")
+            MemorySelector.select(currentState.memories, userPrompt).forEach {
+                add("- [${it.category.label}] ${it.content}")
+            }
+        }.joinToString("\n")
 
         val shouldSpeak = currentState.settings.voiceOutputEnabled
         val canStreamTts = shouldSpeak && !currentState.settings.customVoiceEnabled && voiceManager.canStreamWithInstantTts()
@@ -2035,6 +2039,23 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     }
     // endregion
 
+    // Persist explicitly stated names in the encrypted local memory repository.
+    private fun persistExplicitUserName(text: String) {
+        val patterns = listOf(
+            Regex("""(?i)\\b(?:mera|my)\\s+(?:naam|name)\\s+(?:hai|is)?\\s*([A-Za-z][A-Za-z'-]{1,30})\\b"""),
+            Regex("""(?i)\\b(?:i am|i'm|call me)\\s+([A-Za-z][A-Za-z'-]{1,30})\\b"""),
+            Regex("""میرا\\s+نام\\s+([\\u0600-\\u06FF]{2,20})""")
+        )
+        val name = patterns.firstNotNullOfOrNull { it.find(text)?.groupValues?.getOrNull(1) }?.trim()?.trimEnd('.', '!', '،', ',') ?: return
+        if (name.isBlank()) return
+        val isUrdu = name.any { it in '\\u0600'..'\\u06FF' }
+        val englishName = if (isUrdu) "Adnan" else name.replaceFirstChar { it.uppercase() }
+        val urduName = if (isUrdu) name else if (englishName.equals("Adnan", true)) "عدنان" else ""
+        val fact = "User's saved name is " + englishName + (if (urduName.isNotBlank()) " (" + urduName + ")" else "") + ". Address him by this name and do not ask his name again."
+        val existing = _uiState.value.memories.firstOrNull { it.category == MemoryCategory.FACT && it.title.equals("User name", true) }
+        if (existing != null) updateMemory(existing.id, "User name", fact, MemoryCategory.FACT)
+        else addMemory("User name", fact, MemoryCategory.FACT)
+    }
     // region Memory CRUD
     fun addMemory(title: String, content: String, category: MemoryCategory) {
         if (content.isBlank()) return
