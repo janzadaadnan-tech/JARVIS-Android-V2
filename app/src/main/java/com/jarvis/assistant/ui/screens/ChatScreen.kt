@@ -170,7 +170,7 @@ fun ChatScreen(
     }
 
     // Offset for top hero items inside the unified LazyColumn
-    val topHeroItemCount = if (!isImeVisible) 2 else 0
+    val topHeroItemCount = if (!isImeVisible && state.messages.isEmpty()) 2 else 0
     LaunchedEffect(state.messages.size, isImeVisible) {
         if (state.messages.isNotEmpty()) {
             val targetIndex = topHeroItemCount + state.messages.lastIndex
@@ -530,7 +530,7 @@ fun ChatScreen(
                 .fillMaxWidth()
                 .testTag("assistant_scroll_list")
         ) {
-            if (!isImeVisible) {
+            if (!isImeVisible && state.messages.isEmpty()) {
                 item(key = "telemetry_strip") {
                     HudTelemetryStrip(
                         state = state,
