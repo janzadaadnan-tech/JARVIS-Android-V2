@@ -177,6 +177,9 @@
             android:exported="true"
             android:multiprocess="false"
             android:permission="android.permission.INTERACT_ACROSS_USERS_FULL">
+            <meta-data
+                android:name="moe.shizuku.client.V3_SUPPORT"
+                android:value="true" />
             <intent-filter>
                 <action android:name="rikka.shizuku.intent.action.REQUEST_PERMISSION" />
             </intent-filter>

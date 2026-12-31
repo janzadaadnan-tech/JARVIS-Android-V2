@@ -47,8 +47,9 @@ object ShizukuActionEngine {
 
     suspend fun typeText(text: String, submit: Boolean = false): String {
         require(text.isNotBlank()) { "Tell me what to type." }
-        val escaped = text.replace("%", "%25").replace(" ", "%s").replace("'", "\\'")
-        run("input text '$escaped'").getOrThrow()
+        val escaped = text.replace("%", "%25").replace(" ", "%s")
+        val quoted = "'" + escaped.replace("'", "'\\\\''") + "'"
+        run("input text $quoted").getOrThrow()
         if (submit) run("input keyevent 66").getOrThrow()
         return if (submit) "Typed and submitted the text." else "Typed the text."
     }
