@@ -25,7 +25,10 @@ object AppLaunchResolver {
 
     /** Spoken name with filler words removed and common aliases applied. */
     fun canonical(rawQuery: String): String {
-        val trimmed = rawQuery.trim().trimEnd('.', '?', '!', ',', '،', '।').replace(filler, "").trim()
+        val spoken = rawQuery.trim().trimEnd('.', '?', '!', ',', '،', '।').trim()
+        // Check the alias first: in "واٹس ایپ" the last word is part of the name, not the word "app".
+        aliases[spoken.lowercase(Locale.ROOT)]?.let { return it }
+        val trimmed = spoken.replace(filler, "").trim()
         return aliases[trimmed.lowercase(Locale.ROOT)] ?: trimmed
     }
 
