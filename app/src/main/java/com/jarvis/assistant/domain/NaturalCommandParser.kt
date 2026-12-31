@@ -280,7 +280,7 @@ object NaturalCommandParser {
                 val query = match.groupValues[1].trim()
                 if (query.isNotBlank()) return ParsedCommand.SearchInCurrentApp(query)
             }
-        Regex("""^(?:search|find|dhoondo|dhundo)\\s+(?:for\\s+)?(.+)$""", RegexOption.IGNORE_CASE)
+        Regex("""^(?:search|find|dhoondo|dhundo)\s+(?:for\s+)?(.+)$""", RegexOption.IGNORE_CASE)
             .find(cleaned)?.let { match ->
                 val query = match.groupValues[1].trim()
                 if (query.isNotBlank()) return ParsedCommand.SearchInCurrentApp(query)
