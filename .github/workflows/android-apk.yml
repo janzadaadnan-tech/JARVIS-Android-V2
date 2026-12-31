@@ -18,7 +18,7 @@ on:
       - 'v*'
 
 permissions:
-  contents: read
+  contents: write
   actions: write
 
 jobs:
@@ -255,17 +255,28 @@ jobs:
               gh api --method DELETE "repos/$REPO/actions/artifacts/$ARTIFACT_ID" >/dev/null
               echo "Pruned old APK artifact $ARTIFACT_ID"
             fi
-          done
+          done || true
 
-      - name: Upload APK to GitHub Actions Artifacts
-        uses: actions/upload-artifact@v4
-        with:
-          name: JARVIS-Android-V2-${{ steps.version.outputs.tag }}
-          path: |
-            ${{ steps.apk.outputs.file }}
-            ${{ steps.apk.outputs.file }}.sha256
-          if-no-files-found: error
-          retention-days: 30
+      - name: Upload APK to GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          TAG="${{ steps.version.outputs.tag }}"
+          NAME="${{ steps.version.outputs.name }}"
+          CODE="${{ steps.version.outputs.code }}"
+          FILE="${{ steps.apk.outputs.file }}"
+          SHA="${{ steps.apk.outputs.sha256 }}"
+
+          NOTES=$(printf "JARVIS Android Release\n\nversionName: %s\nversionCode: %s\nsha256: %s\n" "$NAME" "$CODE" "$SHA")
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release edit "$TAG" --title "JARVIS $TAG" --notes "$NOTES"
+            gh release upload "$TAG" "$FILE" "${FILE}.sha256" --clobber
+          else
+            gh release create "$TAG" "$FILE" "${FILE}.sha256" --title "JARVIS $TAG" --notes "$NOTES"
+          fi
+          echo "Uploaded $FILE to GitHub Release $TAG"
 
       - name: Cleanup temporary keystore
         if: always()
