@@ -52,6 +52,13 @@ class NaturalCommandParserTest {
     }
 
     @Test
+    fun `parses combined app launch and search commands`() {
+        val command = NaturalCommandParser.parse("TikTok kholo aur cartoon search karo")
+        assertTrue(command is ParsedCommand.OpenAndSearch)
+        assertEquals("TikTok", (command as ParsedCommand.OpenAndSearch).appQuery)
+        assertEquals("cartoon", command.query)
+    }
+    @Test
     fun `parses settings and device shortcuts`() {
         assertEquals(
             ParsedCommand.OpenSetting(SystemSettingType.BLUETOOTH),
