@@ -358,7 +358,7 @@ fun ChatScreen(
         // Pinned AI Core: the face card stays outside the scrolling message history.
         
         val heroMaxHeight = (LocalConfiguration.current.screenHeightDp.dp * 0.40f).coerceIn(220.dp, 320.dp)
-        val avatarStageHeight = (heroMaxHeight - 132.dp).coerceIn(108.dp, 150.dp)
+        val avatarStageHeight = (heroMaxHeight - 142.dp).coerceIn(96.dp, 150.dp)
             Box(modifier = Modifier.fillMaxWidth().heightIn(max = heroMaxHeight)) {
                 HoloCard(
                 cornerLength = 18.dp,
