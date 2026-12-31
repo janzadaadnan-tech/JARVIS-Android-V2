@@ -1,7 +1,6 @@
 package com.jarvis.assistant.control
 
 import android.app.Activity
-import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -77,31 +76,13 @@ object ShizukuBridge {
     }
 
     /**
-     * Lazy entry point, called only from a user tap on the JARVIS Setup card.
-     * The ShizukuProvider is declared disabled in the manifest, so nothing Shizuku-related
-     * runs at app start. Enabling it here makes the provider reachable.
-     *
-     * Shizuku delivers its binder through this provider only when the Shizuku server starts
-     * (it sends the binder to packages that have an enabled provider at that moment). So after
-     * the first enable the user must Stop and Start the Shizuku service once; the card says so.
+     * Called only from a user tap on the JARVIS Setup card, never at app start.
+     * Registers the binder listeners. addBinderReceivedListenerSticky also delivers a binder
+     * that arrived before registration. Every Shizuku call inside register() is wrapped in runCatching.
      */
     fun activateOnDemand(context: Context) {
-        runCatching {
-            context.packageManager.setComponentEnabledSetting(
-                ComponentName(context.packageName, "rikka.shizuku.ShizukuProvider"),
-                PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
-                PackageManager.DONT_KILL_APP
-            )
-        }
         register()
     }
-
-    /** True once the provider has been enabled by [activateOnDemand] (persists across launches). */
-    fun providerEnabled(context: Context): Boolean = runCatching {
-        context.packageManager.getComponentEnabledSetting(
-            ComponentName(context.packageName, "rikka.shizuku.ShizukuProvider")
-        ) == PackageManager.COMPONENT_ENABLED_STATE_ENABLED
-    }.getOrDefault(false)
 
     fun openShizukuApp(context: Context): Boolean {
         val intent = context.packageManager.getLaunchIntentForPackage("moe.shizuku.privileged.api") ?: return false
