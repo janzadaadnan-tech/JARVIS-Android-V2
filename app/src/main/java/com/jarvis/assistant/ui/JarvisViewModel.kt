@@ -22,6 +22,8 @@ import com.jarvis.assistant.control.ActionOutcome
 import com.jarvis.assistant.control.MediaTransport
 import com.jarvis.assistant.control.PhoneControlEngine
 import com.jarvis.assistant.control.JarvisControlService
+import com.jarvis.assistant.control.ShizukuBridge
+import com.jarvis.assistant.control.ShizukuActionEngine
 import com.jarvis.assistant.data.model.AppSettings
 import com.jarvis.assistant.data.model.AssistantStatus
 import com.jarvis.assistant.data.model.ChatMessage
@@ -648,16 +650,34 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     /** Message text is spoken only; it is not stored in chat history or sent to the AI. */
+    private fun shizukuShellAvailable(): Boolean =
+        ShizukuBridge.status.value == ShizukuBridge.Status.CONNECTED_ADB ||
+            ShizukuBridge.status.value == ShizukuBridge.Status.CONNECTED_ROOT
+
+    private suspend fun withScreenActionFallback(
+        accessibility: suspend () -> ActionOutcome,
+        shizuku: suspend () -> String
+    ) {
+        val result = accessibility()
+        if (result is ActionOutcome.Failed && shizukuShellAvailable()) {
+            val shellResult = runCatching { shizuku() }
+            appendAssistantReply(
+                shellResult.getOrElse { it.message ?: "Shizuku action failed." },
+                isError = shellResult.isFailure
+            )
+        } else {
+            appendActionOutcome(result)
+        }
+    }
+
     private suspend fun navigatePhone(action: NavigationAction) {
-        when (val outcome = JarvisControlService.verifiedNavigate(action)) {
-            is ActionOutcome.Verified -> appendAssistantReply(outcome.message)
-            is ActionOutcome.Unverified -> appendAssistantReply(outcome.message)
-            is ActionOutcome.Failed -> if (JarvisControlService.isEnabled) {
-                appendAssistantReply(outcome.message, isError = true)
-            } else {
-                appendAssistantReply("Pehle Accessibility mein JARVIS ko on karein, phir dobara kahein.")
-                JarvisControlService.openSettings(getApplication())
-            }
+        withScreenActionFallback(
+            accessibility = { JarvisControlService.verifiedNavigate(action) },
+            shizuku = { ShizukuActionEngine.navigate(action) }
+        )
+        if (!JarvisControlService.isEnabled && !shizukuShellAvailable()) {
+            appendAssistantReply("Enable JARVIS Accessibility or grant Shizuku permission to control other apps.")
+            JarvisControlService.openSettings(getApplication())
         }
     }
 
@@ -714,11 +734,11 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                 }
             }
             is ParsedCommand.Navigate -> navigatePhone(command.action)
-            is ParsedCommand.TapOnScreen -> appendActionOutcome(JarvisControlService.verifiedClick(command.label))
-            is ParsedCommand.LongPressOnScreen -> appendActionOutcome(JarvisControlService.verifiedLongPress(command.label))
+            is ParsedCommand.TapOnScreen -> withScreenActionFallback({ JarvisControlService.verifiedClick(command.label) }, { ShizukuActionEngine.tapText(command.label) })
+            is ParsedCommand.LongPressOnScreen -> withScreenActionFallback({ JarvisControlService.verifiedLongPress(command.label) }, { ShizukuActionEngine.longPressText(command.label) })
             is ParsedCommand.DragOnScreen -> appendActionOutcome(JarvisControlService.verifiedDrag(command.fromX, command.fromY, command.toX, command.toY))
-            is ParsedCommand.TypeOnScreen -> appendActionOutcome(JarvisControlService.verifiedType(command.text))
-            is ParsedCommand.SearchInCurrentApp -> appendActionOutcome(JarvisControlService.verifiedType(command.query))
+            is ParsedCommand.TypeOnScreen -> withScreenActionFallback({ JarvisControlService.verifiedType(command.text) }, { ShizukuActionEngine.typeText(command.text) })
+            is ParsedCommand.SearchInCurrentApp -> withScreenActionFallback({ JarvisControlService.verifiedType(command.query) }, { ShizukuActionEngine.searchCurrentApp(command.query) })
             else -> handleParsedCommand(command)
         }
     }
