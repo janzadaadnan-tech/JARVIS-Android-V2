@@ -150,14 +150,6 @@
         android:theme="@style/Theme.JARVIS"
         android:usesCleartextTraffic="false">
 
-        <!-- Run before ShizukuProvider so failures during provider startup are captured. -->
-        <provider
-            android:name=".diagnostics.EarlyCrashProvider"
-            android:authorities="${applicationId}.earlycrash"
-            android:enabled="true"
-            android:exported="false"
-            android:initOrder="1000" />
-
         <activity
             android:name=".MainActivity"
             android:exported="true"
@@ -179,21 +171,6 @@
 
         </activity>
 
-        <provider
-            android:name="rikka.shizuku.ShizukuProvider"
-            android:authorities="${applicationId}.shizuku"
-            android:enabled="true"
-            android:exported="true"
-            android:multiprocess="false"
-            android:permission="android.permission.INTERACT_ACROSS_USERS_FULL">
-            <meta-data
-                android:name="moe.shizuku.client.V3_SUPPORT"
-                android:value="true" />
-            <intent-filter>
-                <action android:name="rikka.shizuku.intent.action.REQUEST_PERMISSION" />
-            </intent-filter>
-        </provider>
-
         <!-- Visible foreground service for user-controlled continuous listening -->
         <service
             android:name=".voice.ContinuousListeningService"
@@ -209,20 +186,6 @@
             <intent-filter>
                 <action android:name="android.service.notification.NotificationListenerService" />
             </intent-filter>
-        </service>
-
-        <!-- Optional: voice "back / home / scroll", only after the user enables it under Accessibility -->
-        <service
-            android:name=".control.JarvisControlService"
-            android:exported="true"
-            android:label="@string/app_name"
-            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
-            <intent-filter>
-                <action android:name="android.accessibilityservice.AccessibilityService" />
-            </intent-filter>
-            <meta-data
-                android:name="android.accessibilityservice"
-                android:resource="@xml/jarvis_control_service" />
         </service>
 
         <!-- Ephemeral foreground service for single-frame, explicit-consent Screen Understanding (Android 14+) -->

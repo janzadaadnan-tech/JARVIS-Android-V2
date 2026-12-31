@@ -150,12 +150,10 @@ class MainActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
-        ShizukuBridge.register()
         AppForegroundTracker.setForeground(true)
     }
 
     override fun onStop() {
-        ShizukuBridge.unregister()
         AppForegroundTracker.setForeground(false)
         super.onStop()
     }
