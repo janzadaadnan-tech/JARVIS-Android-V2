@@ -943,7 +943,6 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         val text = rawText.trim()
         if (text.isEmpty()) return
         rememberNameIfExplicit(text)
-        persistExplicitUserName(text)
 
         val selectedLang = _uiState.value.settings.voiceLanguage
         val resolvedLang = LanguageDetector.resolveConversationLanguage(
@@ -2041,28 +2040,12 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     // endregion
 
     // Persist explicitly stated names in the encrypted local memory repository.
-    private fun persistExplicitUserName(text: String) {
-        val patterns = listOf(
-            Regex("""(?i)\\b(?:mera|my)\\s+(?:naam|name)\\s+(?:hai|is)?\\s*([A-Za-z][A-Za-z'-]{1,30})\\b"""),
-            Regex("""(?i)\\b(?:i am|i'm|call me)\\s+([A-Za-z][A-Za-z'-]{1,30})\\b"""),
-            Regex("""میرا\\s+نام\\s+([\\u0600-\\u06FF]{2,20})""")
-        )
-        val name = patterns.firstNotNullOfOrNull { it.find(text)?.groupValues?.getOrNull(1) }?.trim()?.trimEnd('.', '!', '،', ',') ?: return
-        if (name.isBlank()) return
-        val isUrdu = name.any { it in '\\u0600'..'\\u06FF' }
-        val englishName = if (isUrdu) "Adnan" else name.replaceFirstChar { it.uppercase() }
-        val urduName = if (isUrdu) name else if (englishName.equals("Adnan", true)) "عدنان" else ""
-        val fact = "User's saved name is " + englishName + (if (urduName.isNotBlank()) " (" + urduName + ")" else "") + ". Address him by this name and do not ask his name again."
-        val existing = _uiState.value.memories.firstOrNull { it.category == MemoryCategory.FACT && it.title.equals("User name", true) }
-        if (existing != null) updateMemory(existing.id, "User name", fact, MemoryCategory.FACT)
-        else addMemory("User name", fact, MemoryCategory.FACT)
-    }
     private fun rememberNameIfExplicit(text: String) {
         val roman = Regex("(?i)(?:mera naam|my name is|my name)\\s+(?:hai\\s+)?([A-Za-z]{2,30})").find(text)?.groupValues?.get(1)
         val urdu = Regex("میرا نام ([ء-ے]{2,20})").find(text)?.groupValues?.get(1)
         val rawName = roman ?: urdu ?: return
         val name = rawName.trim().replaceFirstChar { it.uppercase() }
-        val savedName = if (urdu != null) "Adnan (عدنان)" else if (name.equals("Adnan", true)) "Adnan (عدنان)" else name
+        val savedName = if (urdu != null || name.equals("Adnan", true)) "Adnan (عدنان)" else name
         val fact = "User's saved name is " + savedName + ". Address the user by this name across sessions."
         val existing = _uiState.value.memories.firstOrNull { it.category == MemoryCategory.FACT && it.title == "User name" }
         if (existing == null) addMemory("User name", fact, MemoryCategory.FACT)
