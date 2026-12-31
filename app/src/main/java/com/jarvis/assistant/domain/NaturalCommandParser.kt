@@ -263,19 +263,19 @@ object NaturalCommandParser {
         if (text.isEmpty()) return ParsedCommand.None
 
         // Launch an app and search inside it as one ordered voice action.
-        Regex("""^(?:open|launch|start)\\s+(.+?)\\s+(?:and|aur)\\s+(?:search|find)\\s+(?:for\\s+)?(.+)$""", RegexOption.IGNORE_CASE)
+        Regex("""^(?:open|launch|start)\s+(.+?)\s+(?:and|aur)\s+(?:search|find)\s+(?:for\s+)?(.+)$""", RegexOption.IGNORE_CASE)
             .find(cleaned)?.let { match ->
                 val app = normalizeAppTarget(match.groupValues[1])
                 val query = match.groupValues[2].trim()
                 if (isLikelyAppQuery(app) && query.isNotBlank()) return ParsedCommand.OpenAndSearch(app, query)
             }
-        Regex("""^(.+?)\\s+(?:kholo|khol\\s+do|open\\s+karo)\\s+(?:aur|and)\\s+(.+?)\\s+search\\s+(?:karo|kar\\s+do)$""", RegexOption.IGNORE_CASE)
+        Regex("""^(.+?)\s+(?:kholo|khol\s+do|open\s+karo)\s+(?:aur|and)\s+(.+?)\s+search\s+(?:karo|kar\s+do)$""", RegexOption.IGNORE_CASE)
             .find(cleaned)?.let { match ->
                 val app = normalizeAppTarget(match.groupValues[1])
                 val query = match.groupValues[2].trim()
                 if (isLikelyAppQuery(app) && query.isNotBlank()) return ParsedCommand.OpenAndSearch(app, query)
             }
-        Regex("""^(.+?)\\s+(?:search|dhoondo|dhundo)\\s+(?:karo|kar\\s+do)$""", RegexOption.IGNORE_CASE)
+        Regex("""^(.+?)\s+(?:search|dhoondo|dhundo)\s+(?:karo|kar\s+do)$""", RegexOption.IGNORE_CASE)
             .find(cleaned)?.let { match ->
                 val query = match.groupValues[1].trim()
                 if (query.isNotBlank()) return ParsedCommand.SearchInCurrentApp(query)
