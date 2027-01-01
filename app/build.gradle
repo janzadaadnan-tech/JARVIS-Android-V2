@@ -21,8 +21,8 @@ android {
         applicationId 'com.jarvis.assistant'
         minSdk 24
         targetSdk 35
-        versionCode project.hasProperty('jarvisVersionCode') ? project.property('jarvisVersionCode').toInteger() : 19
-        versionName project.hasProperty('jarvisVersionName') ? project.property('jarvisVersionName').toString() : '3.5'
+        versionCode project.hasProperty('jarvisVersionCode') ? project.property('jarvisVersionCode').toInteger() : 20
+        versionName project.hasProperty('jarvisVersionName') ? project.property('jarvisVersionName').toString() : '3.6'
 
         buildConfigField "String", "JARVIS_WORKER_URL", "\"https://jarvis-ai-backend.jarvisbackend.workers.dev\""
     }

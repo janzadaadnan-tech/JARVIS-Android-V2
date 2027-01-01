@@ -2,7 +2,7 @@ package com.jarvis.assistant.vision.hand
 
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.PI
-import kotlin.math.sin
+import kotlin.math.sin\nimport kotlin.math.cos
 
 import android.Manifest
 import android.content.pm.PackageManager
@@ -327,7 +327,7 @@ private fun DrawScope.drawOverlay(
         return Offset(x, y)
     }
 
-    if (session.mode == VisionMode.SMOKE) {
+    if (session.mode == VisionMode.HOLOGRAM) {\n        drawHologram(session, nativePaint)\n        drawHud(session, nativePaint)\n        return\n    }\n\n    if (session.mode == VisionMode.SMOKE) {
         for (slot in 0..1) drawSmoke(session.trailOf(slot)) { p -> at(p) }
     }
 
@@ -418,7 +418,7 @@ private fun DrawScope.drawXray(hand: HandSample, at: (HandPoint) -> Offset) {
     hand.points.forEach { p -> drawCircle(Color(0xFF7FFFD4), radius = 8f, center = at(p), style = Stroke(width = 2f)) }
 }
 
-private fun DrawScope.drawHud(session: VisionSession, nativePaint: AndroidPaint) {
+private fun DrawScope.drawHologram(session: VisionSession, nativePaint: AndroidPaint) {\n    val c = Offset(size.width * 0.5f, size.height * 0.46f)\n    val radius = min(size.width, size.height) * 0.19f * session.hologramScale\n    drawCircle(Color(0x2200BFFF), radius * 1.38f, c)\n    drawCircle(Color(0x4400E5FF), radius * 1.12f, c)\n    drawCircle(Color(0xFF00D9FF), radius, c, style = Stroke(3.5f))\n    drawCircle(Color(0x8899F6FF), radius * 0.78f, c, style = Stroke(1.5f))\n    val yaw = Math.toRadians(session.hologramYaw.toDouble()).toFloat()\n    val pitch = Math.toRadians(session.hologramPitch.toDouble()).toFloat()\n    for (i in 0..2) {\n        val angle = yaw + i * (PI.toFloat() / 3f)\n        val path = Path()\n        for (step in 0..80) {\n            val t = step / 80f * 2f * PI.toFloat()\n            val x = c.x + radius * cos(t) * cos(angle)\n            val y = c.y + radius * sin(t) * cos(pitch)\n            if (step == 0) path.moveTo(x, y) else path.lineTo(x, y)\n        }\n        drawPath(path, Color(0xAA55EFFF), style = Stroke(2f))\n    }\n    drawCircle(Color.White, 4f, Offset(c.x - radius * 0.25f, c.y - radius * 0.2f))\n    drawCircle(Color(0xFF00E5FF), 7f, c)\n    val status = if (session.hologramGrabbed) "GRABBED / TRACKING" else "OPEN PALM / RELEASE"\n    nativePaint.color = android.graphics.Color.CYAN\n    nativePaint.textSize = 26f\n    drawContext.canvas.nativeCanvas.drawText("HOLOGRAM CORE  •  $status", 22f, size.height * 0.16f, nativePaint)\n    drawContext.canvas.nativeCanvas.drawText("ROT ${session.hologramYaw.toInt()}°  TILT ${session.hologramPitch.toInt()}°  ZOOM ${"%.2f".format(session.hologramScale)}x", 22f, size.height * 0.20f, nativePaint)\n    drawRect(Color(0x9900182A), Offset(14f, size.height * 0.82f), androidx.compose.ui.geometry.Size(size.width - 28f, 62f))\n    drawContext.canvas.nativeCanvas.drawText("PINCH: GRAB   •   TWO HANDS: ZOOM   •   OPEN PALM: RELEASE", 26f, size.height * 0.87f, nativePaint)\n}\n\nprivate fun DrawScope.drawHud(session: VisionSession, nativePaint: AndroidPaint) {
     val first = session.hands.firstOrNull()
     val lines = buildList {
         add("hands ${session.hands.size} | points ${session.hands.sumOf { it.points.size }}")
