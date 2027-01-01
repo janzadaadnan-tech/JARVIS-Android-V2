@@ -6,12 +6,17 @@ import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import com.jarvis.assistant.control.JarvisControlService
 import com.jarvis.assistant.network.BrainClient
+import com.jarvis.assistant.network.JarvisApiClient
+import com.jarvis.assistant.network.ApiResult
+import com.jarvis.assistant.mood.MoodEngine
+import com.jarvis.assistant.persona.PersonaEngine
 import com.jarvis.assistant.data.repository.JarvisRepository
 import com.jarvis.assistant.data.model.ChatMessage
 import com.jarvis.assistant.data.model.ChatRole
 import com.jarvis.assistant.data.model.ConversationSession
 import com.jarvis.assistant.control.SequentialActionExecutor
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CancellationException
 import java.util.UUID
 import com.jarvis.assistant.control.PhoneControlEngine
 import com.jarvis.assistant.data.model.PhoneActionResult
@@ -39,25 +44,29 @@ object HandsFreeRunner {
     fun handle(context: Context, command: String, status: (String) -> Unit): Boolean {
         val app = context.applicationContext
         if (NaturalCommandParser.parse(command) is ParsedCommand.StopSpeaking) {
-            val wasRunning = job?.isActive == true
             job?.cancel()
             tts?.stop()
             ContinuousListeningService.notifyTtsSpeaking(false)
-            if (wasRunning) status("Stopped")
-            return wasRunning
+            status("Stopped")
+            // Consume every stop utterance, even when the coroutine already returned but TTS is still playing.
+            return true
         }
         job?.cancel()
         job = scope.launch {
+            try {
             val repository = JarvisRepository(app)
             val sessions = repository.loadSessions()
             val previousTurns = sessions.firstOrNull()?.messages.orEmpty().takeLast(10)
+            val mood = MoodEngine().analyze(command)
+            val persona = PersonaEngine().apply { matchVoiceCommand(command) }
+            val experience = "Mood=${mood.mood.name}; tone=${mood.suggestedReplyStyle}; ${persona.systemPromptAddition()}. Speak like a warm, attentive friend."
             val plan = BrainClient.plan(
                 workerBaseUrl = BrainClient.baseUrl(repository.loadSettings().workerUrl),
                 transcript = command,
                 foregroundPackage = JarvisControlService.currentPackage,
                 recentTurns = previousTurns,
                 rawTranscript = command,
-                experienceContext = "Hands-free voice conversation. Respond naturally in the user's language; never narrate action steps."
+                experienceContext = experience
             )
             if (plan != null) {
                 val spokenReply = plan.replyText.trim()
@@ -89,8 +98,32 @@ object HandsFreeRunner {
             }
             job = null
             if (!handleLocally(app, command, status)) {
-                status("Open JARVIS to continue")
-                say(app, "Boss, is kaam ke liye JARVIS screen kholni hogi.")
+                // A background conversation must never require opening the UI. If the planner
+                // cannot produce an action plan, use the same Worker /chat brain as the chat screen.
+                val chatHistory = (previousTurns + ChatMessage(role = ChatRole.USER, content = command)).takeLast(8)
+                val chatResult = JarvisApiClient().sendChat(
+                    workerBaseUrl = BrainClient.baseUrl(repository.loadSettings().workerUrl),
+                    history = chatHistory,
+                    memoryContext = experience,
+                    fastVoice = true,
+                    readTimeoutMs = 12_000
+                )
+                val reply = (chatResult as? ApiResult.Success)?.reply?.trim()
+                    ?.takeIf { it.isNotBlank() }
+                    ?: if (looksLikePhoneAction(command)) {
+                        "Boss, command samajh aa gayi, lekin abhi action planner connect nahi ho raha. Ek baar phir bol do."
+                    } else {
+                        "Haan boss, main yahin hoon. Bolo, kya hua?"
+                    }
+                saveVoiceTurn(repository, sessions, command, reply)
+                status("Ready")
+                say(app, reply)
+            }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Throwable) {
+                status("Ready")
+                say(app, "Boss, ek chhota sa masla aaya. Main yahin hoon, dobara bolo.")
             }
         }
         return true
@@ -195,9 +228,9 @@ object HandsFreeRunner {
 
     /** Questions and conversation are left to the chat; only clear action words start the agent. */
     internal fun looksLikePhoneAction(text: String): Boolean =
-        !Regex("""\b(?:kya|kyun|kaise|kaisay|kab|kahan|kon|kaun|what|why|how|who|when|where|batao|tell)\b|کیا|کیوں|क्या|क्यों""", RegexOption.IGNORE_CASE)
+        !Regex("""\b(?:kya|kyun|kaise|kaisay|kab|kahan|kon|kaun|what|why|how|who|when|where|batao|tell)\b|کیا|کیوں|क्या|क्यों|कैसे|कब|कहाँ|कौन""", RegexOption.IGNORE_CASE)
             .containsMatchIn(text) &&
-            Regex("""\b(?:kholo|khol|open|tap|click|dabao|press|type|likho|scroll|swipe|search|dhoondo|play|chalao|lagao|select|choose|enable|disable|bhejo|send|like|subscribe|follow|share|comment|reply|download)\b|کھولو|چلاؤ|دباؤ|खोलो|चलाओ|दबाओ""", RegexOption.IGNORE_CASE)
+            Regex("""\b(?:kholo|khol|open|tap|click|dabao|press|type|likho|scroll|swipe|search|dhoondo|play|chalao|lagao|select|choose|enable|disable|bhejo|send|like|subscribe|follow|share|comment|reply|download)\b|کھولو|چلاؤ|دباؤ|खोलो|खोल|चलाओ|बजाओ|दबाओ|टैप|क्लिक|लिखो|स्क्रॉल|स्वाइप|खोजो|ढूंढो|भेजो|डाउनलोड""", RegexOption.IGNORE_CASE)
                 .containsMatchIn(text)
 
     internal fun runsHeadless(command: ParsedCommand): Boolean = when (command) {

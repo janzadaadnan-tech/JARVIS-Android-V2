@@ -27,7 +27,13 @@ object UrduNormalizer {
         "سرچ میں", "میں لکھو کہ", "لکھو کہ", "میں لکھو", "سرچ کرو", "search mein", "search karo",
         "search kar do", "search kr do", "likho kar do", "likho karo", "likh do", "kar do", "kr do",
         "pehli video", "pehla video", "pehli reel", "click karo", "play karo", "search kar dena",
-        "kholo", "chalao", "likho", "karo", "کر دو", "کردو", "کرو", "کھولو", "چلاؤ", "لکھو", "likhna"
+        "kholo", "chalao", "likho", "karo", "کر دو", "کردو", "کرو", "کھولو", "چلاؤ", "لکھو", "likhna",
+        "scroll down a little", "scroll up a little", "scroll a little", "scroll down", "scroll up",
+        "thora sa scroll karo", "thoda sa scroll karo", "zara scroll karo", "scroll kar do", "scroll karo",
+        "थोड़ा सा स्क्रॉल कर दो", "थोड़ा स्क्रॉल कर दो", "जरा स्क्रॉल करो", "ज़रा स्क्रॉल करो",
+        "नीचे स्क्रॉल करो", "ऊपर स्क्रॉल करो", "स्क्रॉल कर दो", "स्क्रॉल करो", "स्क्रॉल डाउन", "स्क्रॉल अप",
+        "खोज में लिखो", "सर्च में लिखो", "लिखो कि", "सर्च करो", "खोजो", "ढूंढो", "ढूँढो",
+        "खोलो", "चलाओ", "क्लिक करो", "कर दो", "करो", "लिखो", "स्क्रॉल"
     ).sortedByDescending { it.length }
 
     /** Single words that are commands or fillers and never belong to a query. */
@@ -35,11 +41,19 @@ object UrduNormalizer {
         "search", "dhoondo", "dhundo", "talash", "find", "mein", "me", "men", "likho", "likh", "likhna", "type",
         "karo", "kar", "kro", "karke", "karna", "pe", "par", "open", "kholo", "khol", "click", "dabao", "tap",
         "bhi", "ek", "wala", "wali", "play", "chalao", "kholna",
-        "سرچ", "لکھو", "کرو", "کر", "میں", "کھولو", "کلک", "تلاش", "ڈھونڈو", "پہلی", "پہلا", "ویڈیو", "کلک"
+        "سرچ", "لکھو", "کرو", "کر", "میں", "کھولو", "کلک", "تلاش", "ڈھونڈو", "پہلی", "پہلا", "ویڈیو", "کلک",
+        "scroll", "swipe", "down", "up", "little", "bit", "zara", "thora", "thoda",
+        "स्क्रॉल", "नीचे", "ऊपर", "थोड़ा", "जरा", "ज़रा", "करो", "कर", "दो", "क्लिक", "खोलो", "लिखो"
+    )
+
+    /** Drop a trailing action clause without damaging meaningful conjunctions inside names. */
+    private val trailingActionClause = Regex(
+        """\s+(?:aur|اور|and|then|phir|پھر|और|फिर)\s+(?=(?:zara|ज़रा|जरा|thora|thoda|scroll|swipe|click|tap|play|open|स्क्रॉल|नीचे|ऊपर|थोड़ा|जरा|تھوڑا|ذرا|اسکرول|نیچے|اوپر))[^\n]*$""",
+        RegexOption.IGNORE_CASE
     )
 
     /** Conjunctions removed only at the start or end of a slot, so "Tom aur Jerry" keeps its middle word. */
-    private val edgeConjunctions = setOf("اور", "aur", "کہ", "ke", "phir", "پھر", "and")
+    private val edgeConjunctions = setOf("اور", "aur", "کہ", "ke", "phir", "پھر", "and", "और", "फिर")
 
     /** Fixes mishearings in context and canonical spellings for known names. */
     fun normalize(raw: String): String {
@@ -52,7 +66,8 @@ object UrduNormalizer {
 
     /** Returns only the semantic value of a query, typed text or comment. Empty when nothing is left. */
     fun cleanSlot(raw: String): String {
-        var text = " " + spaces.replace(punctuation.replace(normalize(raw), " "), " ").trim() + " "
+        val withoutTrailingAction = trailingActionClause.replace(normalize(raw), "")
+        var text = " " + spaces.replace(punctuation.replace(withoutTrailingAction, " "), " ").trim() + " "
         var previous: String
         do {
             previous = text

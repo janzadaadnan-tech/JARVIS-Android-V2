@@ -99,6 +99,7 @@ class SequentialActionExecutor(
             ActionStep.Stop -> StepResult(true, "stop")
             is ActionStep.Camera -> camera(step.op)
             is ActionStep.MediaControl -> media(step.op)
+            is ActionStep.SeekMedia -> seek(step)
             is ActionStep.SystemControl -> system(step.target, step.value)
             is ActionStep.SetAlarm -> setAlarm(step)
             is ActionStep.SetTimer -> setTimer(step)
@@ -249,6 +250,20 @@ class SequentialActionExecutor(
             if (outcome !is ActionOutcome.Failed) return outcome.toStep()
         }
         return StepResult(false, "Shutter button nahi mila")
+    }
+
+    private suspend fun seek(step: ActionStep.SeekMedia): StepResult {
+        // A just-opened YouTube video may need a moment to create its media session.
+        var last = MediaTransport(context).seekRelative(step.seconds, step.forward)
+        repeat(4) {
+            if (last.succeeded || last.fallbackToKeys) return@repeat
+            if (!last.message.contains("No active media session", ignoreCase = true)) return@repeat
+            delay(450L)
+            last = MediaTransport(context).seekRelative(step.seconds, step.forward)
+        }
+        if (last.succeeded) return StepResult(true, last.message)
+        if (last.fallbackToKeys) return engine.seekMedia(step.seconds, step.forward).toStep()
+        return StepResult(false, last.message)
     }
 
     private fun media(op: String): StepResult = when (op) {

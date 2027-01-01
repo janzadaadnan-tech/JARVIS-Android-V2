@@ -348,7 +348,7 @@ fun ChatScreen(
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 14.dp)
                     )
                 }
-                listOf(Triple("PHOTO EDIT", "photo", Color(0xFF00DFFF)), Triple("VIDEO EDIT", "video", Color(0xFF42E6A4)), Triple("AI STUDIO", "ai", Color(0xFFE18BFF))).forEach { (label, route, tint) ->
+                listOf(Triple("AI STUDIO", "ai", Color(0xFFE18BFF))).forEach { (label, route, tint) ->
                     Surface(shape = RoundedCornerShape(10.dp), color = tint.copy(alpha = 0.14f), border = BorderStroke(1.dp, tint.copy(alpha = 0.72f)), modifier = Modifier.clickable { onOpenEditor(route) }.testTag("open_" + route + "_editor")) {
                         Text(label, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = tint, maxLines = 1, softWrap = false, modifier = Modifier.padding(horizontal = 12.dp, vertical = 14.dp))
                     }

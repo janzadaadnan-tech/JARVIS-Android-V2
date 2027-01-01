@@ -349,6 +349,12 @@ User sentence: $text
             "stop" -> ActionStep.Stop
             "camera" -> ActionStep.Camera(str("op"))
             "media_control" -> ActionStep.MediaControl(str("op"))
+            "seek_media" -> {
+                val seconds = obj.optInt("seconds", 0)
+                val direction = str("direction").lowercase()
+                if (seconds !in 1..3600 || direction !in setOf("forward", "back", "backward")) null
+                else ActionStep.SeekMedia(seconds, direction == "forward")
+            }
             "system_control" -> ActionStep.SystemControl(str("target"), str("value"))
             "set_alarm" -> alarmFrom(obj)
             "set_timer" -> timerFrom(obj)

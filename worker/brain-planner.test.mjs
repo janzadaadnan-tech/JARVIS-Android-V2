@@ -55,6 +55,8 @@ test("planner keeps ten context turns and receives semantic mood/action instruct
     assert.match(sent.messages[0].content, /last ten conversation messages/i);
     assert.match(sent.messages[0].content, /Never say 'step one'/i);
     assert.match(sent.messages[0].content, /clean entity/i);
+    assert.match(sent.messages[0].content, /raw speech-to-text field is noisy evidence only/i);
+    assert.match(sent.messages[0].content, /seek_media with seconds=N/i);
   } finally {
     globalThis.fetch = originalFetch;
   }

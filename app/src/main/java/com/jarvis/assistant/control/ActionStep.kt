@@ -18,6 +18,7 @@ sealed class ActionStep {
     data object Stop : ActionStep()
     data class Camera(val op: String) : ActionStep()
     data class MediaControl(val op: String) : ActionStep()
+    data class SeekMedia(val seconds: Int, val forward: Boolean) : ActionStep()
     data class SystemControl(val target: String, val value: String) : ActionStep()
     /** Alarm in 24-hour time, set through the clock app's AlarmClock intent. */
     data class SetAlarm(val hour: Int, val minute: Int, val label: String = "JARVIS alarm") : ActionStep()
@@ -43,6 +44,7 @@ sealed class ActionStep {
         Stop -> "stop"
         is Camera -> "camera $op"
         is MediaControl -> "media $op"
+        is SeekMedia -> "seek ${if (forward) "forward" else "back"} $seconds seconds"
         is SystemControl -> "$target = $value"
         is SetAlarm -> "alarm %02d:%02d set".format(hour, minute)
         is SetTimer -> "timer ${seconds}s"
