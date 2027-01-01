@@ -202,22 +202,55 @@ jobs:
             https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task
           test "$(stat -c%s app/src/main/assets/face_landmarker.task)" -gt 1000000
 
-      - name: Download public-domain anatomical X-ray assets
+      - name: Build clean transparent X-ray overlays from unlabeled radiographs
         run: |
           set -euo pipefail
-          mkdir -p app/src/main/assets
-          curl -fsSL --retry 3 -o app/src/main/assets/xray_skull.png 'https://commons.wikimedia.org/wiki/Special:Redirect/file/Human_skull_front_bones_librsvg.png'
-          curl -fsSL --retry 3 -o app/src/main/assets/xray_hand.png 'https://commons.wikimedia.org/wiki/Special:Redirect/file/Hand_bone.png'
-          test "$(stat -c%s app/src/main/assets/xray_skull.png)" -gt 10000
-          test "$(stat -c%s app/src/main/assets/xray_hand.png)" -gt 10000
-          file app/src/main/assets/xray_skull.png app/src/main/assets/xray_hand.png
-          cat > app/src/main/assets/XRAY_ASSET_LICENSES.txt <<'EOF'
-          Human skull front bones librsvg.png — Wikimedia Commons, LadyofHats, Public Domain.
-          https://commons.wikimedia.org/wiki/File:Human_skull_front_bones_librsvg.png
-          Hand bone.png — Wikimedia Commons, Gray's Anatomy source image, Public Domain.
-          https://commons.wikimedia.org/wiki/File:Hand_bone.png
-          EOF
+          mkdir -p app/src/main/assets "$RUNNER_TEMP/xray"
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/xray/skull.png" \
+            'https://commons.wikimedia.org/wiki/Special:Redirect/file/NNH_im_Roentgen_frontal.png'
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/xray/hand.png" \
+            'https://commons.wikimedia.org/wiki/Special:Redirect/file/Handskelett_66j_maennlich.png'
+          python3 -m pip install --disable-pip-version-check Pillow
+          python3 - "$RUNNER_TEMP/xray" app/src/main/assets <<'PY'
+          from PIL import Image, ImageOps
+          from pathlib import Path
+          import sys
 
+          source, target = Path(sys.argv[1]), Path(sys.argv[2])
+
+          def make_overlay(source_name, output_name):
+              image = ImageOps.exif_transpose(Image.open(source / source_name)).convert("RGB")
+              gray = ImageOps.grayscale(image)
+              alpha = gray.point(lambda value: max(0, min(142, int((value - 24) * 0.78))))
+              bounds = alpha.point(lambda value: 255 if value >= 18 else 0).getbbox()
+              if not bounds:
+                  raise SystemExit(f"No radiographic bone signal found in {source_name}")
+              alpha = alpha.crop(bounds)
+              width, height = alpha.size
+              pad_x, pad_y = max(8, width // 35), max(8, height // 35)
+              padded = Image.new("L", (width + pad_x * 2, height + pad_y * 2), 0)
+              padded.paste(alpha, (pad_x, pad_y))
+              rgba = Image.new("RGBA", padded.size, (178, 242, 255, 0))
+              rgba.putalpha(padded)
+              rgba.thumbnail((1200, 1200), Image.Resampling.LANCZOS)
+              output = target / output_name
+              rgba.save(output, "PNG", optimize=True)
+              check = Image.open(output).convert("RGBA")
+              amin, amax = check.getchannel("A").getextrema()
+              if amin != 0 or check.getpixel((0, 0))[3] != 0 or amax > 150:
+                  raise SystemExit(f"{output_name} failed transparent/alpha validation: {(amin, amax)}")
+              print(f"Created {output_name}: {check.size}, alpha={(amin, amax)}")
+
+          make_overlay("skull.png", "xray_skull.png")
+          make_overlay("hand.png", "xray_hand.png")
+          PY
+          cat > app/src/main/assets/XRAY_ASSET_LICENSES.txt <<'EOF'
+          Skull radiograph: NNH im Roentgen frontal.png — Hellerhoff, CC BY-SA 3.0.
+          https://commons.wikimedia.org/wiki/File:NNH_im_Roentgen_frontal.png
+          Hand radiograph: Handskelett 66j maennlich.png — Hellerhoff, CC BY-SA 3.0.
+          https://commons.wikimedia.org/wiki/File:Handskelett_66j_maennlich.png
+          Both source images are cropped to radiographic signal and converted to translucent cyan RGBA overlays during CI.
+          EOF
       - name: Download NASA Blue Marble Earth texture (public domain)
         run: |
           set -euo pipefail

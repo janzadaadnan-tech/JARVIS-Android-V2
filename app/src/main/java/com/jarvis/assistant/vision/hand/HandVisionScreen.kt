@@ -301,13 +301,15 @@ fun HandVisionScreen() {
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    VisionMode.entries.forEach { m ->
-                        ChipButton(if (m == VisionMode.HOLOGRAM) "Holo" else m.label, selected = mode == m) {
-                            mode = m
-                            session.switchMode(m)
-                            faceWanted.set(m == VisionMode.XRAY)
-                            revision++
+                VisionMode.entries.chunked(3).forEach { modeRow ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        modeRow.forEach { m ->
+                            ChipButton(if (m == VisionMode.HOLOGRAM) "Holo" else m.label, selected = mode == m) {
+                                mode = m
+                                session.switchMode(m)
+                                faceWanted.set(m == VisionMode.XRAY)
+                                revision++
+                            }
                         }
                     }
                 }
@@ -396,7 +398,9 @@ private fun DrawScope.drawOverlay(
         drawStrings(session.activePinches()) { p -> at(p) }
     }
 
-    if (session.mode == VisionMode.BOXES || session.mode == VisionMode.XRAY) {
+    if (session.mode == VisionMode.BOXES &&
+        session.hands.any { it.pinchGap() < HandSample.PINCH_GAP }
+    ) {
         session.pinch.boxes().forEach { box ->
             val (ax, ay) = mapper.toView(box.left, box.top)
             val (bx, by) = mapper.toView(box.right, box.bottom)
@@ -604,12 +608,17 @@ private fun DrawScope.drawAnatomicalSkull(face: List<HandPoint>, bitmap: Bitmap,
         postRotate(angle)
         postTranslate(center.x, center.y)
     }
-    val paint = AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG).apply {
-        alpha = 190
-        colorFilter = LightingColorFilter(android.graphics.Color.rgb(80, 220, 255), android.graphics.Color.rgb(20, 30, 60))
-        setShadowLayer(16f, 0f, 0f, android.graphics.Color.CYAN)
+    val glow = AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG).apply {
+        alpha = 82
+        colorFilter = LightingColorFilter(android.graphics.Color.rgb(90, 225, 255), android.graphics.Color.rgb(0, 24, 42))
+        setShadowLayer(20f, 0f, 0f, android.graphics.Color.CYAN)
     }
-    drawContext.canvas.nativeCanvas.drawBitmap(bitmap, matrix, paint)
+    val detail = AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG).apply {
+        alpha = 142
+        colorFilter = LightingColorFilter(android.graphics.Color.rgb(180, 248, 255), android.graphics.Color.rgb(0, 18, 32))
+    }
+    drawContext.canvas.nativeCanvas.drawBitmap(bitmap, matrix, glow)
+    drawContext.canvas.nativeCanvas.drawBitmap(bitmap, matrix, detail)
 }
 
 private fun DrawScope.drawAnatomicalHand(hand: HandSample, bitmap: Bitmap, at: (HandPoint) -> Offset) {
@@ -619,19 +628,24 @@ private fun DrawScope.drawAnatomicalHand(hand: HandSample, bitmap: Bitmap, at: (
     val center = Offset((wrist.x + middle.x) / 2f, (wrist.y + middle.y) / 2f)
     val width = kotlin.math.hypot((index.x-pinky.x).toDouble(), (index.y-pinky.y).toDouble()).toFloat() * 2f
     val height = kotlin.math.hypot((middle.x-wrist.x).toDouble(), (middle.y-wrist.y).toDouble()).toFloat() * 2.3f
-    val angle = Math.toDegrees(atan2((middle.y-wrist.y).toDouble(), (middle.x-wrist.x).toDouble())).toFloat() - 90f
+    val angle = Math.toDegrees(atan2((middle.y-wrist.y).toDouble(), (middle.x-wrist.x).toDouble())).toFloat() + 90f
     val matrix = Matrix().apply {
         setTranslate(-bitmap.width / 2f, -bitmap.height / 2f)
         postScale(width / bitmap.width, height / bitmap.height)
         postRotate(angle)
         postTranslate(center.x, center.y)
     }
-    val paint = AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG).apply {
-        alpha = 195
-        colorFilter = LightingColorFilter(android.graphics.Color.rgb(90, 225, 255), android.graphics.Color.rgb(15, 35, 65))
-        setShadowLayer(14f, 0f, 0f, android.graphics.Color.CYAN)
+    val glow = AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG).apply {
+        alpha = 82
+        colorFilter = LightingColorFilter(android.graphics.Color.rgb(90, 225, 255), android.graphics.Color.rgb(0, 24, 42))
+        setShadowLayer(20f, 0f, 0f, android.graphics.Color.CYAN)
     }
-    drawContext.canvas.nativeCanvas.drawBitmap(bitmap, matrix, paint)
+    val detail = AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG).apply {
+        alpha = 142
+        colorFilter = LightingColorFilter(android.graphics.Color.rgb(180, 248, 255), android.graphics.Color.rgb(0, 18, 32))
+    }
+    drawContext.canvas.nativeCanvas.drawBitmap(bitmap, matrix, glow)
+    drawContext.canvas.nativeCanvas.drawBitmap(bitmap, matrix, detail)
 }
 
 private fun DrawScope.drawXrayMissing(paint: AndroidPaint) {

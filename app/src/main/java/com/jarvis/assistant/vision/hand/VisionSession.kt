@@ -40,9 +40,6 @@ class VisionSession(private val synth: GuitarSynth?) {
     // Pinch debounce: a box starts only after PINCH_ON_FRAMES frames of a real pinch, and ends
     // only after RELEASE_FRAMES frames without one. A single noisy frame never creates a box.
     private var pinchFrames = 0
-    private var releaseFrames = 0
-    private var held = false
-    private var lastPinchPoint: HandPoint? = null
 
     var hands: List<HandSample> = emptyList()
         private set
@@ -212,26 +209,25 @@ class VisionSession(private val synth: GuitarSynth?) {
         smokeEmitAt.fill(0L)
         smokeLastFrameMs = 0L
         pinchFrames = 0
-        releaseFrames = 0
-        held = false
-        lastPinchPoint = null
     }
 
     private fun updatePinch(detected: List<HandSample>) {
-        val closest = detected.minByOrNull { it.pinchGap() }
-        val pinching = closest?.takeIf { it.pinchGap() < HandSample.PINCH_GAP }
-        if (pinching != null) {
-            pinchFrames++
-            releaseFrames = 0
-        } else {
-            releaseFrames++
+        val pinching = detected.minByOrNull { it.pinchGap() }
+            ?.takeIf { it.pinchGap() < HandSample.PINCH_GAP }
+
+        // A release or a missing hand clears every box on this very frame.
+        if (pinching == null) {
             pinchFrames = 0
+            pinch.clear()
+            return
         }
-        held = if (held) releaseFrames < RELEASE_FRAMES else pinchFrames >= PINCH_ON_FRAMES
-        val point = pinching?.pinchPoint()
-        if (point != null) lastPinchPoint = point
-        if (!held) lastPinchPoint = null
-        pinch.update(if (held) point ?: lastPinchPoint else null)
+
+        pinchFrames++
+        if (pinchFrames >= PINCH_ON_FRAMES) {
+            pinch.update(pinching.pinchPoint())
+        } else {
+            pinch.clear()
+        }
     }
 
     /** Five fingertip streams emit at 10 Hz per hand, then integrate velocity and lifetime. */
