@@ -13,42 +13,44 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.runtime.collectAsState
 import com.jarvis.assistant.control.ActionLog
-import com.jarvis.assistant.notifications.JarvisNotificationListener
+import com.jarvis.assistant.control.ScreenPrivacy
 import com.jarvis.assistant.voice.ContinuousListeningService
 import kotlinx.coroutines.delay
 
 /**
- * Hands-free control panel: step counter, auto-tap count, voice state, a live log of every
- * action JARVIS performed, the screen-share privacy warning, and example commands.
- * All numbers are real counters. No touches are counted here, because Android does not
- * expose physical touches to apps.
+ * Hands-free control panel. Every number is counted from an action that actually ran:
+ *  - Physical touches are shown as N/A, because Android does not expose finger touches to apps.
+ *    A Shizuku getevent counter is not implemented yet, so the panel never shows a fake 0.
+ *  - Success rate shows "--" until the first step has run.
  */
 @Composable
 fun HandsFreePanel(modifier: Modifier = Modifier) {
-    val context = LocalContext.current
     val entries by ActionLog.entries.collectAsState()
     val steps by ActionLog.steps.collectAsState()
+    val successes by ActionLog.successes.collectAsState()
+    val voiceCommands by ActionLog.voiceCommands.collectAsState()
     val autoTaps by ActionLog.autoTaps.collectAsState()
+    val sequence by ActionLog.sequence.collectAsState()
     val listening by ContinuousListeningService.isRunning.collectAsState()
-    var privacyWarning by remember { mutableStateOf(false) }
+    val sharing by ScreenPrivacy.sharing.collectAsState()
 
     LaunchedEffect(Unit) {
         while (true) {
-            privacyWarning = JarvisNotificationListener.screenShareActive()
+            ScreenPrivacy.refresh()
             delay(3_000L)
         }
     }
+
+    val rate = if (steps == 0) "--" else "${successes * 100 / steps}%"
+    val status = if (steps == 0) "Ready" else "$successes/$steps ok"
+    val stepLabel = if (sequence.second == 0) "Step --/--" else "Step ${sequence.first}/${sequence.second}"
 
     Column(
         modifier
@@ -58,14 +60,23 @@ fun HandsFreePanel(modifier: Modifier = Modifier) {
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            Text("STEP %02d".format(steps), color = Color(0xFF00E5FF), fontSize = 16.sp)
-            Text("AUTO TAPS $autoTaps", color = Color(0xFFB0F4FF), fontSize = 13.sp)
-            Text(if (listening) "VOICE ON" else "VOICE OFF", color = if (listening) Color(0xFF39FF14) else Color(0xFFFF6B6B), fontSize = 13.sp)
+            Text(stepLabel, color = Color(0xFF00E5FF), fontSize = 14.sp)
+            Text(if (listening) "VOICE ON" else "VOICE OFF", color = if (listening) Color(0xFF39FF14) else Color(0xFFFF6B6B), fontSize = 12.sp)
         }
 
-        if (privacyWarning) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            Text("Physical touches: N/A (Shizuku needed)", color = Color(0xFF9CC9D6), fontSize = 11.sp)
+        }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            Text("Auto taps $autoTaps", color = Color(0xFFB0F4FF), fontSize = 12.sp)
+            Text("Voice commands $voiceCommands", color = Color(0xFFB0F4FF), fontSize = 12.sp)
+            Text("Success $rate", color = Color(0xFFB0F4FF), fontSize = 12.sp)
+            Text(status, color = Color(0xFF6B8A96), fontSize = 11.sp)
+        }
+
+        if (sharing) {
             Text(
-                "Privacy warning: screen share ya recording active hai. Bank aur private chats par dhyan rakhein.",
+                "Privacy warning: screen share ya recording active hai. Typing aur comment actions band hain jab tak sharing ruki na ho.",
                 color = Color(0xFFFF6B6B),
                 fontSize = 12.sp
             )
