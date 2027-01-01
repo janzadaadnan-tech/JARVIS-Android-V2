@@ -155,6 +155,27 @@ object HandsFreeRunner {
         repository.saveSessions(listOf(updated) + sessions.drop(1))
     }
 
+    /** Worker /chat reply for a spoken line that is conversation; saves the turn. Null when the brain is unreachable. */
+    private suspend fun chatFallbackReply(app: Context, command: String): String? {
+        val repository = JarvisRepository(app)
+        val sessions = repository.loadSessions()
+        val previousTurns = sessions.firstOrNull()?.messages.orEmpty().takeLast(10)
+        val mood = MoodEngine().analyze(command)
+        val persona = PersonaEngine().apply { matchVoiceCommand(command) }
+        val experience = "Mood=${mood.mood.name}; tone=${mood.suggestedReplyStyle}; ${persona.systemPromptAddition()}. Speak like a warm, attentive friend."
+        val chatHistory = (previousTurns + ChatMessage(role = ChatRole.USER, content = command)).takeLast(8)
+        val chatResult = JarvisApiClient().sendChat(
+            workerBaseUrl = BrainClient.baseUrl(repository.loadSettings().workerUrl),
+            history = chatHistory,
+            memoryContext = experience,
+            fastVoice = true,
+            readTimeoutMs = 12_000
+        )
+        val reply = (chatResult as? ApiResult.Success)?.reply?.trim()?.takeIf { it.isNotBlank() } ?: return null
+        saveVoiceTurn(repository, sessions, command, reply)
+        return reply
+    }
+
     private fun handleLocally(context: Context, command: String, status: (String) -> Unit): Boolean {
         val app = context.applicationContext
         val canLaunch = JarvisControlService.isEnabled || Settings.canDrawOverlays(app)
@@ -195,7 +216,13 @@ object HandsFreeRunner {
             job?.cancel()
             job = scope.launch {
                 val result = ScreenAgentLoop(AndroidAgentPhone(app)).run(command)
-                val reply = if (result.chat) "Open JARVIS to chat about that." else result.message
+                // The agent says "chat" when the words were conversation, not a phone action.
+                // Answer that in the background with the same brain as chat, never "open JARVIS".
+                val reply = if (result.chat) {
+                    chatFallbackReply(app, command) ?: "Haan boss, main yahin hoon. Bolo, kya hua?"
+                } else {
+                    result.message
+                }
                 status(reply)
                 say(app, reply)
             }
