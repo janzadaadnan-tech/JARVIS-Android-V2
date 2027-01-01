@@ -553,7 +553,7 @@ private fun DrawScope.drawHologram3d(session: VisionSession, nativePaint: Androi
             val y = center.y + sin(t) * radius * (0.2f + ring * 0.045f) + sin(tilt) * 3f
             if (step == 0) orbit.moveTo(x, y) else orbit.lineTo(x, y)
         }
-        drawPath(orbit, Color(0x7733DFFF), Stroke(2f), blendMode = BlendMode.Plus)
+        drawPath(orbit, Color(0x7733DFFF), style = Stroke(2f), blendMode = BlendMode.Plus)
         drawCircle(Color(0xFFBDFBFF), 4f, Offset(center.x + cos(tilt) * radius * 1.35f, center.y + sin(tilt) * radius * 0.3f), blendMode = BlendMode.Plus)
     }
     drawCircle(Color(0x2200DFFF), radius * 0.68f, center, blendMode = BlendMode.Plus)
