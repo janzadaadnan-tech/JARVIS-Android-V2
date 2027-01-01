@@ -8,6 +8,8 @@ import kotlin.math.cos
 import android.Manifest
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.LightingColorFilter
 import android.graphics.Matrix
 import android.graphics.Paint as AndroidPaint
 import android.graphics.Typeface
@@ -70,6 +72,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import java.util.concurrent.Executors
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.atan2
 
 /** AR Vision module: OBJECT SCAN (existing) or HAND VISION (this screen). */
 @Composable
@@ -112,6 +115,8 @@ fun HandVisionScreen() {
     // Read on the analyzer thread: the face model runs only while X-ray mode is on.
     val faceWanted = remember { AtomicBoolean(false) }
     val previewView = remember { PreviewView(context).apply { scaleType = PreviewView.ScaleType.FILL_CENTER } }
+    val xraySkull = remember(context) { runCatching { context.assets.open("xray_skull.png").use { BitmapFactory.decodeStream(it) } }.getOrNull() }
+    val xrayHand = remember(context) { runCatching { context.assets.open("xray_hand.png").use { BitmapFactory.decodeStream(it) } }.getOrNull() }
     val globeWebView = remember(context) {
         WebView(context).apply {
             setBackgroundColor(android.graphics.Color.TRANSPARENT)
@@ -259,7 +264,7 @@ fun HandVisionScreen() {
         } else {
             AndroidView(factory = { previewView }, modifier = Modifier.fillMaxSize())
             Canvas(Modifier.fillMaxSize()) {
-                drawOverlay(session, frameWidth, frameHeight, nativePaint, revision)
+                drawOverlay(session, frameWidth, frameHeight, nativePaint, xraySkull, xrayHand, revision)
             }
             if (mode == VisionMode.GLOBE) {
                 AndroidView(
@@ -351,6 +356,8 @@ private fun DrawScope.drawOverlay(
     frameW: Float,
     frameH: Float,
     nativePaint: AndroidPaint,
+    xraySkull: Bitmap?,
+    xrayHand: Bitmap?,
     @Suppress("UNUSED_PARAMETER") revisionRead: Int
 ) {
     if (frameW <= 0f || frameH <= 0f) return
@@ -396,11 +403,15 @@ private fun DrawScope.drawOverlay(
     }
 
     if (session.mode == VisionMode.XRAY) {
-        session.faces.forEach { face -> drawSkull(face) { p -> at(p) } }
-    }
-
-    session.hands.forEach { hand ->
-        if (session.mode == VisionMode.XRAY) drawXray(hand) { p -> at(p) } else drawSkeleton(hand) { p -> at(p) }
+        session.faces.forEach { face ->
+            if (xraySkull != null) drawAnatomicalSkull(face, xraySkull, at) else drawXrayMissing(nativePaint)
+        }
+        session.hands.forEach { hand ->
+            if (xrayHand != null) drawAnatomicalHand(hand, xrayHand, at) else drawXrayMissing(nativePaint)
+        }
+        if (session.faces.isEmpty() && session.hands.isEmpty() && (xraySkull == null || xrayHand == null)) drawXrayMissing(nativePaint)
+    } else {
+        session.hands.forEach { hand -> drawSkeleton(hand, at) }
     }
 
     drawHud(session, nativePaint)
@@ -548,44 +559,54 @@ private fun DrawScope.drawStrings(pinches: List<HandPoint>, at: (HandPoint) -> O
     drawPath(path, Color(0xDDEFFFFF), style = Stroke(width = 3f, cap = StrokeCap.Round))
 }
 
-// Face-mesh indices (MediaPipe FaceLandmarker, 468 points). Outlines approximate the skull.
-private val FACE_OVAL = intArrayOf(
-    10, 338, 297, 332, 284, 251, 389, 356, 454, 323, 361, 288, 397, 365, 379, 378, 400, 377,
-    152, 148, 176, 149, 150, 136, 172, 58, 132, 93, 234, 127, 162, 21, 54, 103, 67, 109
-)
-private val LEFT_EYE_SOCKET = intArrayOf(33, 160, 158, 133, 153, 144)
-private val RIGHT_EYE_SOCKET = intArrayOf(362, 385, 387, 263, 373, 380)
-private val NASAL_CAVITY = intArrayOf(168, 64, 98, 2, 327, 294)
-private val JAW_TEETH = intArrayOf(61, 146, 91, 181, 84, 17, 314, 405, 321, 375, 291)
-
-/** Glowing purple-white skull outline over one face, with a neck hint below the jaw. */
-private fun DrawScope.drawSkull(face: List<HandPoint>, at: (HandPoint) -> Offset) {
+private fun DrawScope.drawAnatomicalSkull(face: List<HandPoint>, bitmap: Bitmap, at: (HandPoint) -> Offset) {
     if (face.size < 468) return
-    fun outline(indices: IntArray, closed: Boolean = true): Path = Path().apply {
-        indices.forEachIndexed { i, idx ->
-            val o = at(face[idx])
-            if (i == 0) moveTo(o.x, o.y) else lineTo(o.x, o.y)
-        }
-        if (closed) close()
+    val center = at(face[168])
+    val left = at(face[33]); val right = at(face[263])
+    val top = at(face[10]); val bottom = at(face[152])
+    val width = kotlin.math.hypot((right.x-left.x).toDouble(), (right.y-left.y).toDouble()).toFloat() * 2.45f
+    val height = kotlin.math.hypot((bottom.x-top.x).toDouble(), (bottom.y-top.y).toDouble()).toFloat() * 1.42f
+    val angle = Math.toDegrees(atan2((right.y-left.y).toDouble(), (right.x-left.x).toDouble())).toFloat()
+    val matrix = Matrix().apply {
+        setTranslate(-bitmap.width / 2f, -bitmap.height / 2f)
+        postScale(width / bitmap.width, height / bitmap.height)
+        postRotate(angle)
+        postTranslate(center.x, center.y)
     }
-    val parts = listOf(
-        outline(FACE_OVAL),
-        outline(LEFT_EYE_SOCKET),
-        outline(RIGHT_EYE_SOCKET),
-        outline(NASAL_CAVITY),
-        outline(JAW_TEETH)
-    )
-    parts.forEach { path ->
-        drawPath(path, Color(0x668A2BE2), style = Stroke(width = 18f, cap = StrokeCap.Round, join = StrokeJoin.Round))
-        drawPath(path, Color(0xCCDDB8FF), style = Stroke(width = 6f, cap = StrokeCap.Round, join = StrokeJoin.Round))
-        drawPath(path, Color.White, style = Stroke(width = 2f, cap = StrokeCap.Round, join = StrokeJoin.Round))
+    val paint = AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG).apply {
+        alpha = 190
+        colorFilter = LightingColorFilter(android.graphics.Color.rgb(80, 220, 255), android.graphics.Color.rgb(20, 30, 60))
+        setShadowLayer(16f, 0f, 0f, android.graphics.Color.CYAN)
     }
-    // Neck hint: two faint lines down from the jaw corners.
-    val leftJaw = at(face[234])
-    val rightJaw = at(face[454])
-    val neckTop = at(face[152])
-    drawLine(Color(0x889F7AFF), Offset(leftJaw.x, neckTop.y), Offset(leftJaw.x, neckTop.y + 140f), strokeWidth = 4f)
-    drawLine(Color(0x889F7AFF), Offset(rightJaw.x, neckTop.y), Offset(rightJaw.x, neckTop.y + 140f), strokeWidth = 4f)
+    drawContext.canvas.nativeCanvas.drawBitmap(bitmap, matrix, paint)
+}
+
+private fun DrawScope.drawAnatomicalHand(hand: HandSample, bitmap: Bitmap, at: (HandPoint) -> Offset) {
+    if (hand.points.size < 21) return
+    val wrist = at(hand.points[0]); val middle = at(hand.points[9])
+    val index = at(hand.points[5]); val pinky = at(hand.points[17])
+    val center = Offset((wrist.x + middle.x) / 2f, (wrist.y + middle.y) / 2f)
+    val width = kotlin.math.hypot((index.x-pinky.x).toDouble(), (index.y-pinky.y).toDouble()).toFloat() * 2f
+    val height = kotlin.math.hypot((middle.x-wrist.x).toDouble(), (middle.y-wrist.y).toDouble()).toFloat() * 2.3f
+    val angle = Math.toDegrees(atan2((middle.y-wrist.y).toDouble(), (middle.x-wrist.x).toDouble())).toFloat() - 90f
+    val matrix = Matrix().apply {
+        setTranslate(-bitmap.width / 2f, -bitmap.height / 2f)
+        postScale(width / bitmap.width, height / bitmap.height)
+        postRotate(angle)
+        postTranslate(center.x, center.y)
+    }
+    val paint = AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG).apply {
+        alpha = 195
+        colorFilter = LightingColorFilter(android.graphics.Color.rgb(90, 225, 255), android.graphics.Color.rgb(15, 35, 65))
+        setShadowLayer(14f, 0f, 0f, android.graphics.Color.CYAN)
+    }
+    drawContext.canvas.nativeCanvas.drawBitmap(bitmap, matrix, paint)
+}
+
+private fun DrawScope.drawXrayMissing(paint: AndroidPaint) {
+    paint.color = android.graphics.Color.RED
+    paint.textSize = 28f
+    drawContext.canvas.nativeCanvas.drawText("X-RAY ASSET MISSING", 22f, size.height * 0.22f, paint)
 }
 
 private val HAND_BONES: List<Pair<Int, Int>> = listOf(
