@@ -21,8 +21,8 @@ android {
         applicationId 'com.jarvis.assistant'
         minSdk 24
         targetSdk 35
-        versionCode project.hasProperty('jarvisVersionCode') ? project.property('jarvisVersionCode').toInteger() : 15
-        versionName project.hasProperty('jarvisVersionName') ? project.property('jarvisVersionName').toString() : '3.1'
+        versionCode project.hasProperty('jarvisVersionCode') ? project.property('jarvisVersionCode').toInteger() : 16
+        versionName project.hasProperty('jarvisVersionName') ? project.property('jarvisVersionName').toString() : '3.2'
 
         buildConfigField "String", "JARVIS_WORKER_URL", "\"https://jarvis-ai-backend.jarvisbackend.workers.dev\""
     }
@@ -104,6 +104,7 @@ dependencies {
     implementation "androidx.camera:camera-core:$cameraxVersion"
     implementation "androidx.camera:camera-camera2:$cameraxVersion"
     implementation "androidx.camera:camera-lifecycle:$cameraxVersion"
+    implementation "androidx.camera:camera-view:$cameraxVersion"
 
     // Real interactive GPU-accelerated world map for Global Radar (BSD license, API 23+, no key required).
     implementation 'org.maplibre.gl:android-sdk-opengl:11.11.0'

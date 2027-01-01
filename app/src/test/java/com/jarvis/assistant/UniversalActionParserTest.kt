@@ -54,4 +54,10 @@ class UniversalActionParserTest {
             NaturalCommandParser.parse("CarryMinati ki first video open karo")
         )
     }
+
+    @Test
+    fun photoAndProfileCommands() {
+        assertEquals(ParsedCommand.CapturePhoto, NaturalCommandParser.parse("photo khincho"))
+        assertEquals(ParsedCommand.TapOnScreen("Profile"), NaturalCommandParser.parse("profile kholo"))
+    }
 }

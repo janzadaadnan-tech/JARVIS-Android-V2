@@ -68,4 +68,19 @@ class PinchBoxControllerTest {
         assertEquals(near, far, 1e-4f)
         assertTrue(near < HandSample.PINCH_GAP)
     }
+
+    @Test
+    fun pinchOnCornerResizesKeptBox() {
+        val controller = PinchBoxController()
+        controller.update(HandPoint(0.2f, 0.2f))
+        controller.update(HandPoint(0.4f, 0.4f))
+        controller.update(null)
+        controller.update(HandPoint(0.4f, 0.4f))
+        controller.update(HandPoint(0.6f, 0.6f))
+        controller.update(null)
+        val box = controller.boxes().single()
+        assertEquals(0.2f, box.left, 1e-4f)
+        assertEquals(0.6f, box.right, 1e-4f)
+        assertEquals(0.6f, box.bottom, 1e-4f)
+    }
 }

@@ -65,6 +65,7 @@ sealed class ParsedCommand {
     data class DragOnScreen(val fromX: Int, val fromY: Int, val toX: Int, val toY: Int) : ParsedCommand()
     data class TypeOnScreen(val text: String) : ParsedCommand()
     data class PostComment(val text: String) : ParsedCommand()
+    data object CapturePhoto : ParsedCommand()
     data class SearchInCurrentApp(val query: String) : ParsedCommand()
     data object ReadCurrentScreen : ParsedCommand()
     data class ShareText(val text: String) : ParsedCommand()
@@ -249,8 +250,29 @@ object NaturalCommandParser {
         RegexOption.IGNORE_CASE
     )
 
+    /** "photo khincho", "camera kholo aur photo click karo". */
+    private val capturePhotoPhrase = Regex(
+        """^(?:camera\s+kholo\s+aur\s+)?(?:photo|pic|selfie|फोटो|तस्वीर|تصویر)\s+(?:khincho|khinch\s+do|khich\s+do|khinch\s+lo|click\s+karo|click\s+kar\s+do|capture\s+karo|le\s+lo)$""",
+        RegexOption.IGNORE_CASE
+    )
+
+    /** "profile kholo", "meri profile dikhao", "open my profile". */
+    private val profilePhrase = Regex(
+        """^(?:meri\s+|apni\s+|my\s+)?profile\s+(?:kholo|khol\s+do|dikhao|open\s+karo|open)$|^(?:open|show)\s+(?:my\s+|meri\s+)?profile$""",
+        RegexOption.IGNORE_CASE
+    )
+
+    /** "photo dikhao", "last photo dikhao": shows the latest picture in the gallery. */
+    private val photoPreviewPhrase = Regex(
+        """^(?:last\s+|latest\s+|pichli\s+|aakhri\s+)?photo\s+(?:dikhao|dikha\s+do|dekho|dikhaao|show\s+karo|preview\s+karo)$""",
+        RegexOption.IGNORE_CASE
+    )
+
     /** Commands that work on whatever app is in front: stop, social buttons, comments, first video. */
     private fun parseUniversalAction(text: String): ParsedCommand? {
+        if (capturePhotoPhrase.matches(text)) return ParsedCommand.CapturePhoto
+        if (profilePhrase.matches(text)) return ParsedCommand.TapOnScreen("Profile")
+        if (photoPreviewPhrase.matches(text)) return ParsedCommand.OpenGallery
         socialTapPhrases.firstOrNull { it.first.matches(text) }?.let { return ParsedCommand.TapOnScreen(it.second) }
         commentPhrase.find(text)?.let { match ->
             val body = match.groupValues[1].trim()

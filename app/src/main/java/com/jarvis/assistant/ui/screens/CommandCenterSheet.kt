@@ -916,6 +916,8 @@ private fun SmartHomeAndIntegrationsContent(
             }
         }
 
+        com.jarvis.assistant.ui.components.HandsFreePanel()
+        Spacer(Modifier.height(12.dp))
         HudCard(title = "JARVIS Setup") {
             val context = LocalContext.current
             val shizukuStatus by ShizukuBridge.status.collectAsState()

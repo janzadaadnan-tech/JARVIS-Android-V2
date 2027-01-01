@@ -48,6 +48,24 @@ class JarvisNotificationListener : NotificationListenerService() {
         }
 
         /** Newest first; null when Android has not connected the listener yet. */
+        /**
+         * True when Android's system UI has posted a screen sharing or screen recording notification.
+         * Only works when the device posts that notification and JARVIS has notification access.
+         */
+        fun screenShareActive(): Boolean {
+            val service = instance ?: return false
+            val items = runCatching { service.activeNotifications }.getOrNull() ?: return false
+            return items.any { item ->
+                if (item.packageName != "com.android.systemui") return@any false
+                val extras = item.notification.extras
+                val text = listOf(
+                    extras.getCharSequence(Notification.EXTRA_TITLE),
+                    extras.getCharSequence(Notification.EXTRA_TEXT)
+                ).joinToString(" ").lowercase()
+                "screen" in text && ("shar" in text || "record" in text)
+            }
+        }
+
         fun readRecent(context: Context, limit: Int = 5, appName: String? = null): List<String>? {
             val service = instance ?: return null
             val items = runCatching { service.activeNotifications }.getOrNull() ?: return null

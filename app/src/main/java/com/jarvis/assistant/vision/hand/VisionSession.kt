@@ -3,11 +3,13 @@ package com.jarvis.assistant.vision.hand
 import kotlin.math.pow
 
 enum class VisionMode(val label: String) {
-    PINCH_BOX("PINCH BOX"),
-    AIR_GUITAR("AIR GUITAR")
+    BOXES("Boxes"),
+    XRAY("X-ray"),
+    SMOKE("Smoke"),
+    AIR_GUITAR("Harp / Guitar")
 }
 
-/** Per-hand memory for the air instrument: pinch edges, smoothed flick speed, and the laser trail. */
+/** Per-hand memory: pinch edges, smoothed flick speed, and the trail. */
 private class GuitarHandState {
     var wasPinched = false
     var lastTip: HandPoint? = null
@@ -18,9 +20,8 @@ private class GuitarHandState {
 }
 
 /**
- * Everything the Vision tab remembers between frames: pinch boxes, air-guitar state,
- * the last detected hands, and the HUD numbers. Not Compose state; the screen re-draws
- * when it is told a frame changed.
+ * Everything the Vision tab keeps between frames: pinch boxes, trails, the last hands and HUD
+ * numbers. Not Compose state; the screen only redraws the overlay when it is told a frame changed.
  */
 class VisionSession(private val synth: GuitarSynth?) {
     val pinch = PinchBoxController()
@@ -28,7 +29,7 @@ class VisionSession(private val synth: GuitarSynth?) {
 
     var hands: List<HandSample> = emptyList()
         private set
-    var mode = VisionMode.PINCH_BOX
+    var mode = VisionMode.BOXES
     var pack = SoundPack.GUITAR
     var fps = 0
     var lastNote = ""
@@ -41,12 +42,13 @@ class VisionSession(private val synth: GuitarSynth?) {
     fun onFrame(detected: List<HandSample>, timeMs: Long) {
         hands = detected
         when (mode) {
-            VisionMode.PINCH_BOX -> {
+            VisionMode.BOXES, VisionMode.XRAY -> {
                 val closest = detected.minByOrNull { it.pinchGap() }
                 val pinching = closest?.takeIf { it.pinchGap() < HandSample.PINCH_GAP }
                 pinch.update(pinching?.pinchPoint())
             }
-            VisionMode.AIR_GUITAR -> updateGuitar(detected, timeMs)
+            VisionMode.SMOKE -> updateGuitar(detected, timeMs, playSound = false)
+            VisionMode.AIR_GUITAR -> updateGuitar(detected, timeMs, playSound = true)
         }
     }
 
@@ -55,7 +57,7 @@ class VisionSession(private val synth: GuitarSynth?) {
         guitar.forEach { it.trail.clear() }
     }
 
-    private fun updateGuitar(detected: List<HandSample>, timeMs: Long) {
+    private fun updateGuitar(detected: List<HandSample>, timeMs: Long, playSound: Boolean) {
         for (slot in guitar.indices) {
             val state = guitar[slot]
             val hand = detected.getOrNull(slot)
@@ -76,7 +78,7 @@ class VisionSession(private val synth: GuitarSynth?) {
             state.lastTimeMs = timeMs
 
             val pinched = hand.pinchGap() < HandSample.PINCH_GAP
-            if (pinched && !state.wasPinched) {
+            if (pinched && !state.wasPinched && playSound) {
                 val freq = pitchFor(tip.y)
                 val amp = 0.35f + (state.speed / FULL_VOLUME_SPEED).coerceIn(0f, 1f) * 0.65f
                 synth?.pluck(freq, amp, pack)
@@ -84,7 +86,6 @@ class VisionSession(private val synth: GuitarSynth?) {
             }
             state.wasPinched = pinched
 
-            // The laser follows the fingertip while pinched or flicking, and fades out otherwise.
             if (pinched || state.speed > FLICK_SPEED) {
                 state.trail.addLast(tip)
                 while (state.trail.size > MAX_TRAIL) state.trail.removeFirst()

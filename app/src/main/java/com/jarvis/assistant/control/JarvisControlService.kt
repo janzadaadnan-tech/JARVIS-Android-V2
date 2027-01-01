@@ -26,13 +26,26 @@ import java.util.Locale
 
 /** User-enabled UI operator. Screen content is inspected only after an explicit command. */
 class JarvisControlService : AccessibilityService() {
-    override fun onServiceConnected() { instance = this }
+    private var ghost: GhostCursor? = null
+
+    override fun onServiceConnected() {
+        instance = this
+        ghost = GhostCursor(this)
+    }
+
+    private fun showCursor(node: AccessibilityNodeInfo) {
+        val rect = Rect()
+        node.getBoundsInScreen(rect)
+        runCatching { ghost?.showAt(rect.exactCenterX(), rect.exactCenterY()) }
+    }
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         event?.packageName?.toString()?.takeIf { it.isNotBlank() }?.let { activePackage = it }
     }
     override fun onInterrupt() = Unit
     override fun onUnbind(intent: Intent?): Boolean {
         if (instance === this) instance = null
+        ghost?.release()
+        ghost = null
         return super.onUnbind(intent)
     }
 
@@ -64,6 +77,7 @@ class JarvisControlService : AccessibilityService() {
         }
         val gesture = GestureDescription.Builder()
             .addStroke(GestureDescription.StrokeDescription(path, 0L, 300L)).build()
+        runCatching { ghost?.showAt(x, metrics.heightPixels * toFraction) }
         return dispatchGesture(gesture, null, null)
     }
 
@@ -85,7 +99,11 @@ class JarvisControlService : AccessibilityService() {
         if (query.isNotBlank() && label.contains(query)) {
             var target: AccessibilityNodeInfo? = node
             while (target != null) {
-                if (target.isEnabled && target.isClickable && target.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true
+                if (target.isEnabled && target.isClickable && target.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                    showCursor(target)
+                    ActionLog.recordAutoTap()
+                    return true
+                }
                 target = target.parent
             }
         }

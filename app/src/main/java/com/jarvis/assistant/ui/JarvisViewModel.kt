@@ -18,6 +18,7 @@ import com.jarvis.assistant.agent.MissionStepStatus
 import com.jarvis.assistant.friday.MissionCommandParser
 import com.jarvis.assistant.friday.MissionFollowUp
 import com.jarvis.assistant.config.JarvisConfig
+import com.jarvis.assistant.control.ActionLog
 import com.jarvis.assistant.control.ActionOutcome
 import com.jarvis.assistant.control.MediaTransport
 import com.jarvis.assistant.control.PhoneControlEngine
@@ -670,6 +671,38 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    /** Short label for the live log. Stop and unknown commands are not logged. */
+    private fun logLabel(command: ParsedCommand): String? = when (command) {
+        is ParsedCommand.Navigate ->
+            if (command.continuous) "Scroll chal raha hai (stop bolein to ruk jayega)" else "Navigate: ${command.action.name.lowercase()}"
+        is ParsedCommand.TapOnScreen -> "Tapped \"${command.label}\""
+        is ParsedCommand.PostComment -> "Comment likhne ki koshish: ${command.text}"
+        is ParsedCommand.CapturePhoto -> "Photo khinchne ka command"
+        is ParsedCommand.PlayOnYouTube -> "YouTube play: ${command.query}"
+        is ParsedCommand.OpenAndSearch -> "Open ${command.appQuery}, search ${command.query}"
+        is ParsedCommand.OpenApp -> "Open ${command.appQuery}"
+        is ParsedCommand.OpenGallery -> "Gallery dikhane ka command"
+        else -> null
+    }
+
+    /** Camera shutter via Accessibility. Works only when the camera screen has a visible shutter control. */
+    private suspend fun capturePhoto() {
+        if (!JarvisControlService.isEnabled) {
+            appendAssistantReply("Photo khinchne ke liye JARVIS Accessibility ON karein.", isError = true)
+            return
+        }
+        val tapped = listOf("Shutter", "Take photo", "Take picture", "Capture").firstNotNullOfOrNull { label ->
+            JarvisControlService.verifiedClick(label).takeIf { it !is ActionOutcome.Failed }
+        }
+        if (tapped == null) {
+            appendAssistantReply("Shutter button nahi mila. Pehle camera app khul jaye.", isError = true)
+            ActionLog.record("Shutter button nahi mila", "auto tap", ok = false)
+        } else {
+            ActionLog.record("Photo clicked — auto shutter tap", "auto tap")
+            appendAssistantReply("Photo khich li.")
+        }
+    }
+
     private val continuousScrollSteps = 40
     private val continuousScrollDelayMs = 450L
 
@@ -792,6 +825,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         is ParsedCommand.ReplayMedia,
         is ParsedCommand.Navigate,
         is ParsedCommand.PostComment,
+        is ParsedCommand.CapturePhoto,
         is ParsedCommand.TapOnScreen,
         is ParsedCommand.LongPressOnScreen,
         is ParsedCommand.DragOnScreen,
@@ -848,6 +882,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
             }
             is ParsedCommand.Navigate -> if (command.continuous) continuousScroll(command.action) else navigatePhone(command.action)
             is ParsedCommand.PostComment -> postComment(command.text)
+            is ParsedCommand.CapturePhoto -> capturePhoto()
             is ParsedCommand.TapOnScreen -> withScreenActionFallback({ JarvisControlService.verifiedClick(command.label) }, { ShizukuActionEngine.tapText(command.label) })
             is ParsedCommand.LongPressOnScreen -> withScreenActionFallback({ JarvisControlService.verifiedLongPress(command.label) }, { ShizukuActionEngine.longPressText(command.label) })
             is ParsedCommand.DragOnScreen -> withScreenActionFallback({ JarvisControlService.verifiedDrag(command.fromX, command.fromY, command.toX, command.toY) }, { ShizukuActionEngine.drag(command.fromX, command.fromY, command.toX, command.toY) })
@@ -1501,6 +1536,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     private fun handleParsedCommand(command: ParsedCommand) {
+        logLabel(command)?.let { ActionLog.record(it, "voice command") }
         if (isAsyncCommand(command)) {
             // A new screen action replaces the one still running.
             activeActionJob?.cancel()
@@ -1666,6 +1702,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
             is ParsedCommand.TypeOnScreen,
             is ParsedCommand.SearchInCurrentApp,
             is ParsedCommand.PostComment,
+            is ParsedCommand.CapturePhoto,
             is ParsedCommand.OpenAndSearch -> Unit
             is ParsedCommand.ChromeSearch -> {
                 lastSearchQuery = command.query

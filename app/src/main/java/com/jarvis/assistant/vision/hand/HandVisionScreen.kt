@@ -5,6 +5,7 @@ import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Matrix
 import android.graphics.Paint as AndroidPaint
+import android.graphics.Typeface
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -12,7 +13,9 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageAnalysis
+import androidx.camera.core.Preview
 import androidx.camera.lifecycle.ProcessCameraProvider
+import androidx.camera.view.PreviewView
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -24,12 +27,12 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.ui.draw.clip
 import androidx.compose.material3.Button
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -37,26 +40,28 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import java.util.concurrent.Executors
+import kotlin.math.max
+import kotlin.math.min
 
-/** Two tabs inside the AR Vision module: the existing object scanner, and hand vision. */
+/** AR Vision module: OBJECT SCAN (existing) or HAND VISION (this screen). */
 @Composable
 fun VisionTabScreen(objectScan: @Composable () -> Unit) {
     var tab by rememberSaveable { mutableIntStateOf(0) }
@@ -69,15 +74,15 @@ fun VisionTabScreen(objectScan: @Composable () -> Unit) {
             ChipButton("HAND VISION", selected = tab == 1) { tab = 1 }
         }
         Box(Modifier.weight(1f).fillMaxWidth()) {
-            // The hand tab is only composed while selected, so its camera and audio are released on leave.
+            // Hand vision is composed only while selected, so its camera and audio are released when left.
             if (tab == 0) objectScan() else HandVisionScreen()
         }
     }
 }
 
 /**
- * Mirrored front-camera view with MediaPipe hand skeletons, pinch boxes and the air instrument.
- * Camera, tracker and synth start when this composes and stop when it leaves.
+ * Live front-camera view (PreviewView, GPU) with MediaPipe hand tracking on 640x480 frames.
+ * The overlay is a single Canvas that redraws only its own draw phase, not the whole screen.
  */
 @Composable
 fun HandVisionScreen() {
@@ -86,9 +91,7 @@ fun HandVisionScreen() {
     val mainHandler = remember { Handler(Looper.getMainLooper()) }
 
     var hasPermission by remember {
-        mutableStateOf(
-            ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
-        )
+        mutableStateOf(ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED)
     }
     val permissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         hasPermission = granted
@@ -96,12 +99,35 @@ fun HandVisionScreen() {
 
     val synth = remember { GuitarSynth() }
     val session = remember { VisionSession(synth) }
-    val nativePaint = remember { AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG).apply { textSize = 30f } }
-    var frame by remember { mutableStateOf<ImageBitmap?>(null) }
+    val previewView = remember { PreviewView(context).apply { scaleType = PreviewView.ScaleType.FILL_CENTER } }
+    val nativePaint = remember { AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG).apply { textSize = 28f; typeface = Typeface.MONOSPACE } }
+
+    // Only read inside the Canvas draw block, so these never trigger a recomposition.
+    var frameWidth by remember { mutableFloatStateOf(0f) }
+    var frameHeight by remember { mutableFloatStateOf(0f) }
     var revision by remember { mutableIntStateOf(0) }
+
+    // Read in composition: only these change the button row.
+    var mode by remember { mutableStateOf(session.mode) }
+    var pack by remember { mutableStateOf(session.pack) }
     var error by remember { mutableStateOf<String?>(null) }
-    var buttonsVisible by remember { mutableStateOf(true) }
-    val rev = revision
+    var buttonsVisible by rememberSaveable { mutableStateOf(true) }
+
+    // Audio is released when the app goes to the background and restarted on return.
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_PAUSE -> Thread { synth.stop() }.start()
+                Lifecycle.Event.ON_RESUME -> Thread { synth.start() }.start()
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            Thread { synth.stop() }.start()
+        }
+    }
 
     DisposableEffect(hasPermission) {
         if (!hasPermission) return@DisposableEffect onDispose { }
@@ -126,9 +152,15 @@ fun HandVisionScreen() {
         var windowStart = SystemClock.uptimeMillis()
         val analyzer = ImageAnalysis.Analyzer { proxy ->
             try {
-                val upright = uprightMirrored(proxy.toBitmap(), proxy.imageInfo.rotationDegrees)
+                val upright = rotateUpright(proxy.toBitmap(), proxy.imageInfo.rotationDegrees)
                 val now = SystemClock.uptimeMillis()
                 frameCount++
+                val width = upright.width.toFloat()
+                val height = upright.height.toFloat()
+                mainHandler.post {
+                    frameWidth = width
+                    frameHeight = height
+                }
                 if (now - windowStart >= 1000L) {
                     val fpsValue = frameCount
                     frameCount = 0
@@ -138,7 +170,6 @@ fun HandVisionScreen() {
                         revision++
                     }
                 }
-                mainHandler.post { frame = upright.asImageBitmap() }
                 tracker.detect(upright, now)
             } catch (t: Throwable) {
                 mainHandler.post { error = "Camera frame error: ${t.message ?: t.javaClass.simpleName}" }
@@ -153,13 +184,15 @@ fun HandVisionScreen() {
             try {
                 val bound = future.get()
                 provider = bound
+                val preview = Preview.Builder().build().also { it.setSurfaceProvider(previewView.surfaceProvider) }
                 val analysis = ImageAnalysis.Builder()
+                    .setTargetResolution(android.util.Size(640, 480))
                     .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_RGBA_8888)
                     .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
                     .build()
                 analysis.setAnalyzer(worker, analyzer)
                 bound.unbindAll()
-                bound.bindToLifecycle(lifecycleOwner, CameraSelector.DEFAULT_FRONT_CAMERA, analysis)
+                bound.bindToLifecycle(lifecycleOwner, CameraSelector.DEFAULT_FRONT_CAMERA, preview, analysis)
             } catch (t: Throwable) {
                 mainHandler.post { error = "Camera start nahi hua: ${t.message ?: t.javaClass.simpleName}" }
             }
@@ -172,7 +205,6 @@ fun HandVisionScreen() {
                 synth.stop()
             }
             worker.shutdown()
-            frame = null
         }
     }
 
@@ -183,18 +215,15 @@ fun HandVisionScreen() {
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                Text(
-                    "Hand Vision ke liye camera permission chahiye.",
-                    color = Color(0xFFB0F4FF),
-                    fontSize = 14.sp
-                )
+                Text("Hand Vision ke liye camera permission chahiye.", color = Color(0xFFB0F4FF), fontSize = 14.sp)
                 Button(onClick = { permissionLauncher.launch(Manifest.permission.CAMERA) }) {
                     Text("Camera permission do")
                 }
             }
         } else {
+            AndroidView(factory = { previewView }, modifier = Modifier.fillMaxSize())
             Canvas(Modifier.fillMaxSize()) {
-                drawVisionScene(frame, session, nativePaint, rev)
+                drawOverlay(session, frameWidth, frameHeight, nativePaint, revision)
             }
         }
 
@@ -203,9 +232,7 @@ fun HandVisionScreen() {
                 message,
                 color = Color(0xFFFF6B6B),
                 fontSize = 12.sp,
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .padding(top = 8.dp, start = 12.dp, end = 12.dp)
+                modifier = Modifier.align(Alignment.TopCenter).padding(top = 8.dp, start = 12.dp, end = 12.dp)
             )
         }
 
@@ -216,18 +243,20 @@ fun HandVisionScreen() {
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    VisionMode.entries.forEach { mode ->
-                        ChipButton(mode.label, selected = session.mode == mode) {
-                            session.mode = mode
+                    VisionMode.entries.forEach { m ->
+                        ChipButton(m.label, selected = mode == m) {
+                            mode = m
+                            session.mode = m
                             revision++
                         }
                     }
                 }
-                if (session.mode == VisionMode.AIR_GUITAR) {
+                if (mode == VisionMode.AIR_GUITAR) {
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        SoundPack.entries.forEach { pack ->
-                            ChipButton(pack.label, selected = session.pack == pack) {
-                                session.pack = pack
+                        SoundPack.entries.forEach { p ->
+                            ChipButton(p.label, selected = pack == p) {
+                                pack = p
+                                session.pack = p
                                 revision++
                             }
                         }
@@ -238,12 +267,12 @@ fun HandVisionScreen() {
                         session.clear()
                         revision++
                     }
-                    ChipButton("Hide buttons (H)", selected = false) { buttonsVisible = false }
+                    ChipButton("Hide (H)", selected = false) { buttonsVisible = false }
                 }
             }
         } else {
             Box(Modifier.align(Alignment.BottomEnd).padding(10.dp)) {
-                ChipButton("Show buttons (H)", selected = false) { buttonsVisible = true }
+                ChipButton("Show (H)", selected = false) { buttonsVisible = true }
             }
         }
     }
@@ -264,70 +293,99 @@ private fun ChipButton(label: String, selected: Boolean, onClick: () -> Unit) {
     }
 }
 
-private fun DrawScope.drawVisionScene(
-    image: ImageBitmap?,
+private fun DrawScope.drawOverlay(
     session: VisionSession,
+    frameW: Float,
+    frameH: Float,
     nativePaint: AndroidPaint,
-    @Suppress("UNUSED_PARAMETER") revision: Int
+    @Suppress("UNUSED_PARAMETER") revisionRead: Int
 ) {
-    val w = size.width
-    val h = size.height
-    if (image != null) {
-        drawImage(image, dstSize = IntSize(w.toInt(), h.toInt()))
-    } else {
-        drawRect(Color(0xFF05080C))
+    if (frameW <= 0f || frameH <= 0f) return
+    val mapper = FrameMapper(size.width, size.height, frameW, frameH, mirrored = true)
+    fun at(p: HandPoint): Offset {
+        val (x, y) = mapper.toView(p.x, p.y)
+        return Offset(x, y)
     }
 
-    // Pinch boxes: red frame, faint red fill, white diagonal crosshair, and "#01 (x, y)" label.
-    session.pinch.boxes().forEach { box ->
-        val topLeft = Offset(box.left * w, box.top * h)
-        val boxSize = Size(box.width * w, box.height * h)
-        drawRect(Color(0x33FF2D2D), topLeft = topLeft, size = boxSize)
-        drawRect(Color(0xFFFF2D2D), topLeft = topLeft, size = boxSize, style = Stroke(width = 4f))
-        val bottomRight = Offset(topLeft.x + boxSize.width, topLeft.y + boxSize.height)
-        drawLine(Color.White, topLeft, bottomRight, strokeWidth = 2f)
-        drawLine(Color.White, Offset(bottomRight.x, topLeft.y), Offset(topLeft.x, bottomRight.y), strokeWidth = 2f)
-        nativePaint.color = android.graphics.Color.WHITE
-        drawContext.canvas.nativeCanvas.drawText(
-            "#%02d (%.2f, %.2f)".format(box.id, box.left, box.top),
-            topLeft.x,
-            topLeft.y - 10f,
-            nativePaint
-        )
-    }
-
-    // Air instrument: glowing laser trail per hand.
-    if (session.mode == VisionMode.AIR_GUITAR) {
+    if (session.mode == VisionMode.SMOKE || session.mode == VisionMode.AIR_GUITAR) {
         for (slot in 0..1) {
             val points = session.trailOf(slot)
             if (points.size < 2) continue
             val path = Path()
             points.forEachIndexed { index, point ->
-                val o = Offset(point.x * w, point.y * h)
+                val o = at(point)
                 if (index == 0) path.moveTo(o.x, o.y) else path.lineTo(o.x, o.y)
             }
-            drawPath(path, Color(0x6600E5FF), style = Stroke(width = 24f, cap = StrokeCap.Round))
+            drawPath(path, Color(0x5500E5FF), style = Stroke(width = 26f, cap = StrokeCap.Round))
             drawPath(path, Color(0xAA66F6FF), style = Stroke(width = 10f, cap = StrokeCap.Round))
-            drawPath(path, Color.White, style = Stroke(width = 3.5f, cap = StrokeCap.Round))
+            drawPath(path, Color.White, style = Stroke(width = 3f, cap = StrokeCap.Round))
         }
     }
 
-    // Skeletons: red bones, green joints.
+    if (session.mode == VisionMode.BOXES || session.mode == VisionMode.XRAY) {
+        session.pinch.boxes().forEach { box ->
+            val (ax, ay) = mapper.toView(box.left, box.top)
+            val (bx, by) = mapper.toView(box.right, box.bottom)
+            drawBracketBox(box, min(ax, bx), min(ay, by), max(ax, bx), max(ay, by), nativePaint)
+        }
+    }
+
     session.hands.forEach { hand ->
-        HAND_BONES.forEach { (a, b) ->
-            drawLine(
-                Color(0xFFFF2D2D),
-                Offset(hand.points[a].x * w, hand.points[a].y * h),
-                Offset(hand.points[b].x * w, hand.points[b].y * h),
-                strokeWidth = 5f
-            )
-        }
-        hand.points.forEach { p ->
-            drawCircle(Color(0xFF39FF14), radius = 7f, center = Offset(p.x * w, p.y * h))
-        }
+        if (session.mode == VisionMode.XRAY) drawXray(hand) { p -> at(p) } else drawSkeleton(hand) { p -> at(p) }
     }
 
     drawHud(session, nativePaint)
+}
+
+/** White corner brackets, a center crosshair, and a coordinate label. */
+private fun DrawScope.drawBracketBox(
+    box: PinchBox,
+    left: Float,
+    top: Float,
+    right: Float,
+    bottom: Float,
+    nativePaint: AndroidPaint
+) {
+    val color = if (box.kept) Color.White else Color(0x99FFFFFF)
+    val len = (min(right - left, bottom - top) * 0.22f).coerceIn(14f, 40f)
+    val w = 4f
+    drawLine(color, Offset(left, top), Offset(left + len, top), w)
+    drawLine(color, Offset(left, top), Offset(left, top + len), w)
+    drawLine(color, Offset(right, top), Offset(right - len, top), w)
+    drawLine(color, Offset(right, top), Offset(right, top + len), w)
+    drawLine(color, Offset(left, bottom), Offset(left + len, bottom), w)
+    drawLine(color, Offset(left, bottom), Offset(left, bottom - len), w)
+    drawLine(color, Offset(right, bottom), Offset(right - len, bottom), w)
+    drawLine(color, Offset(right, bottom), Offset(right, bottom - len), w)
+    val cx = (left + right) / 2f
+    val cy = (top + bottom) / 2f
+    drawLine(color, Offset(cx - 9f, cy), Offset(cx + 9f, cy), 2f)
+    drawLine(color, Offset(cx, cy - 9f), Offset(cx, cy + 9f), 2f)
+    nativePaint.color = android.graphics.Color.WHITE
+    drawContext.canvas.nativeCanvas.drawText(
+        "#%02d  x %.2f  y %.2f  w %.2f  h %.2f".format(box.id, box.left, box.top, box.width, box.height),
+        left,
+        top - 10f,
+        nativePaint
+    )
+}
+
+private fun DrawScope.drawSkeleton(hand: HandSample, at: (HandPoint) -> Offset) {
+    HAND_BONES.forEach { (a, b) ->
+        drawLine(Color(0xAA9FF7FF), at(hand.points[a]), at(hand.points[b]), strokeWidth = 2.5f)
+    }
+    hand.points.forEach { p -> drawCircle(Color(0xFF39FF14), radius = 5f, center = at(p)) }
+}
+
+/** X-ray look: glowing bone shafts with a white core, and hollow joints. */
+private fun DrawScope.drawXray(hand: HandSample, at: (HandPoint) -> Offset) {
+    HAND_BONES.forEach { (a, b) ->
+        val start = at(hand.points[a])
+        val end = at(hand.points[b])
+        drawLine(Color(0x5500E5FF), start, end, strokeWidth = 14f, cap = StrokeCap.Round)
+        drawLine(Color(0xFFEFFFFF), start, end, strokeWidth = 3f, cap = StrokeCap.Round)
+    }
+    hand.points.forEach { p -> drawCircle(Color(0xFF7FFFD4), radius = 8f, center = at(p), style = Stroke(width = 2f)) }
 }
 
 private fun DrawScope.drawHud(session: VisionSession, nativePaint: AndroidPaint) {
@@ -341,19 +399,18 @@ private fun DrawScope.drawHud(session: VisionSession, nativePaint: AndroidPaint)
                 (if (gap < HandSample.PINCH_GAP) "fingers touch" else "fingers apart") + ", gap %.2f".format(gap)
             } ?: "fingers: --"
         )
-        var fpsLine = "fps ${session.fps}"
+        var line = "fps ${session.fps} | ${session.mode.label}"
         if (session.mode == VisionMode.AIR_GUITAR) {
-            fpsLine += if (session.soundReady) "  | sound ${session.pack.label}" else "  | sound off"
-            if (session.lastNote.isNotEmpty()) fpsLine += "  | last note ${session.lastNote}"
+            line += if (session.soundReady) " | sound on" else " | sound off"
+            if (session.lastNote.isNotEmpty()) line += " | ${session.lastNote}"
         }
-        add(fpsLine)
+        add(line)
     }
-    val lineHeight = 36f
-    val boxHeight = lineHeight * lines.size + 16f
-    drawRect(Color(0xAA000000), topLeft = Offset(12f, 12f), size = Size(560f, boxHeight))
+    val lineHeight = 34f
+    drawRect(Color(0xAA000000), topLeft = Offset(12f, 12f), size = androidx.compose.ui.geometry.Size(620f, lineHeight * lines.size + 16f))
     nativePaint.color = android.graphics.Color.rgb(180, 255, 200)
     lines.forEachIndexed { index, text ->
-        drawContext.canvas.nativeCanvas.drawText(text, 24f, 44f + index * lineHeight, nativePaint)
+        drawContext.canvas.nativeCanvas.drawText(text, 24f, 42f + index * lineHeight, nativePaint)
     }
 }
 
@@ -366,10 +423,9 @@ private val HAND_BONES: List<Pair<Int, Int>> = listOf(
     0 to 17
 )
 
-/** Rotates a camera frame upright and mirrors it, so the view matches a selfie and the landmarks line up. */
-private fun uprightMirrored(source: Bitmap, rotationDegrees: Int): Bitmap {
-    val matrix = Matrix()
-    matrix.postRotate(rotationDegrees.toFloat())
-    matrix.postScale(-1f, 1f)
+/** Rotates a camera frame upright. No mirroring here: the overlay mapper mirrors to match the preview. */
+private fun rotateUpright(source: Bitmap, rotationDegrees: Int): Bitmap {
+    if (rotationDegrees == 0) return source
+    val matrix = Matrix().apply { postRotate(rotationDegrees.toFloat()) }
     return Bitmap.createBitmap(source, 0, 0, source.width, source.height, matrix, true)
 }
