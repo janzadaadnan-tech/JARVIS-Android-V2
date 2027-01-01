@@ -20,16 +20,29 @@ private class GuitarHandState {
 }
 
 /**
- * Everything the Vision tab keeps between frames: pinch boxes, trails, the last hands and HUD
- * numbers. Not Compose state; the screen only redraws the overlay when it is told a frame changed.
+ * Everything the Vision tab keeps between frames: pinch boxes, trails, the last hands, the last
+ * face and HUD numbers. Not Compose state; the screen redraws the overlay when told a frame changed.
  */
 class VisionSession(private val synth: GuitarSynth?) {
     val pinch = PinchBoxController()
     private val guitar = Array(2) { GuitarHandState() }
 
+    // Pinch debounce: a box starts only after PINCH_ON_FRAMES frames of a real pinch, and ends
+    // only after RELEASE_FRAMES frames without one. A single noisy frame never creates a box.
+    private var pinchFrames = 0
+    private var releaseFrames = 0
+    private var held = false
+    private var lastPinchPoint: HandPoint? = null
+
     var hands: List<HandSample> = emptyList()
         private set
+
+    /** Face landmarks (X-ray mode only). Each face is a list of normalized points. */
+    var faces: List<List<HandPoint>> = emptyList()
+        private set
+
     var mode = VisionMode.BOXES
+        private set
     var pack = SoundPack.GUITAR
     var fps = 0
     var lastNote = ""
@@ -38,15 +51,27 @@ class VisionSession(private val synth: GuitarSynth?) {
 
     fun trailOf(slot: Int): List<HandPoint> = guitar[slot].trail.toList()
 
+    /** Changes mode and drops everything the old mode drew, so no stale box or trail carries over. */
+    fun switchMode(next: VisionMode) {
+        if (next == mode) return
+        clear()
+        if (next != VisionMode.XRAY) faces = emptyList()
+        mode = next
+    }
+
+    /** Hands currently pinched, as pinch points. Used for the harp strings. */
+    fun activePinches(): List<HandPoint> =
+        hands.filter { it.pinchGap() < HandSample.PINCH_GAP }.map { it.pinchPoint() }
+
+    fun onFaces(detected: List<List<HandPoint>>) {
+        faces = if (mode == VisionMode.XRAY) detected else emptyList()
+    }
+
     /** Feed one tracked frame. `timeMs` must be monotonic (SystemClock.uptimeMillis). */
     fun onFrame(detected: List<HandSample>, timeMs: Long) {
         hands = detected
         when (mode) {
-            VisionMode.BOXES, VisionMode.XRAY -> {
-                val closest = detected.minByOrNull { it.pinchGap() }
-                val pinching = closest?.takeIf { it.pinchGap() < HandSample.PINCH_GAP }
-                pinch.update(pinching?.pinchPoint())
-            }
+            VisionMode.BOXES, VisionMode.XRAY -> updatePinch(detected)
             VisionMode.SMOKE -> updateGuitar(detected, timeMs, playSound = false)
             VisionMode.AIR_GUITAR -> updateGuitar(detected, timeMs, playSound = true)
         }
@@ -54,7 +79,31 @@ class VisionSession(private val synth: GuitarSynth?) {
 
     fun clear() {
         pinch.clear()
-        guitar.forEach { it.trail.clear() }
+        guitar.forEach {
+            it.trail.clear()
+            it.wasPinched = false
+        }
+        pinchFrames = 0
+        releaseFrames = 0
+        held = false
+        lastPinchPoint = null
+    }
+
+    private fun updatePinch(detected: List<HandSample>) {
+        val closest = detected.minByOrNull { it.pinchGap() }
+        val pinching = closest?.takeIf { it.pinchGap() < HandSample.PINCH_GAP }
+        if (pinching != null) {
+            pinchFrames++
+            releaseFrames = 0
+        } else {
+            releaseFrames++
+            pinchFrames = 0
+        }
+        held = if (held) releaseFrames < RELEASE_FRAMES else pinchFrames >= PINCH_ON_FRAMES
+        val point = pinching?.pinchPoint()
+        if (point != null) lastPinchPoint = point
+        if (!held) lastPinchPoint = null
+        pinch.update(if (held) point ?: lastPinchPoint else null)
     }
 
     private fun updateGuitar(detected: List<HandSample>, timeMs: Long, playSound: Boolean) {
@@ -86,7 +135,10 @@ class VisionSession(private val synth: GuitarSynth?) {
             }
             state.wasPinched = pinched
 
-            if (pinched || state.speed > FLICK_SPEED) {
+            // Smoke always leaves a puff at the fingertip while the hand is visible.
+            // Harp/Guitar leaves a trail only while pinching or flicking fast.
+            val leaveTrail = !playSound || pinched || state.speed > FLICK_SPEED
+            if (leaveTrail) {
                 state.trail.addLast(tip)
                 while (state.trail.size > MAX_TRAIL) state.trail.removeFirst()
             } else if (state.trail.isNotEmpty()) {
@@ -105,6 +157,8 @@ class VisionSession(private val synth: GuitarSynth?) {
         private const val FLICK_SPEED = 1.2f
         private const val FULL_VOLUME_SPEED = 3f
         private const val MAX_TRAIL = 40
+        private const val PINCH_ON_FRAMES = 3
+        private const val RELEASE_FRAMES = 4
 
         val SCALE: DoubleArray = buildList {
             for (octave in 0..1) {

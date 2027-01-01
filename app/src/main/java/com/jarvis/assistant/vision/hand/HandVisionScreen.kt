@@ -1,5 +1,9 @@
 package com.jarvis.assistant.vision.hand
 
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.math.PI
+import kotlin.math.sin
+
 import android.Manifest
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
@@ -45,6 +49,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.nativeCanvas
@@ -99,6 +104,8 @@ fun HandVisionScreen() {
 
     val synth = remember { GuitarSynth() }
     val session = remember { VisionSession(synth) }
+    // Read on the analyzer thread: the face model runs only while X-ray mode is on.
+    val faceWanted = remember { AtomicBoolean(false) }
     val previewView = remember { PreviewView(context).apply { scaleType = PreviewView.ScaleType.FILL_CENTER } }
     val nativePaint = remember { AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG).apply { textSize = 28f; typeface = Typeface.MONOSPACE } }
 
@@ -143,6 +150,11 @@ fun HandVisionScreen() {
             },
             onError = { message -> mainHandler.post { error = message } }
         )
+        val faceTracker = FaceTracker(
+            context.applicationContext,
+            onFaces = { faces, _ -> mainHandler.post { session.onFaces(faces); revision++ } },
+            onError = { message -> mainHandler.post { error = message } }
+        )
         worker.execute {
             tracker.start()
             synth.start()
@@ -171,6 +183,12 @@ fun HandVisionScreen() {
                     }
                 }
                 tracker.detect(upright, now)
+                if (faceWanted.get()) {
+                    if (faceTracker.ensureStarted()) faceTracker.detect(upright, now)
+                } else if (faceTracker.isActive) {
+                    faceTracker.close()
+                    mainHandler.post { session.onFaces(emptyList()); revision++ }
+                }
             } catch (t: Throwable) {
                 mainHandler.post { error = "Camera frame error: ${t.message ?: t.javaClass.simpleName}" }
             } finally {
@@ -202,6 +220,7 @@ fun HandVisionScreen() {
             runCatching { provider?.unbindAll() }
             worker.execute {
                 tracker.close()
+                faceTracker.close()
                 synth.stop()
             }
             worker.shutdown()
@@ -246,7 +265,8 @@ fun HandVisionScreen() {
                     VisionMode.entries.forEach { m ->
                         ChipButton(m.label, selected = mode == m) {
                             mode = m
-                            session.mode = m
+                            session.switchMode(m)
+                            faceWanted.set(m == VisionMode.XRAY)
                             revision++
                         }
                     }
@@ -307,7 +327,11 @@ private fun DrawScope.drawOverlay(
         return Offset(x, y)
     }
 
-    if (session.mode == VisionMode.SMOKE || session.mode == VisionMode.AIR_GUITAR) {
+    if (session.mode == VisionMode.SMOKE) {
+        for (slot in 0..1) drawSmoke(session.trailOf(slot)) { p -> at(p) }
+    }
+
+    if (session.mode == VisionMode.AIR_GUITAR) {
         for (slot in 0..1) {
             val points = session.trailOf(slot)
             if (points.size < 2) continue
@@ -320,6 +344,7 @@ private fun DrawScope.drawOverlay(
             drawPath(path, Color(0xAA66F6FF), style = Stroke(width = 10f, cap = StrokeCap.Round))
             drawPath(path, Color.White, style = Stroke(width = 3f, cap = StrokeCap.Round))
         }
+        drawStrings(session.activePinches()) { p -> at(p) }
     }
 
     if (session.mode == VisionMode.BOXES || session.mode == VisionMode.XRAY) {
@@ -328,6 +353,10 @@ private fun DrawScope.drawOverlay(
             val (bx, by) = mapper.toView(box.right, box.bottom)
             drawBracketBox(box, min(ax, bx), min(ay, by), max(ax, bx), max(ay, by), nativePaint)
         }
+    }
+
+    if (session.mode == VisionMode.XRAY) {
+        session.faces.forEach { face -> drawSkull(face) { p -> at(p) } }
     }
 
     session.hands.forEach { hand ->
@@ -382,6 +411,7 @@ private fun DrawScope.drawXray(hand: HandSample, at: (HandPoint) -> Offset) {
     HAND_BONES.forEach { (a, b) ->
         val start = at(hand.points[a])
         val end = at(hand.points[b])
+        drawLine(Color(0x338A2BE2), start, end, strokeWidth = 30f, cap = StrokeCap.Round)
         drawLine(Color(0x5500E5FF), start, end, strokeWidth = 14f, cap = StrokeCap.Round)
         drawLine(Color(0xFFEFFFFF), start, end, strokeWidth = 3f, cap = StrokeCap.Round)
     }
@@ -412,6 +442,79 @@ private fun DrawScope.drawHud(session: VisionSession, nativePaint: AndroidPaint)
     lines.forEachIndexed { index, text ->
         drawContext.canvas.nativeCanvas.drawText(text, 24f, 42f + index * lineHeight, nativePaint)
     }
+}
+
+/** Soft particle trail: older puffs are bigger and fainter, the newest is small and bright. */
+private fun DrawScope.drawSmoke(points: List<HandPoint>, at: (HandPoint) -> Offset) {
+    val n = points.size
+    points.forEachIndexed { index, point ->
+        val t = (index + 1).toFloat() / n
+        val center = at(point)
+        val radius = 12f + 46f * (1f - t)
+        drawCircle(Color(0f, 0.9f, 1f, 0.04f + 0.16f * t), radius = radius, center = center)
+        drawCircle(Color(0.75f, 0.45f, 1f, 0.03f + 0.10f * t), radius = radius * 0.55f, center = center)
+        drawCircle(Color.White.copy(alpha = 0.05f + 0.20f * t), radius = 4f + 4f * t, center = center)
+    }
+}
+
+/** Glowing harp strings: one string joins two pinched hands and vibrates while it is held. */
+private fun DrawScope.drawStrings(pinches: List<HandPoint>, at: (HandPoint) -> Offset) {
+    pinches.forEach { p -> drawCircle(Color(0xFFB0F4FF), radius = 7f, center = at(p)) }
+    if (pinches.size < 2) return
+    val a = at(pinches[0])
+    val b = at(pinches[1])
+    val time = (System.nanoTime() / 1_000_000_000.0).toFloat()
+    val path = Path()
+    val steps = 32
+    for (i in 0..steps) {
+        val t = i.toFloat() / steps
+        val x = a.x + (b.x - a.x) * t
+        val y = a.y + (b.y - a.y) * t
+        val wobble = 12f * sin(PI.toFloat() * t) * sin(time * 2f * PI.toFloat() * 6f)
+        if (i == 0) path.moveTo(x, y + wobble) else path.lineTo(x, y + wobble)
+    }
+    drawPath(path, Color(0x6600E5FF), style = Stroke(width = 14f, cap = StrokeCap.Round))
+    drawPath(path, Color(0xDDEFFFFF), style = Stroke(width = 3f, cap = StrokeCap.Round))
+}
+
+// Face-mesh indices (MediaPipe FaceLandmarker, 468 points). Outlines approximate the skull.
+private val FACE_OVAL = intArrayOf(
+    10, 338, 297, 332, 284, 251, 389, 356, 454, 323, 361, 288, 397, 365, 379, 378, 400, 377,
+    152, 148, 176, 149, 150, 136, 172, 58, 132, 93, 234, 127, 162, 21, 54, 103, 67, 109
+)
+private val LEFT_EYE_SOCKET = intArrayOf(33, 160, 158, 133, 153, 144)
+private val RIGHT_EYE_SOCKET = intArrayOf(362, 385, 387, 263, 373, 380)
+private val NASAL_CAVITY = intArrayOf(168, 64, 98, 2, 327, 294)
+private val JAW_TEETH = intArrayOf(61, 146, 91, 181, 84, 17, 314, 405, 321, 375, 291)
+
+/** Glowing purple-white skull outline over one face, with a neck hint below the jaw. */
+private fun DrawScope.drawSkull(face: List<HandPoint>, at: (HandPoint) -> Offset) {
+    if (face.size < 468) return
+    fun outline(indices: IntArray, closed: Boolean = true): Path = Path().apply {
+        indices.forEachIndexed { i, idx ->
+            val o = at(face[idx])
+            if (i == 0) moveTo(o.x, o.y) else lineTo(o.x, o.y)
+        }
+        if (closed) close()
+    }
+    val parts = listOf(
+        outline(FACE_OVAL),
+        outline(LEFT_EYE_SOCKET),
+        outline(RIGHT_EYE_SOCKET),
+        outline(NASAL_CAVITY),
+        outline(JAW_TEETH)
+    )
+    parts.forEach { path ->
+        drawPath(path, Color(0x668A2BE2), style = Stroke(width = 18f, cap = StrokeCap.Round, join = StrokeJoin.Round))
+        drawPath(path, Color(0xCCDDB8FF), style = Stroke(width = 6f, cap = StrokeCap.Round, join = StrokeJoin.Round))
+        drawPath(path, Color.White, style = Stroke(width = 2f, cap = StrokeCap.Round, join = StrokeJoin.Round))
+    }
+    // Neck hint: two faint lines down from the jaw corners.
+    val leftJaw = at(face[234])
+    val rightJaw = at(face[454])
+    val neckTop = at(face[152])
+    drawLine(Color(0x889F7AFF), Offset(leftJaw.x, neckTop.y), Offset(leftJaw.x, neckTop.y + 140f), strokeWidth = 4f)
+    drawLine(Color(0x889F7AFF), Offset(rightJaw.x, neckTop.y), Offset(rightJaw.x, neckTop.y + 140f), strokeWidth = 4f)
 }
 
 private val HAND_BONES: List<Pair<Int, Int>> = listOf(
