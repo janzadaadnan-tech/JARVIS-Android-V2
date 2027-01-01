@@ -197,6 +197,22 @@ jobs:
             https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task
           test "$(stat -c%s app/src/main/assets/face_landmarker.task)" -gt 1000000
 
+      - name: Download public-domain anatomical X-ray assets
+        run: |
+          set -euo pipefail
+          mkdir -p app/src/main/assets
+          curl -fsSL --retry 3 -o app/src/main/assets/xray_skull.png 'https://commons.wikimedia.org/wiki/Special:Redirect/file/Human_skull_front_bones_librsvg.png'
+          curl -fsSL --retry 3 -o app/src/main/assets/xray_hand.png 'https://commons.wikimedia.org/wiki/Special:Redirect/file/Hand_bone.png'
+          test "$(stat -c%s app/src/main/assets/xray_skull.png)" -gt 10000
+          test "$(stat -c%s app/src/main/assets/xray_hand.png)" -gt 10000
+          file app/src/main/assets/xray_skull.png app/src/main/assets/xray_hand.png
+          cat > app/src/main/assets/XRAY_ASSET_LICENSES.txt <<'EOF'
+          Human skull front bones librsvg.png — Wikimedia Commons, LadyofHats, Public Domain.
+          https://commons.wikimedia.org/wiki/File:Human_skull_front_bones_librsvg.png
+          Hand bone.png — Wikimedia Commons, Gray's Anatomy source image, Public Domain.
+          https://commons.wikimedia.org/wiki/File:Hand_bone.png
+          EOF
+
       - name: Download NASA Blue Marble Earth texture (public domain)
         run: |
           set -euo pipefail
