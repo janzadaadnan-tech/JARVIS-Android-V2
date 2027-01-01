@@ -44,13 +44,13 @@ fun VideoEditorScreen(onBack: () -> Unit) {
     var trimEnd by remember { mutableFloatStateOf(1f) }
     val player= remember { ExoPlayer.Builder(context).build() }
     DisposableEffect(Unit) { onDispose { player.release() } }
-    val picker=rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { selected -> uri=selected; if(selected!=null){ player.setMediaItem(MediaItem.fromUri(selected)); player.prepare(); player.playWhenReady=false; message="Video ready" } }
+    DisposableEffect(player) {\n        val listener = object : Player.Listener {\n            override fun onTimelineChanged(timeline: androidx.media3.common.Timeline, reason: Int) {\n                if (player.duration > 0) duration = player.duration\n            }\n            override fun onPlaybackStateChanged(playbackState: Int) {\n                if (playbackState == Player.STATE_READY && player.duration > 0) duration = player.duration\n            }\n        }\n        player.addListener(listener)\n        onDispose { player.removeListener(listener) }\n    }\n    val picker=rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { selected -> uri=selected; if(selected!=null){ duration=0L; trimStart=0f; trimEnd=1f; player.setMediaItem(MediaItem.fromUri(selected)); player.prepare(); player.playWhenReady=false; message="Video ready" } }
     fun export() {
         val source=uri ?: return
         exporting=true; message="Exporting MP4…"
         val output=File(context.cacheDir,"jarvis_export_" + System.currentTimeMillis()+".mp4")
         val media=MediaItem.Builder().setUri(source).setClippingConfiguration(MediaItem.ClippingConfiguration.Builder().setStartPositionMs((trimStart*duration).toLong()).setEndPositionMs((trimEnd*duration).toLong().coerceAtLeast((trimStart*duration).toLong()+500)).build()).build()
-        val edited=EditedMediaItem.Builder(media).setRemoveAudio(muted).setEffects(androidx.media3.transformer.Effects(emptyList(),listOf(ScaleAndRotateTransformation.Builder().setRotationDegrees(rotation).build()))).build()
+        val edited=EditedMediaItem.Builder(media).setRemoveAudio(muted).setEffects(androidx.media3.transformer.Effects(emptyList(),listOf(ScaleAndRotateTransformation.Builder().setRotationDegrees(rotation).build(), androidx.media3.effect.Presentation.createForHeight(when (resolution) { "720p" -> 720; "4K" -> 2160; else -> 1080 })))).build()
         val transformer=Transformer.Builder(context).setVideoMimeType(MimeTypes.VIDEO_H264).setAudioMimeType(MimeTypes.AUDIO_AAC).addListener(object:Transformer.Listener {
             override fun onCompleted(composition: androidx.media3.transformer.Composition, result: ExportResult) {
                 exporting=false

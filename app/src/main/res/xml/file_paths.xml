@@ -2,4 +2,4 @@
 <paths>
     <cache-path name="apk_updates" path="updates/" />
     <cache-path name="v3_exports" path="v3_exports/" />
-</paths>
+    <cache-path name="photo_editor_share" path="." />\n</paths>
