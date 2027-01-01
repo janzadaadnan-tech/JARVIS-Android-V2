@@ -54,6 +54,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
@@ -301,7 +302,7 @@ fun HandVisionScreen() {
             ) {
                 Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     VisionMode.entries.forEach { m ->
-                        ChipButton(m.label, selected = mode == m) {
+                        ChipButton(if (m == VisionMode.HOLOGRAM) "Holo" else m.label, selected = mode == m) {
                             mode = m
                             session.switchMode(m)
                             faceWanted.set(m == VisionMode.XRAY)
@@ -375,7 +376,7 @@ private fun DrawScope.drawOverlay(
     }
 
     if (session.mode == VisionMode.SMOKE) {
-        for (slot in 0..1) drawSmoke(session.trailOf(slot)) { p -> at(p) }
+        drawSmoke(session.smokeTrailPoints()) { p -> at(p) }
     }
 
     if (session.mode == VisionMode.AIR_GUITAR) {
