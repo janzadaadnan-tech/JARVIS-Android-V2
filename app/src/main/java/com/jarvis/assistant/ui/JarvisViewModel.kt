@@ -1221,7 +1221,11 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         brainJob = viewModelScope.launch {
             // Normalize first (misheard Urdu search word, YouTube spellings), keep the raw transcript for the brain.
             val normalized = UrduNormalizer.normalize(text)
-            val plan = BrainClient.plan(workerUrl, normalized, JarvisControlService.currentPackage, prior, text)
+            val mood = com.jarvis.assistant.mood.MoodEngine().analyze(text)
+            val persona = com.jarvis.assistant.persona.PersonaEngine()
+            persona.matchVoiceCommand(text)
+            val experience = "Mood=${mood.mood.name}; tone=${mood.suggestedReplyStyle}; ${persona.systemPromptAddition()}"
+            val plan = BrainClient.plan(workerUrl, normalized, JarvisControlService.currentPackage, prior, text, experience)
             when {
                 plan == null -> continueLocally(text)
                 plan.intent == "actions" && plan.steps.isNotEmpty() && !plan.needsClarification -> {

@@ -43,7 +43,8 @@ object BrainClient {
         transcript: String,
         foregroundPackage: String?,
         recentTurns: List<ChatMessage>,
-        rawTranscript: String = transcript
+        rawTranscript: String = transcript,
+        experienceContext: String = ""
     ): BrainPlan? = withContext(Dispatchers.IO) {
         val history = recentTurns
             .filter { it.role == ChatRole.USER || it.role == ChatRole.ASSISTANT }
@@ -52,7 +53,7 @@ object BrainClient {
                 val role = if (turn.role == ChatRole.ASSISTANT) "assistant" else "user"
                 """{"role":"$role","content":${jsonString(turn.content.take(400))}}"""
             }
-        val payload = """{"transcript":${jsonString(transcript)},"raw":${jsonString(rawTranscript)},"foreground":${jsonString(foregroundPackage ?: "unknown")},"history":[${history.joinToString(",")}]}"""
+        val payload = """{"transcript":${jsonString(transcript)},"raw":${jsonString(rawTranscript)},"foreground":${jsonString(foregroundPackage ?: "unknown")},"history":[${history.joinToString(",")}],"experience_context":${jsonString(experienceContext)}}"""
         val (code, body) = postJson("$workerBaseUrl/plan", payload) ?: return@withContext null
         if (code !in 200..299) return@withContext null
         val planText = runCatching { org.json.JSONObject(body).optString("plan", "") }.getOrDefault("")
