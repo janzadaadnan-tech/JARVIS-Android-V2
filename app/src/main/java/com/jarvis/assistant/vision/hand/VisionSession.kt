@@ -28,6 +28,9 @@ private class GuitarHandState {
 class VisionSession(private val synth: GuitarSynth?) {
     val pinch = PinchBoxController()
     private val guitar = Array(2) { GuitarHandState() }
+    private val smokeTrail = ArrayDeque<HandPoint>()
+    private val smokeEmitAt = LongArray(2)
+    fun smokeTrailPoints(): List<HandPoint> = smokeTrail.toList()
 
     // Pinch debounce: a box starts only after PINCH_ON_FRAMES frames of a real pinch, and ends
     // only after RELEASE_FRAMES frames without one. A single noisy frame never creates a box.
@@ -200,6 +203,8 @@ class VisionSession(private val synth: GuitarSynth?) {
             it.trail.clear()
             it.wasPinched = false
         }
+        smokeTrail.clear()
+        smokeEmitAt.fill(0L)
         pinchFrames = 0
         releaseFrames = 0
         held = false
@@ -242,6 +247,12 @@ class VisionSession(private val synth: GuitarSynth?) {
             state.speed = state.speed * 0.6f + instantSpeed * 0.4f
             state.lastTip = tip
             state.lastTimeMs = timeMs
+
+            if (!playSound && timeMs - smokeEmitAt[slot] >= 100L) {
+                intArrayOf(4, 8, 12, 16, 20).forEach { landmark -> smokeTrail.addLast(hand.points[landmark]) }
+                smokeEmitAt[slot] = timeMs
+                while (smokeTrail.size > 180) smokeTrail.removeFirst()
+            }
 
             val pinched = hand.pinchGap() < HandSample.PINCH_GAP
             if (pinched && !state.wasPinched && playSound) {
