@@ -100,6 +100,9 @@ import com.jarvis.assistant.voice.ContinuousListeningService
 import com.jarvis.assistant.voice.PendingVoiceCommand
 import com.jarvis.assistant.diagnostics.CrashLogScreen
 import com.jarvis.assistant.diagnostics.CrashReporter
+import com.jarvis.assistant.editor.photo.PhotoEditorScreen
+import com.jarvis.assistant.editor.video.VideoEditorScreen
+import com.jarvis.assistant.editor.ai.AiStudioScreen
 
 class MainActivity : ComponentActivity() {
     private val pendingLaunchAction = mutableStateOf<String?>(null)
@@ -208,6 +211,7 @@ private fun JarvisRootApp(
     onOAuthCallbackConsumed: () -> Unit = {}
 ) {
     val context = LocalContext.current
+    var editorRoute by remember { mutableStateOf<String?>(null) }
     val snackbarHostState = remember { SnackbarHostState() }
     val hud = LocalJarvisHudStyle.current
     var showBootSequence by remember {
@@ -361,6 +365,8 @@ private fun JarvisRootApp(
         }
     }
 
+    BackHandler(enabled = editorRoute != null) { editorRoute = null }
+
     BackHandler(enabled = state.selectedTab != JarvisTab.CHAT) {
         vm.selectTab(JarvisTab.CHAT)
     }
@@ -481,12 +487,15 @@ private fun JarvisRootApp(
         }
     ) { innerPadding ->
         Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding)
-                .imePadding()
+            modifier = Modifier.fillMaxSize().padding(innerPadding).imePadding()
         ) {
-            when (state.selectedTab) {
+            if (editorRoute != null) {
+                when (editorRoute) {
+                    "photo" -> com.jarvis.assistant.editor.photo.PhotoEditorScreen(onBack = { editorRoute = null })
+                    "video" -> com.jarvis.assistant.editor.video.VideoEditorScreen(onBack = { editorRoute = null })
+                    else -> com.jarvis.assistant.editor.ai.AiStudioScreen(onBack = { editorRoute = null }, onOpenPhoto = { editorRoute = "photo" })
+                }
+            } else when (state.selectedTab) {
                 JarvisTab.CHAT -> {
                     ChatScreen(
                         state = state,
@@ -512,6 +521,7 @@ private fun JarvisRootApp(
                         onOpenFuturisticSuite = { vm.openFuturisticSuite() },
                         onOpenV3Studio = { vm.openV3Studio() },
                         onOpenCreatorCenter = vm::openCreatorCenter,
+                        onOpenEditor = { editorRoute = it },
                         onToggleCoreVisual = { preferReactor ->
                             JarvisSoundEngine.playTap()
                             vm.updateSettings { it.copy(preferReactorOnDashboard = preferReactor) }
