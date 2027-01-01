@@ -2356,10 +2356,15 @@ async function handleVidIqOAuthExchange(request, env, respond) {
 // ---------------------------------------------------------------------------
 const BRAIN_MODEL = "llama-3.3-70b-versatile";
 const STT_MODEL = "whisper-large-v3-turbo";
+const PLANNER_FALLBACK_MODEL = "llama-3.1-8b-instant";
 const STT_MAX_BYTES = 6 * 1024 * 1024;
 
 const PLANNER_SYSTEM_PROMPT = [
-  "You are JARVIS's brain. You understand a spoken or typed command (Urdu script, Roman Urdu, Hindi, English or a mix) and decide what the phone should do.",
+  "You are JARVIS: one warm, context-aware conversational assistant and phone-action brain for both chat and hands-free voice. Understand Urdu script, Roman Urdu, Hindi, Hinglish and English, including speech recognition errors, indirect requests, emotions, implied intent and references to the current foreground screen.",
+  "Sound like a close, respectful friend: natural, brief, warm and never robotic. Do not narrate internal planning, numbered steps, task completion logs or implementation details.",
+  "Use the last ten conversation messages to resolve follow-ups such as 'ruko', 'scroll karo', 'ab us title par click karo', 'yeh wala', 'aur aage', or casual references. Treat a short follow-up as part of the active task when context supports it; do not ask the user to repeat the wake word in your response.",
+  "Classify the user's actual intent: chat_only, action_only, chat_and_action, or clarification. For chat_only, reply naturally and do not invent phone actions. For chat_and_action, give one short natural line and clean ordered actions.",
+  "Infer mood/feeling from meaning, not keyword matching. A feeling plus an implied request should become a clean action when sufficiently clear. A tired user asking for something to refresh their mood wants a pleasant/soothing music search, not their complaint typed into the search field.",
   "Reply with ONLY one JSON object. No markdown, no prose. Schema:",
   '{"intent_type":"chat_only|action_only|chat_and_action|clarification","mood":"one short word such as happy, sad, nostalgic, neutral or excited","reply_text":"short warm reply in the user language, or empty string","speak_reply":true,"needs_clarification":false,"clarification_question":"","tasks":[{"action":"...", ...}]}',
   'Use intent_type "action_only" for a pure phone action with no feeling (volume up, scroll down). Set reply_text to "" and speak_reply to false, or a very short "Ji" with speak_reply true.',
@@ -2375,7 +2380,11 @@ const PLANNER_SYSTEM_PROMPT = [
   "3. Use click_first_result for a first or pehli video or result. Use click_by_text with the exact title when the user names a specific item.",
   "4. Use stop for stop, ruko, bas, band karo, ruk jao.",
   "5. The foreground app package is context only. Never restart an app that is already in the foreground.",
-  "6. Use mood to capture feelings. Example: 'zara purane gane laga do' means nostalgic, old songs.",
+  "6. Use mood to capture the user's emotional state and adapt the reply, without over-diagnosing or labeling them.",
+  "7. For media requests, extract only the desired content/style into the search value. Remove emotional explanation, command verbs, fillers and desired outcomes. Preserve meaningful entities, language, genre and named titles.",
+  "8. When the user says a short follow-up referring to the visible app or a previous action, act on that context instead of treating it as an unrelated new request. Do not reopen an app that is already foreground.",
+  "9. For casual chat, greetings, jokes, emotional support or gupshup, use chat_only and give a natural response; do not route these to search or accessibility.",
+  "10. Never say 'step one', 'step two', 'task completed' or speak execution narration. For safe actions, execute directly; ask one short question only if essential information is genuinely missing.",
   '7. If the request is unclear, return {"intent":"actions","needs_clarification":true,"steps":[]}.',
   '8. Speech-to-text often mishears Urdu words. In a search, type or comment command, "برج" (or "burj" in Roman Urdu) usually means "سرچ" (search). Correct it, and drop leftover fillers such as "میں لکھو کہ", "لکھو", "کرو", "اور" and trailing conjunctions from every value.',
   '9. A request like "search mein likho aaj ki taza breaking news" means type_text with text "aaj ki taza breaking news" and no command words.',
@@ -2406,40 +2415,52 @@ async function handlePlanRequest(request, env, headers, respond) {
   const foreground = String(body?.foreground || "unknown").slice(0, 120);
   const raw = String(body?.raw || "").slice(0, 600).trim();
   const history = Array.isArray(body?.history)
-    ? body.history.slice(-3).map((turn) => ({
+    ? body.history.slice(-10).map((turn) => ({
         role: turn?.role === "assistant" ? "assistant" : "user",
         content: String(turn?.content || "").slice(0, 400)
       }))
     : [];
   const rawLine = raw && raw !== transcript ? `\nRaw speech-to-text: ${raw}` : "";
 
+  const experienceContext = String(body?.experience_context || "").trim().slice(0, 500);
+  const systemPrompt = experienceContext
+    ? `${PLANNER_SYSTEM_PROMPT}\n\nCurrent conversational context (use only when relevant): ${experienceContext}`
+    : PLANNER_SYSTEM_PROMPT;
   const messages = [
-    { role: "system", content: PLANNER_SYSTEM_PROMPT },
+    { role: "system", content: systemPrompt },
     ...history,
     { role: "user", content: `Foreground app package: ${foreground}\nUser said (normalized): ${transcript}${rawLine}` }
   ];
 
-  let upstream;
-  try {
-    upstream = await fetch("https://api.groq.com/openai/v1/chat/completions", {
-      method: "POST",
-      headers: { "Authorization": `Bearer ${env.GROQ_API_KEY}`, "Content-Type": "application/json" },
-      body: JSON.stringify({
-        model: BRAIN_MODEL,
-        messages,
-        temperature: 0.1,
-        max_tokens: 800,
-        response_format: { type: "json_object" }
-      }),
-      signal: AbortSignal.timeout(12_000)
-    });
-  } catch {
-    return respond({ error: "Planner unreachable." }, 502);
+  let plan = "";
+  let lastStatus = 502;
+  // Fast primary model, then a smaller Groq fallback on timeout, rate limit or transient server failure.
+  for (const model of [BRAIN_MODEL, PLANNER_FALLBACK_MODEL]) {
+    try {
+      const upstream = await fetch("https://api.groq.com/openai/v1/chat/completions", {
+        method: "POST",
+        headers: { "Authorization": `Bearer ${env.GROQ_API_KEY}`, "Content-Type": "application/json" },
+        body: JSON.stringify({
+          model,
+          messages,
+          temperature: 0.2,
+          max_tokens: 900,
+          response_format: { type: "json_object" }
+        }),
+        signal: AbortSignal.timeout(model === BRAIN_MODEL ? 8_000 : 6_000)
+      });
+      lastStatus = upstream.status;
+      if (upstream.ok) {
+        const data = await upstream.json().catch(() => null);
+        plan = data?.choices?.[0]?.message?.content || "";
+        if (typeof plan === "string" && plan.trim()) break;
+      }
+      if (![408, 429, 500, 502, 503, 504].includes(upstream.status)) break;
+    } catch {
+      lastStatus = 502;
+    }
   }
-  if (!upstream.ok) return respond({ error: "Planner unavailable.", status: upstream.status }, 502);
-  const data = await upstream.json().catch(() => null);
-  const plan = data?.choices?.[0]?.message?.content;
-  if (typeof plan !== "string" || !plan.trim()) return respond({ error: "Empty plan." }, 502);
+  if (!plan.trim()) return respond({ error: "Planner temporarily unavailable.", status: lastStatus }, 502);
   return respond({ plan });
 }
 

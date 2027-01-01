@@ -5,6 +5,14 @@ import android.provider.Settings
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import com.jarvis.assistant.control.JarvisControlService
+import com.jarvis.assistant.network.BrainClient
+import com.jarvis.assistant.data.repository.JarvisRepository
+import com.jarvis.assistant.data.model.ChatMessage
+import com.jarvis.assistant.data.model.ChatRole
+import com.jarvis.assistant.data.model.ConversationSession
+import com.jarvis.assistant.control.SequentialActionExecutor
+import kotlinx.coroutines.CompletableDeferred
+import java.util.UUID
 import com.jarvis.assistant.control.PhoneControlEngine
 import com.jarvis.assistant.data.model.PhoneActionResult
 import com.jarvis.assistant.domain.CommandPlanner
@@ -38,7 +46,84 @@ object HandsFreeRunner {
             if (wasRunning) status("Stopped")
             return wasRunning
         }
-        // Android only lets a hidden app open other apps with one of these two.
+        job?.cancel()
+        job = scope.launch {
+            val repository = JarvisRepository(app)
+            val sessions = repository.loadSessions()
+            val previousTurns = sessions.firstOrNull()?.messages.orEmpty().takeLast(10)
+            val plan = BrainClient.plan(
+                workerBaseUrl = BrainClient.baseUrl(repository.loadSettings().workerUrl),
+                transcript = command,
+                foregroundPackage = JarvisControlService.currentPackage,
+                recentTurns = previousTurns,
+                rawTranscript = command,
+                experienceContext = "Hands-free voice conversation. Respond naturally in the user's language; never narrate action steps."
+            )
+            if (plan != null) {
+                val spokenReply = plan.replyText.trim()
+                when {
+                    plan.needsClarification -> {
+                        val question = spokenReply.ifBlank { "Boss, zara wazeh kar dein?" }
+                        saveVoiceTurn(repository, sessions, command, question)
+                        status("Ready")
+                        say(app, question)
+                        return@launch
+                    }
+                    plan.steps.isNotEmpty() -> {
+                        if (spokenReply.isNotBlank() && plan.speakReply) say(app, spokenReply)
+                        val executor = SequentialActionExecutor(PhoneControlEngine(app), app)
+                        val completed = CompletableDeferred<Boolean>()
+                        executor.run(plan.steps, this) { _, ok -> completed.complete(ok) }
+                        val succeeded = completed.await()
+                        saveVoiceTurn(repository, sessions, command, spokenReply)
+                        status(if (succeeded) "Done" else "Action needs attention")
+                        return@launch
+                    }
+                    spokenReply.isNotBlank() -> {
+                        saveVoiceTurn(repository, sessions, command, spokenReply)
+                        status("Ready")
+                        say(app, spokenReply)
+                        return@launch
+                    }
+                }
+            }
+            job = null
+            if (!handleLocally(app, command, status)) {
+                status("Open JARVIS to continue")
+                say(app, "Boss, is kaam ke liye JARVIS screen kholni hogi.")
+            }
+        }
+        return true
+    }
+
+    private fun saveVoiceTurn(
+        repository: JarvisRepository,
+        sessions: List<ConversationSession>,
+        userText: String,
+        assistantText: String
+    ) {
+        val now = System.currentTimeMillis()
+        val active = sessions.firstOrNull()
+        val messages = (active?.messages.orEmpty() +
+            ChatMessage(role = ChatRole.USER, content = userText) +
+            listOfNotNull(assistantText.takeIf { it.isNotBlank() }?.let {
+                ChatMessage(role = ChatRole.ASSISTANT, content = it)
+            })).takeLast(80)
+        val updated = if (active != null) {
+            active.copy(messages = messages, updatedAt = now)
+        } else {
+            ConversationSession(
+                id = UUID.randomUUID().toString(),
+                title = userText.take(80),
+                messages = messages,
+                updatedAt = now
+            )
+        }
+        repository.saveSessions(listOf(updated) + sessions.drop(1))
+    }
+
+    private fun handleLocally(context: Context, command: String, status: (String) -> Unit): Boolean {
+        val app = context.applicationContext
         val canLaunch = JarvisControlService.isEnabled || Settings.canDrawOverlays(app)
 
         val confirmed = PendingAutomation.take(command)

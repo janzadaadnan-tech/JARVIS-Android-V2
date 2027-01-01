@@ -1177,6 +1177,9 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
             }
         }
 
+        // Route every non-barge-in utterance through the shared semantic brain first.
+        if (launchBrain(text)) return
+
         // In-app automation ("open X, search Y, open the first video"): strict ordered steps.
         val confirmed = PendingAutomation.take(text)
         val automation = confirmed ?: AndroidAutomationDevice(getApplication<Application>())
@@ -1201,7 +1204,6 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
             return
         }
 
-        if (launchBrain(text)) return
         continueLocally(text)
     }
 
@@ -1210,12 +1212,11 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
      * with the foreground app and the last three turns. Returns false when the local path should run.
      */
     private fun launchBrain(text: String): Boolean {
-        if (NaturalCommandParser.parse(text) !is ParsedCommand.None) return false
         if (LiveIntelDetector.isLiveIntelQuery(text)) return false
         val workerUrl = BrainClient.baseUrl(_uiState.value.settings.workerUrl)
         val prior = _uiState.value.messages
             .let { if (it.lastOrNull()?.content == text) it.dropLast(1) else it }
-            .takeLast(3)
+            .takeLast(10)
         brainJob?.cancel()
         _uiState.update { it.copy(neuralStage = NeuralStage.REASONING, neuralRouteLabel = "Groq brain") }
         brainJob = viewModelScope.launch {
@@ -1228,16 +1229,17 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
             val plan = BrainClient.plan(workerUrl, normalized, JarvisControlService.currentPackage, prior, text, experience)
             when {
                 plan == null -> continueLocally(text)
-                plan.intent == "actions" && plan.steps.isNotEmpty() && !plan.needsClarification -> {
-                    // Reply gating: a warm line for multi-task or feeling requests; silent or spoken per the brain.
-                    if (plan.replyText.isNotBlank()) {
-                        appendAssistantReply(plan.replyText, speak = plan.speakReply)
-                    }
+                plan.needsClarification -> {
+                    val question = plan.replyText.ifBlank { "Boss, zara wazeh kar dein?" }
+                    appendAssistantReply(question, speak = true)
+                }
+                plan.steps.isNotEmpty() -> {
+                    if (plan.replyText.isNotBlank()) appendAssistantReply(plan.replyText, speak = plan.speakReply)
                     ActionLog.record(text, "voice command")
                     runSequence(plan.steps)
                 }
-                plan.intent == "actions" && !plan.needsClarification -> continueLocally(text)
-                else -> sendToAiBackend(text)
+                plan.replyText.isNotBlank() -> appendAssistantReply(plan.replyText, speak = plan.speakReply)
+                else -> continueLocally(text)
             }
         }
         return true

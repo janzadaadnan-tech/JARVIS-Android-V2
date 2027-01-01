@@ -6,6 +6,7 @@ import com.jarvis.assistant.control.SequencePlanner
 import com.jarvis.assistant.data.model.ChatRole
 import com.jarvis.assistant.data.model.ChatMessage
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import java.io.BufferedReader
 import java.io.InputStreamReader
@@ -48,13 +49,20 @@ object BrainClient {
     ): BrainPlan? = withContext(Dispatchers.IO) {
         val history = recentTurns
             .filter { it.role == ChatRole.USER || it.role == ChatRole.ASSISTANT }
-            .takeLast(3)
+            .takeLast(10)
             .map { turn ->
                 val role = if (turn.role == ChatRole.ASSISTANT) "assistant" else "user"
                 """{"role":"$role","content":${jsonString(turn.content.take(400))}}"""
             }
         val payload = """{"transcript":${jsonString(transcript)},"raw":${jsonString(rawTranscript)},"foreground":${jsonString(foregroundPackage ?: "unknown")},"history":[${history.joinToString(",")}],"experience_context":${jsonString(experienceContext)}}"""
-        val (code, body) = postJson("$workerBaseUrl/plan", payload) ?: return@withContext null
+        var response: Pair<Int, String>? = null
+        for (attempt in 0..1) {
+            response = postJson("$workerBaseUrl/plan", payload)
+            val status = response?.first
+            if (response != null && status != null && status !in setOf(408, 429, 500, 502, 503, 504)) break
+            if (attempt == 0) delay(250L)
+        }
+        val (code, body) = response ?: return@withContext null
         if (code !in 200..299) return@withContext null
         val planText = runCatching { org.json.JSONObject(body).optString("plan", "") }.getOrDefault("")
         if (planText.isBlank()) return@withContext null

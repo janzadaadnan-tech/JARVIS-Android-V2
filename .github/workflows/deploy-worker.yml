@@ -33,6 +33,9 @@ jobs:
       - name: Check Worker syntax
         run: node --check worker/index.js
 
+      - name: Test Worker brain and model routing
+        run: node --test worker/*.test.mjs
+
       - name: Preflight Cloudflare credentials check (secret-safe)
         env:
           CF_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}

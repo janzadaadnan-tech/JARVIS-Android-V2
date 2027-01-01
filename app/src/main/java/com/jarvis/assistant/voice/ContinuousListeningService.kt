@@ -790,7 +790,8 @@ class ContinuousListeningService : Service() {
         if (!AppForegroundTracker.isForeground.value &&
             HandsFreeRunner.handle(this, command) { updateNotification(it) }
         ) {
-            followUpRequestedAt = 0L
+            // Keep the follow-up window armed while headless JARVIS speaks its reply.
+            // TTS completion will resume listening without requiring another wake word.
             return
         }
         when {
