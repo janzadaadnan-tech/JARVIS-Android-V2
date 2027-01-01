@@ -21,8 +21,8 @@ android {
         applicationId 'com.jarvis.assistant'
         minSdk 23
         targetSdk 35
-        versionCode project.hasProperty('jarvisVersionCode') ? project.property('jarvisVersionCode').toInteger() : 12
-        versionName project.hasProperty('jarvisVersionName') ? project.property('jarvisVersionName').toString() : '2.8'
+        versionCode project.hasProperty('jarvisVersionCode') ? project.property('jarvisVersionCode').toInteger() : 13
+        versionName project.hasProperty('jarvisVersionName') ? project.property('jarvisVersionName').toString() : '2.9'
 
         buildConfigField "String", "JARVIS_WORKER_URL", "\"https://jarvis-ai-backend.jarvisbackend.workers.dev\""
     }
@@ -73,6 +73,9 @@ android {
 
 dependencies {
     implementation 'dev.rikka.shizuku:api:12.2.0'
+    // Contains rikka.shizuku.ShizukuProvider, which AndroidManifest.xml declares.
+    // Without this artifact the provider class is missing and the app crashes at launch.
+    implementation 'dev.rikka.shizuku:provider:12.2.0'
 
     def composeBom = platform('androidx.compose:compose-bom:2024.12.01')
     implementation composeBom
