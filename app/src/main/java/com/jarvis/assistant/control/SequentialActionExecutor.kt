@@ -1,6 +1,9 @@
 package com.jarvis.assistant.control
 
+import android.content.ActivityNotFoundException
 import android.content.Context
+import android.content.Intent
+import android.provider.AlarmClock
 import com.jarvis.assistant.automation.ScreenHeuristics
 import com.jarvis.assistant.data.model.PhoneActionResult
 import com.jarvis.assistant.domain.MediaAction
@@ -34,8 +37,15 @@ class SequentialActionExecutor(
         job = null
     }
 
-    fun run(steps: List<ActionStep>, scope: CoroutineScope, onDone: (summary: String, ok: Boolean) -> Unit) {
+    fun run(requested: List<ActionStep>, scope: CoroutineScope, onDone: (summary: String, ok: Boolean) -> Unit) {
         cancel()
+        // Alarms, timers, media and phone toggles finish first, then the screen steps run in their own order.
+        // A Stop step pins the order, so "ruko" in the middle of a sentence keeps its place.
+        val steps = if (requested.any { it == ActionStep.Stop }) {
+            requested
+        } else {
+            requested.filter { it.isNonUi() } + requested.filterNot { it.isNonUi() }
+        }
         job = scope.launch {
             var failure: String? = null
             var stopped = false
@@ -90,10 +100,48 @@ class SequentialActionExecutor(
             is ActionStep.Camera -> camera(step.op)
             is ActionStep.MediaControl -> media(step.op)
             is ActionStep.SystemControl -> system(step.target, step.value)
+            is ActionStep.SetAlarm -> setAlarm(step)
+            is ActionStep.SetTimer -> setTimer(step)
+            is ActionStep.SetReminder -> StepResult(false, "reminder is phone par abhi support nahi; alarm ya timer try karein")
         }
     }
 
-    private suspend fun openApp(app: String): StepResult {
+    /** Sets the alarm through the clock app, without opening its UI. */
+    private fun setAlarm(step: ActionStep.SetAlarm): StepResult {
+        val intent = Intent(AlarmClock.ACTION_SET_ALARM).apply {
+            putExtra(AlarmClock.EXTRA_HOUR, step.hour)
+            putExtra(AlarmClock.EXTRA_MINUTES, step.minute)
+            putExtra(AlarmClock.EXTRA_MESSAGE, step.label)
+            putExtra(AlarmClock.EXTRA_SKIP_UI, true)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        return try {
+            context.startActivity(intent)
+            StepResult(true, "alarm %02d:%02d set ho gaya".format(step.hour, step.minute))
+        } catch (_: ActivityNotFoundException) {
+            StepResult(false, "is phone par clock app nahi mili")
+        }
+    }
+
+    /** Starts a countdown timer through the clock app, without opening its UI. */
+    private fun setTimer(step: ActionStep.SetTimer): StepResult {
+        val intent = Intent(AlarmClock.ACTION_SET_TIMER).apply {
+            putExtra(AlarmClock.EXTRA_LENGTH, step.seconds)
+            putExtra(AlarmClock.EXTRA_MESSAGE, step.label)
+            putExtra(AlarmClock.EXTRA_SKIP_UI, true)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        return try {
+            context.startActivity(intent)
+            StepResult(true, "timer ${step.seconds} second ka set ho gaya")
+        } catch (_: ActivityNotFoundException) {
+            StepResult(false, "is phone par clock app nahi mili")
+        }
+    }
+
+    private suspend fun openApp(spokenName: String): StepResult {
+        // "یوٹیوب" and "YouTube app" resolve to the same app, so normalize the name before matching.
+        val app = UrduNormalizer.canonicalApp(spokenName).ifEmpty { spokenName }
         val wanted = engine.resolveInstalledApp(app)
         if (wanted != null && wanted.packageName == JarvisControlService.currentPackage) {
             return StepResult(true, "${wanted.label} pehle se khuli hai, usi mein kaam hoga")
@@ -213,12 +261,26 @@ class SequentialActionExecutor(
         else -> StepResult(false, "media op '$op' samajh nahi aaya")
     }
 
-    private fun system(target: String, value: String): StepResult = when (target) {
-        "torch" -> engine.setFlashlight(value.lowercase() in listOf("on", "true", "1")).toStep()
-        "brightness" -> value.filter { it.isDigit() }.toIntOrNull()
-            ?.let { engine.setScreenBrightness(it).toStep() }
-            ?: StepResult(false, "brightness ki value nahi mili")
-        else -> StepResult(false, "$target sequence mein abhi support nahi")
+    private suspend fun system(target: String, value: String): StepResult {
+        val on = value.lowercase() in listOf("on", "true", "1", "enable", "haan")
+        return when (target) {
+            "torch" -> engine.setFlashlight(on).toStep()
+            "brightness" -> value.filter { it.isDigit() }.toIntOrNull()
+                ?.let { engine.setScreenBrightness(it).toStep() }
+                ?: StepResult(false, "brightness ki value nahi mili")
+            // Wi-Fi, Bluetooth and Do Not Disturb need the Shizuku shell, the same as the other phone toggles.
+            "wifi" -> shizukuToggle("svc wifi ${if (on) "enable" else "disable"}", "wifi", on)
+            "bluetooth" -> shizukuToggle("cmd bluetooth_manager ${if (on) "enable" else "disable"}", "bluetooth", on)
+            // zen_mode: 0 off, 1 priority only. The full silence mode is not used here.
+            "dnd" -> shizukuToggle("settings put global zen_mode ${if (on) "1" else "0"}", "Do Not Disturb", on)
+            else -> StepResult(false, "$target sequence mein abhi support nahi")
+        }
+    }
+
+    private suspend fun shizukuToggle(command: String, label: String, on: Boolean): StepResult {
+        val sent = ShizukuBridge.execute(command)
+        return if (sent.isSuccess) StepResult(true, "$label ${if (on) "on" else "off"} (Shizuku)")
+        else StepResult(false, "$label ke liye Shizuku chahiye")
     }
 
     private fun ActionOutcome.toStep(): StepResult = when (this) {

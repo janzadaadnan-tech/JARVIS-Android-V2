@@ -19,6 +19,14 @@ sealed class ActionStep {
     data class Camera(val op: String) : ActionStep()
     data class MediaControl(val op: String) : ActionStep()
     data class SystemControl(val target: String, val value: String) : ActionStep()
+    /** Alarm in 24-hour time, set through the clock app's AlarmClock intent. */
+    data class SetAlarm(val hour: Int, val minute: Int, val label: String = "JARVIS alarm") : ActionStep()
+    data class SetTimer(val seconds: Int, val label: String = "JARVIS timer") : ActionStep()
+    data class SetReminder(val text: String) : ActionStep()
+
+    /** Alarms, timers, reminders and phone toggles never touch the screen, so they run before UI steps. */
+    fun isNonUi(): Boolean = this is SetAlarm || this is SetTimer || this is SetReminder ||
+        this is MediaControl || this is SystemControl
 
     /** Short Hinglish label shown in the hands-free log. */
     fun describe(): String = when (this) {
@@ -36,6 +44,9 @@ sealed class ActionStep {
         is Camera -> "camera $op"
         is MediaControl -> "media $op"
         is SystemControl -> "$target = $value"
+        is SetAlarm -> "alarm %02d:%02d set".format(hour, minute)
+        is SetTimer -> "timer ${seconds}s"
+        is SetReminder -> "reminder: $text"
     }
 
     /** Steps that put text on screen; these are paused while screen sharing or recording is active. */

@@ -2361,10 +2361,14 @@ const STT_MAX_BYTES = 6 * 1024 * 1024;
 const PLANNER_SYSTEM_PROMPT = [
   "You are JARVIS's brain. You understand a spoken or typed command (Urdu script, Roman Urdu, Hindi, English or a mix) and decide what the phone should do.",
   "Reply with ONLY one JSON object. No markdown, no prose. Schema:",
-  '{"intent":"actions" or "chat","mood":"one short word such as happy, sad, nostalgic or neutral","needs_clarification":false,"steps":[{"action":"...", ...}]}',
-  'Use intent "actions" when the phone must do something on screen: open an app, search, type, play, click, scroll, like, comment, camera, media, volume, brightness, back or home.',
-  'Use intent "chat" for questions, feelings, opinions or conversation. Then steps must be an empty array.',
-  "Allowed steps: open_app(app) | wait_ui(target: search_bar|results|profile|comment_box|any, timeout_ms) | tap_search | type_text(text) | submit_search | click_first_result(result_type: video|reel|post|song|profile|item) | click_by_text(text) | click_button(target: like|unlike|follow|unfollow|subscribe|share|save|comment|post|send|back|home|recents|notifications) | comment(text) | scroll(direction: up|down|left|right, amount: small|full|continuous) | stop | camera(op: open|capture|show_last_photo) | media_control(op: play|pause|next|prev|volume_up|volume_down|mute) | system_control(target: brightness|torch, value).",
+  '{"intent_type":"chat_only|action_only|chat_and_action|clarification","mood":"one short word such as happy, sad, nostalgic, neutral or excited","reply_text":"short warm reply in the user language, or empty string","speak_reply":true,"needs_clarification":false,"clarification_question":"","tasks":[{"action":"...", ...}]}',
+  'Use intent_type "action_only" for a pure phone action with no feeling (volume up, scroll down). Set reply_text to "" and speak_reply to false, or a very short "Ji" with speak_reply true.',
+  'Use "chat_and_action" for several tasks in one sentence, or for a feeling plus an action. reply_text is one warm, mood-matched line in Roman Urdu, Urdu or English, and speak_reply is true.',
+  'Use "chat_only" for questions, feelings or conversation. Then tasks is an empty array and reply_text is a natural, empathetic reply.',
+  'Use "clarification" only when the request is truly ambiguous. Then tasks is empty and clarification_question is one short question.',
+  "Never reply that you cannot do something that a phone action can do. Never apologise for a supported action.",
+  "Keep the task order the user asked for. Do not hardcode examples; read the meaning of each sentence.",
+  "Allowed tasks: open_app(app) | wait_ui(target: search_bar|results|profile|comment_box|any, timeout_ms) | tap_search | type_text(text) | submit_search | click_first_result(result_type: video|reel|post|song|profile|item) | click_by_text(text) | click_button(target: like|unlike|follow|unfollow|subscribe|share|save|comment|post|send|back|home|recents|notifications) | comment(text) | scroll(direction: up|down|left|right, amount: small|full|continuous) | stop | camera(op: open|capture|show_last_photo) | media_control(op: play|pause|next|prev|volume_up|volume_down|mute) | system_control(target: brightness|torch|wifi|bluetooth|dnd, value: on|off|number) | set_alarm(hour: 0-23, minute: 0-59, label) | set_timer(seconds|minutes|hours, label) | set_reminder(text).",
   "Rules:",
   "1. Keep the order the user asked for. For 'open X and search Y' use open_app, wait_ui search_bar, tap_search, type_text, submit_search, wait_ui results.",
   "2. Text, query and comment values contain ONLY the clean entity: the name, title or words to type. Never include command words or fillers (open, kholo, chalao, search, dhoondo, likho, type, karo, kar do, karke, click, play, dabao, pehli video, pe, mein, bhai, yaar) in any value.",
@@ -2400,17 +2404,19 @@ async function handlePlanRequest(request, env, headers, respond) {
   const transcript = String(body?.transcript || "").slice(0, 600).trim();
   if (!transcript) return respond({ error: "transcript is required." }, 400);
   const foreground = String(body?.foreground || "unknown").slice(0, 120);
+  const raw = String(body?.raw || "").slice(0, 600).trim();
   const history = Array.isArray(body?.history)
     ? body.history.slice(-3).map((turn) => ({
         role: turn?.role === "assistant" ? "assistant" : "user",
         content: String(turn?.content || "").slice(0, 400)
       }))
     : [];
+  const rawLine = raw && raw !== transcript ? `\nRaw speech-to-text: ${raw}` : "";
 
   const messages = [
     { role: "system", content: PLANNER_SYSTEM_PROMPT },
     ...history,
-    { role: "user", content: `Foreground app package: ${foreground}\nUser said: ${transcript}` }
+    { role: "user", content: `Foreground app package: ${foreground}\nUser said (normalized): ${transcript}${rawLine}` }
   ];
 
   let upstream;

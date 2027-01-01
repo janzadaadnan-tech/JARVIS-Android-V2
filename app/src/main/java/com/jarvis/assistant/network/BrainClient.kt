@@ -12,12 +12,17 @@ import java.io.InputStreamReader
 import java.net.HttpURLConnection
 import java.net.URL
 
-/** Result of the Worker planner: either UI steps to run, or a chat intent for the normal chat path. */
+/**
+ * Result of the Worker planner: UI steps to run, or a chat intent for the normal chat path.
+ * [replyText] is the short warm line to show (and speak when [speakReply] is true). It is empty for silent actions.
+ */
 data class BrainPlan(
     val intent: String,
     val mood: String,
     val needsClarification: Boolean,
-    val steps: List<ActionStep>
+    val steps: List<ActionStep>,
+    val replyText: String = "",
+    val speakReply: Boolean = false
 )
 
 /**
@@ -37,7 +42,8 @@ object BrainClient {
         workerBaseUrl: String,
         transcript: String,
         foregroundPackage: String?,
-        recentTurns: List<ChatMessage>
+        recentTurns: List<ChatMessage>,
+        rawTranscript: String = transcript
     ): BrainPlan? = withContext(Dispatchers.IO) {
         val history = recentTurns
             .filter { it.role == ChatRole.USER || it.role == ChatRole.ASSISTANT }
@@ -46,13 +52,20 @@ object BrainClient {
                 val role = if (turn.role == ChatRole.ASSISTANT) "assistant" else "user"
                 """{"role":"$role","content":${jsonString(turn.content.take(400))}}"""
             }
-        val payload = """{"transcript":${jsonString(transcript)},"foreground":${jsonString(foregroundPackage ?: "unknown")},"history":[${history.joinToString(",")}]}"""
+        val payload = """{"transcript":${jsonString(transcript)},"raw":${jsonString(rawTranscript)},"foreground":${jsonString(foregroundPackage ?: "unknown")},"history":[${history.joinToString(",")}]}"""
         val (code, body) = postJson("$workerBaseUrl/plan", payload) ?: return@withContext null
         if (code !in 200..299) return@withContext null
         val planText = runCatching { org.json.JSONObject(body).optString("plan", "") }.getOrDefault("")
         if (planText.isBlank()) return@withContext null
         SequencePlanner.parsePlan(planText)?.let { parsed ->
-            BrainPlan(parsed.intent, parsed.mood, parsed.needsClarification, parsed.steps)
+            BrainPlan(
+                parsed.intent,
+                parsed.mood,
+                parsed.needsClarification,
+                parsed.steps,
+                parsed.replyText,
+                parsed.speakReply
+            )
         }
     }
 

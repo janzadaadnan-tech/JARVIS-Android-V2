@@ -19,23 +19,28 @@ import org.json.JSONObject
  */
 object SequencePlanner {
     private val splitter = Regex(
-        """\s+(?:aur|phir|uske\s+baad|then|and|karke)\s+|\s*[,،;؛]\s*""",
+        """\s+(?:aur|اور|phir|پھر|uske\s+baad|then|and|karke|کر کے)\s+|\s*[,،;؛]\s*""",
         RegexOption.IGNORE_CASE
     )
-    private val openWords = Regex("""\b(kholo|khol|kholna|open|chalao|launch)\b""", RegexOption.IGNORE_CASE)
-    private val searchWords = Regex("""\b(search|dhoondo|dhundo|talash|find)\b""", RegexOption.IGNORE_CASE)
-    private val typeWords = Regex("""\b(likho|likh|likhna|type)\b""", RegexOption.IGNORE_CASE)
+    private val openWords = Regex("""\b(kholo|khol|kholna|open|chalao|launch)\b|کھولو|چلاؤ""", RegexOption.IGNORE_CASE)
+    // Urdu script has no \b word boundary in Java regex, so Urdu words are matched as plain alternatives.
+    private val searchWords = Regex("""\b(search|dhoondo|dhundo|talash|find)\b|سرچ|تلاش|ڈھونڈو""", RegexOption.IGNORE_CASE)
+    private val typeWords = Regex("""\b(likho|likh|likhna|type)\b|لکھو|لکھ""", RegexOption.IGNORE_CASE)
+    private val alarmWords = Regex("""\balarm\b|الارم|अलार्म""", RegexOption.IGNORE_CASE)
+    private val timerWords = Regex("""\btimer\b|ٹائمر|टाइमर""", RegexOption.IGNORE_CASE)
+    private val clockTime = Regex(
+        """(\d{1,2})(?::(\d{2}))?\s*(am|pm|baje|bje|بجے)?""",
+        RegexOption.IGNORE_CASE
+    )
+    private val durationPart = Regex(
+        """(\d+)\s*(seconds?|secs?|minutes?|mins?|hours?|ghante|ghanta|ghnte|سیکنڈ|منٹ|گھنٹے|گھنٹہ)""",
+        RegexOption.IGNORE_CASE
+    )
+    private val morningWords = Regex("""subah|صبح|सुबह""", RegexOption.IGNORE_CASE)
+    private val eveningWords = Regex("""shaam|raat|dopahar|شام|رات|دوپہر|शाम|रात""", RegexOption.IGNORE_CASE)
     private val clickWords = Regex("""\b(click|dabao|tap)\b""", RegexOption.IGNORE_CASE)
     private val firstWords = Regex("""\b(pehli|pehla|pehle|first|latest)\b""", RegexOption.IGNORE_CASE)
     private val resultWords = Regex("""\b(video|reel|post|result|song|gaana|profile|item)\b""", RegexOption.IGNORE_CASE)
-
-    /** Words that are commands or fillers, never part of a search query or typed text. */
-    private val fillers = setOf(
-        "search", "dhoondo", "dhundo", "talash", "find", "mein", "me", "men", "likho", "likh", "likhna", "type",
-        "karo", "kar", "do", "kro", "karke", "karna", "pe", "par", "ko", "ka", "ki", "ke", "open", "kholo", "khol",
-        "click", "dabao", "tap", "bhi", "ek", "wala", "wali",
-        "سرچ", "لکھو", "کرو", "کر", "دو", "میں", "کھولو", "کلک"
-    )
 
     private val buttonLabels = mapOf(
         "like" to "Like",
@@ -75,29 +80,61 @@ object SequencePlanner {
     fun buttonLabel(target: String): String =
         buttonLabels[target.lowercase()] ?: target.replaceFirstChar { it.uppercase() }
 
-    /** Local fallback. Returns null unless every part of the sentence is understood. */
+    /**
+     * Local fallback. Returns null unless every part of the sentence is understood.
+     * The sentence is normalized first (misheard search words, YouTube spellings), so Urdu script works too.
+     */
     fun segment(raw: String): List<ActionStep>? {
-        val parts = raw.trim().split(splitter).map { it.trim() }.filter { it.isNotEmpty() }
-        if (parts.size < 2) return null
+        val parts = UrduNormalizer.normalize(raw).split(splitter).map { it.trim() }.filter { it.isNotEmpty() }
+        if (parts.isEmpty()) return null
         val steps = mutableListOf<ActionStep>()
         for (part in parts) {
-            steps += stepsFor(part) ?: return null
+            val partSteps = stepsFor(part) ?: return null
+            // A bare "search karo" after a query already submitted would press Enter twice; skip it.
+            if (partSteps == listOf(ActionStep.SubmitSearch) && steps.contains(ActionStep.SubmitSearch)) continue
+            steps += partSteps
         }
-        // "search kar do" after a typed query would submit twice; keep one submit.
+        // Consecutive submits (for example "search kar do" after a typed query) collapse into one.
         val deduped = steps.filterIndexed { index, step ->
             !(step == ActionStep.SubmitSearch && index > 0 && steps[index - 1] == ActionStep.SubmitSearch)
         }
         return deduped.takeIf { it.size >= 2 }
     }
 
-    /** Removes command words and fillers, keeping the entity in its original spelling. */
-    fun cleanQuery(part: String): String = part
-        .split(Regex("\\s+"))
-        .map { it.trim(',', '.', '!', '?', '"', '\'', '،', '۔') }
-        .filter { it.isNotEmpty() && it.lowercase() !in fillers }
-        .joinToString(" ")
+    /** Returns the clean semantic value of a query or typed text. Command words and fillers are removed. */
+    fun cleanQuery(part: String): String = UrduNormalizer.cleanSlot(part)
+
+    /** Alarm or timer sentence in Roman Urdu, Urdu or English. Returns null when the sentence is not one. */
+    private fun timeStepFor(part: String): ActionStep? {
+        if (alarmWords.containsMatchIn(part)) {
+            val match = clockTime.find(part) ?: return null
+            var hour = match.groupValues[1].toIntOrNull() ?: return null
+            val minute = match.groupValues[2].toIntOrNull() ?: 0
+            val marker = match.groupValues[3].lowercase()
+            // "am" / "pm" are explicit. Otherwise "subah" means morning and "shaam" / "raat" mean evening.
+            val pm = marker == "pm" || (marker != "am" && eveningWords.containsMatchIn(part))
+            val am = marker == "am" || (marker != "pm" && morningWords.containsMatchIn(part))
+            if (hour > 23 || minute > 59) return null
+            if (pm && hour < 12) hour += 12
+            if (am && hour == 12) hour = 0
+            return ActionStep.SetAlarm(hour, minute)
+        }
+        if (timerWords.containsMatchIn(part)) {
+            val match = durationPart.find(part) ?: return null
+            val amount = match.groupValues[1].toIntOrNull() ?: return null
+            val unit = match.groupValues[2].lowercase()
+            val seconds = when {
+                unit.startsWith("sec") || unit.startsWith("سیکنڈ") -> amount
+                unit.startsWith("min") || unit.startsWith("منٹ") -> amount * 60
+                else -> amount * 3600
+            }
+            return ActionStep.SetTimer(seconds.coerceIn(1, 86_400))
+        }
+        return null
+    }
 
     private fun stepsFor(part: String): List<ActionStep>? {
+        timeStepFor(part)?.let { return listOf(it) }
         val hasSearch = searchWords.containsMatchIn(part)
         val hasType = typeWords.containsMatchIn(part)
         val hasOpen = openWords.containsMatchIn(part)
@@ -182,7 +219,7 @@ You are the action planner of JARVIS, an Android phone assistant. Convert the us
 Output ONLY one JSON object. No markdown, no prose:
 {"needs_clarification":false,"steps":[{"action":"open_app","app":"<app name>"}]}
 Allowed actions and fields:
-open_app(app); wait_ui(target: search_bar|results|profile|comment_box|any, timeout_ms); tap_search; type_text(text); submit_search; click_first_result(result_type: video|reel|post|song|profile|item); click_by_text(text); click_button(target: like|unlike|follow|unfollow|subscribe|share|save|comment|post|send|back|home|recents|notifications); comment(text); scroll(direction: up|down|left|right, amount: small|full|continuous); stop; camera(op: open|capture|show_last_photo); media_control(op: play|pause|next|prev|volume_up|volume_down|mute); system_control(target, value).
+open_app(app); wait_ui(target: search_bar|results|profile|comment_box|any, timeout_ms); tap_search; type_text(text); submit_search; click_first_result(result_type: video|reel|post|song|profile|item); click_by_text(text); click_button(target: like|unlike|follow|unfollow|subscribe|share|save|comment|post|send|back|home|recents|notifications); comment(text); scroll(direction: up|down|left|right, amount: small|full|continuous); stop; camera(op: open|capture|show_last_photo); media_control(op: play|pause|next|prev|volume_up|volume_down|mute); system_control(target: wifi|bluetooth|dnd|torch|brightness, value: on|off|number); set_alarm(hour 0-23, minute, label); set_timer(seconds|minutes|hours, label); set_reminder(text).
 Rules:
 - The text, query and comment values must contain ONLY the clean entity (the name, query or comment body).
 - Never put command words such as open, search, likho, karo, karke, kar do, click, play, pehli video, kholo inside text values.
@@ -205,31 +242,48 @@ User sentence: $text
         }.getOrNull()
     }
 
-    /** Full planner answer: intent ("actions" or "chat"), mood, clarification flag and steps. */
+    /**
+     * Full planner answer: intent ("actions" or "chat"), mood, clarification flag, steps, and the
+     * reply JARVIS should say. [replyText] is empty for silent actions; [speakReply] says whether to speak it.
+     */
     data class ParsedPlan(
         val intent: String,
         val mood: String,
         val needsClarification: Boolean,
-        val steps: List<ActionStep>
+        val steps: List<ActionStep>,
+        val replyText: String = "",
+        val speakReply: Boolean = false
     )
 
-    /** Parses the Worker planner JSON. Null when the JSON is broken or any step is invalid. */
+    /**
+     * Parses the Worker planner JSON. Accepts the new schema (intent_type, tasks, reply_text, speak_reply)
+     * and the older one (intent, steps). Null when the JSON is broken or any step is invalid.
+     */
     fun parsePlan(json: String): ParsedPlan? {
         val start = json.indexOf('{')
         val end = json.lastIndexOf('}')
         if (start < 0 || end <= start) return null
         return runCatching {
             val root = JSONObject(json.substring(start, end + 1))
-            val intent = if (root.optString("intent", "actions").trim().lowercase() == "chat") "chat" else "actions"
+            val intentType = root.optString("intent_type", "").trim().lowercase()
+            val legacyIntent = root.optString("intent", "").trim().lowercase()
+            val clarify = root.optBoolean("needs_clarification", false) || intentType == "clarification"
+            val intent = when {
+                intentType == "chat_only" -> "chat"
+                intentType.isNotEmpty() -> "actions"
+                legacyIntent == "chat" -> "chat"
+                else -> "actions"
+            }
             val mood = root.optString("mood", "neutral").take(40)
-            val clarify = root.optBoolean("needs_clarification", false)
-            val array = root.optJSONArray("steps") ?: JSONArray()
+            val array = root.optJSONArray("tasks") ?: root.optJSONArray("steps") ?: JSONArray()
             val steps: List<ActionStep> = if (array.length() == 0) {
                 emptyList()
             } else {
                 parseSteps(array) ?: return@runCatching null
             }
-            ParsedPlan(intent, mood, clarify, steps)
+            val replyText = root.optString("reply_text", "").trim().take(400)
+            val speakReply = root.optBoolean("speak_reply", replyText.isNotEmpty())
+            ParsedPlan(intent, mood, clarify, steps, replyText, speakReply)
         }.getOrNull()
     }
 
@@ -240,6 +294,40 @@ User sentence: $text
             out += parseStep(obj) ?: return null
         }
         return out.takeIf { it.isNotEmpty() && it.size <= 30 }
+    }
+
+    /** Alarm from the planner: "hour"/"minute" in 24-hour form, or "time" like "10:00" with "period" AM or PM. */
+    private fun alarmFrom(obj: JSONObject): ActionStep? {
+        val label = obj.optString("label", "").trim().ifEmpty { "JARVIS alarm" }.take(60)
+        var hour: Int
+        var minute = obj.optInt("minute", 0)
+        val time = obj.optString("time", "").trim()
+        if (time.isNotEmpty()) {
+            val match = clockTime.find(time) ?: return null
+            hour = match.groupValues[1].toIntOrNull() ?: return null
+            minute = match.groupValues[2].toIntOrNull() ?: 0
+        } else {
+            if (!obj.has("hour")) return null
+            hour = obj.optInt("hour", -1)
+        }
+        val period = obj.optString("period", "").trim().uppercase()
+        if (period == "PM" && hour in 1..11) hour += 12
+        if (period == "AM" && hour == 12) hour = 0
+        if (hour !in 0..23 || minute !in 0..59) return null
+        return ActionStep.SetAlarm(hour, minute, label)
+    }
+
+    /** Timer from the planner: "seconds", or "minutes" / "hours" as numbers. */
+    private fun timerFrom(obj: JSONObject): ActionStep? {
+        val seconds = when {
+            obj.has("seconds") -> obj.optInt("seconds", 0)
+            obj.has("minutes") -> obj.optInt("minutes", 0) * 60
+            obj.has("hours") -> obj.optInt("hours", 0) * 3600
+            else -> 0
+        }
+        if (seconds !in 1..86_400) return null
+        val label = obj.optString("label", "").trim().ifEmpty { "JARVIS timer" }.take(60)
+        return ActionStep.SetTimer(seconds, label)
     }
 
     private fun parseStep(obj: JSONObject): ActionStep? {
@@ -262,6 +350,9 @@ User sentence: $text
             "camera" -> ActionStep.Camera(str("op"))
             "media_control" -> ActionStep.MediaControl(str("op"))
             "system_control" -> ActionStep.SystemControl(str("target"), str("value"))
+            "set_alarm" -> alarmFrom(obj)
+            "set_timer" -> timerFrom(obj)
+            "set_reminder" -> cleanQuery(str("text")).takeIf { it.isNotEmpty() }?.let { ActionStep.SetReminder(it) }
             else -> null
         }
     }

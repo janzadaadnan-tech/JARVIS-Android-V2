@@ -23,6 +23,7 @@ import com.jarvis.assistant.control.ActionOutcome
 import com.jarvis.assistant.control.ActionStep
 import com.jarvis.assistant.control.SequencePlanner
 import com.jarvis.assistant.control.SequentialActionExecutor
+import com.jarvis.assistant.control.UrduNormalizer
 import com.jarvis.assistant.network.BrainClient
 import com.jarvis.assistant.control.MediaTransport
 import com.jarvis.assistant.control.PhoneControlEngine
@@ -1142,6 +1143,8 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
             brainJob = null
             screenAgentJob?.cancel()
             screenAgentJob = null
+            activeActionJob?.cancel()
+            stopSpeaking()
             handleParsedCommand(bargeIn)
             return
         }
@@ -1216,10 +1219,16 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         brainJob?.cancel()
         _uiState.update { it.copy(neuralStage = NeuralStage.REASONING, neuralRouteLabel = "Groq brain") }
         brainJob = viewModelScope.launch {
-            val plan = BrainClient.plan(workerUrl, text, JarvisControlService.currentPackage, prior)
+            // Normalize first (misheard Urdu search word, YouTube spellings), keep the raw transcript for the brain.
+            val normalized = UrduNormalizer.normalize(text)
+            val plan = BrainClient.plan(workerUrl, normalized, JarvisControlService.currentPackage, prior, text)
             when {
                 plan == null -> continueLocally(text)
                 plan.intent == "actions" && plan.steps.isNotEmpty() && !plan.needsClarification -> {
+                    // Reply gating: a warm line for multi-task or feeling requests; silent or spoken per the brain.
+                    if (plan.replyText.isNotBlank()) {
+                        appendAssistantReply(plan.replyText, speak = plan.speakReply)
+                    }
                     ActionLog.record(text, "voice command")
                     runSequence(plan.steps)
                 }
