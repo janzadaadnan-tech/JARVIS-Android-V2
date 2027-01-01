@@ -181,6 +181,14 @@ jobs:
           cp -r "$RUNNER_TEMP/vosk/vosk-model-small-en-us-0.15/." app/src/main/assets/vosk-model-en/
           test -f app/src/main/assets/vosk-model-en/am/final.mdl
 
+      - name: Download MediaPipe hand landmarker model
+        run: |
+          set -euo pipefail
+          mkdir -p app/src/main/assets
+          curl -fsSL --retry 3 -o app/src/main/assets/hand_landmarker.task \
+            https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task
+          test "$(stat -c%s app/src/main/assets/hand_landmarker.task)" -gt 1000000
+
       - name: Run unit tests
         id: unit_tests
         run: gradle testDebugUnitTest --no-daemon

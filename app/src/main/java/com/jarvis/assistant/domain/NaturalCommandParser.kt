@@ -18,12 +18,13 @@ enum class YouTubeActionMode {
     OPEN, SEARCH, PLAY_VIDEO
 }
 
-enum class NavigationAction { BACK, HOME, RECENTS, SCROLL_DOWN, SCROLL_UP, SCROLL_DOWN_SMALL, SCROLL_UP_SMALL }
+enum class NavigationAction { BACK, HOME, RECENTS, NOTIFICATIONS, SCROLL_DOWN, SCROLL_UP, SCROLL_DOWN_SMALL, SCROLL_UP_SMALL }
 
 sealed class ParsedCommand {
     data class ReadNotifications(val app: String? = null) : ParsedCommand()
     data class ReplyToNotification(val text: String) : ParsedCommand()
-    data class Navigate(val action: NavigationAction) : ParsedCommand()
+    /** continuous = keep repeating small scroll steps until "stop" or a failure. */
+    data class Navigate(val action: NavigationAction, val continuous: Boolean = false) : ParsedCommand()
     data object StartGestureMode : ParsedCommand()
     data class ToggleFlashlight(val enabled: Boolean, val brightnessPercent: Int? = null) : ParsedCommand()
     data class AdjustVolume(val delta: Int? = null, val absolutePercent: Int? = null, val mute: Boolean = false) : ParsedCommand()
@@ -63,6 +64,7 @@ sealed class ParsedCommand {
     data class LongPressOnScreen(val label: String) : ParsedCommand()
     data class DragOnScreen(val fromX: Int, val fromY: Int, val toX: Int, val toY: Int) : ParsedCommand()
     data class TypeOnScreen(val text: String) : ParsedCommand()
+    data class PostComment(val text: String) : ParsedCommand()
     data class SearchInCurrentApp(val query: String) : ParsedCommand()
     data object ReadCurrentScreen : ParsedCommand()
     data class ShareText(val text: String) : ParsedCommand()
@@ -185,6 +187,7 @@ object NaturalCommandParser {
         NavigationAction.BACK to """(?:go\s+)?back(?:\s+(?:karo|kar\s+do|jao|chalo|aao|ao|aa\s+jao))?|(?:isko|is\s+ko)\s+(?:back|band)\s+(?:karo|kar\s+do)|p(?:ee|i)chh?[ey]\s+(?:jao|karo|chalo|hato)|wapas\s+(?:jao|chalo|aao|ao)|بیک(?:\s+کرو)?|پیچھے\s+(?:جاؤ|کرو|چلو)|واپس\s+(?:جاؤ|چلو)|बैक(?:\s+करो)?|पीछे\s+(?:जाओ|करो|चलो)|वापस\s+(?:जाओ|चलो)""",
         NavigationAction.HOME to """(?:go\s+(?:to\s+)?)?home(?:\s+screen)?(?:\s+(?:par|pe|per))?(?:\s+(?:jao|karo|chalo))?|ہوم(?:\s+(?:پر|سکرین))?(?:\s+(?:جاؤ|کرو))?|होम(?:\s+(?:पर|स्क्रीन))?(?:\s+(?:जाओ|करो))?""",
         NavigationAction.RECENTS to """(?:show\s+|open\s+)?recent\s+apps?(?:\s+(?:dikhao|kholo))?|ریسنٹ\s+ایپس(?:\s+دکھاؤ)?|रीसेंट\s+ऐप्स?(?:\s+दिखाओ)?""",
+        NavigationAction.NOTIFICATIONS to """(?:(?:open|show|khol(?:o|do)|dikhao)\s+)?(?:notification|notifications)\s+(?:panel|shade|tray|bar)(?:\s+(?:kholo|khol\s+do|dikhao|open\s+karo|show\s+karo))?|status\s+bar\s+(?:kholo|khol\s+do|open\s+karo)|نوٹیفکیشن\s+(?:پینل\s+)?(?:کھولو|دکھاؤ)|नोटिफिकेशन\s+(?:पैनल\s+)?(?:खोलो|दिखाओ)""",
         NavigationAction.SCROLL_DOWN to """(?:scroll|skroll|skrol)(?:\s+(?:down|neeche))?(?:\s+(?:karo|kar\s+do|karein))?|go\s+down|move\s+down|niche\s+(?:jao|karo)|neeche\s+(?:aao|jao|karo)|(?:n(?:ee|i|e)ch(?:e|ay|ey|y))\s+(?:scroll\s+)?(?:karo|jao)|نیچے\s+(?:کرو|جاؤ|سکرول\s+کرو)|नीचे\s+(?:करो|जाओ|स्क्रॉल\s+करो)""",
         NavigationAction.SCROLL_UP to """(?:up|upar|oopar)\s+(?:scroll|skroll|skrol)(?:\s+karo)?|(?:scroll|skroll|skrol)\s+(?:up|upar|oopar)(?:\s+(?:karo|kar\s+do|karein))?|go\s+up|move\s+up|upar\s+(?:jao|karo|aao)|oopar\s+(?:jao|karo)|(?:oo?pa?r)\s+(?:scroll\s+)?(?:karo|jao)|اوپر\s+(?:کرو|جاؤ|سکرول\s+کرو)|ऊपर\s+(?:करो|जाओ|स्क्रॉल\s+करो)"""
     )
@@ -211,7 +214,62 @@ object NaturalCommandParser {
             )
         }
         val bare = trimmed.replaceFirst(fullScrollPrefix, "").replace(navigationTarget, "")
-        return navigationPhrases.entries.firstOrNull { Regex(it.value).matches(bare) }?.let { ParsedCommand.Navigate(it.key) }
+        val match = navigationPhrases.entries.firstOrNull { Regex(it.value).matches(bare) } ?: return null
+        val isScroll = match.key == NavigationAction.SCROLL_DOWN || match.key == NavigationAction.SCROLL_UP
+        val singlePage = fullScrollPrefix.containsMatchIn(trimmed)
+        return ParsedCommand.Navigate(match.key, continuous = isScroll && !singlePage)
+    }
+
+    /** "stop", "ruk jao", "band karo", "bas karo", "ruko na": always interrupts, in English, Urdu or Roman Urdu. */
+    private val stopCommandRegex = Regex(
+        """^(?:jarvis\s+)?(?:stop|ruk(?:o|\s+jao|\s+ja|\s+jaao)|bas|band\s+(?:karo|kar\s+do|kr\s+do)|chup(?:\s+ho\s+jao)?|quiet|silence)(?:\s+(?:karo|kar\s+do|kr\s+do|ho\s+jao|please|it|na|now|abhi))*$|^(?:رک\s*جاؤ|رک\s*جاو|رکو|روکو|بس|بس\s*کرو|بند\s*کرو|بند\s*کر\s*دو|چپ)(?:\s+(?:کرو|کر\s*دو))*$|^(?:रुको|रुक\s+जाओ|बस|बंद\s+करो|चुप)(?:\s+(?:करो|कर\s+दो))*$""",
+        RegexOption.IGNORE_CASE
+    )
+
+    /** Like, follow, subscribe, share, save: a tap on the matching on-screen button. */
+    private val socialTapPhrases: List<Pair<Regex, String>> = listOf(
+        Regex("""^(?:unlike|unlike\s+karo|dislike|dislike\s+karo)$""", RegexOption.IGNORE_CASE) to "Unlike",
+        Regex("""^(?:like|like\s+karo|like\s+kar\s+do|pasand\s+karo|pasand\s+kar\s+do|لائک(?:\s+کرو)?|پسند\s+کرو|लाइक(?:\s+करो)?)$""", RegexOption.IGNORE_CASE) to "Like",
+        Regex("""^(?:unfollow|unfollow\s+karo|ان\s*فالو(?:\s+کرو)?|अनफॉलो(?:\s+करो)?)$""", RegexOption.IGNORE_CASE) to "Unfollow",
+        Regex("""^(?:follow|follow\s+karo|follow\s+kar\s+do|فالو(?:\s+کرو)?|फॉलो(?:\s+करो)?)$""", RegexOption.IGNORE_CASE) to "Follow",
+        Regex("""^(?:subscribe|subscribe\s+karo|subscribe\s+kar\s+do|سبسکرائب(?:\s+کرو)?|सब्सक्राइब(?:\s+करो)?)$""", RegexOption.IGNORE_CASE) to "Subscribe",
+        Regex("""^(?:share|share\s+karo|share\s+kar\s+do|شیئر(?:\s+کرو)?|शेयर(?:\s+करो)?)$""", RegexOption.IGNORE_CASE) to "Share",
+        Regex("""^(?:save|save\s+karo|save\s+kar\s+do|bookmark|bookmark\s+karo|سیو(?:\s+کرو)?|सेव(?:\s+करो)?)$""", RegexOption.IGNORE_CASE) to "Save"
+    )
+
+    /** "comment karo nice video", "comment likho <text>". */
+    private val commentPhrase = Regex(
+        """^(?:comment|comments|کمنٹ|कमेंट)\s+(?:karo|kar\s+do|kro|likho|likh\s+do|karein|کرو|کر\s*دو|لکھو|करो|लिखो)\s*[:\-]?\s*(.+)$""",
+        RegexOption.IGNORE_CASE
+    )
+
+    /** "CarryMinati ki first video open karo", "<any person> ki latest video youtube pe chalao". */
+    private val firstVideoPhrase = Regex(
+        """^(.+?)\s+(?:ki|ke|k|کی|کے|की|के)\s+(?:first|pehli|pehla|latest|recent|nayi|nai|naya|new|top|پہلی|نئی|पहली|नई)\s+(?:video|videos|clip|reel|gaana|song|ویڈیو|वीडियो)\s+(?:(youtube|you\s*tube|yt|tiktok|tik\s*tok|instagram|insta|spotify)\s+(?:pe|par|per|pr|mein|me|on)\s+)?(?:kholo|khol\s+do|kholdo|open\s+karo|open\s+kar\s+do|chalao|chala\s+do|play\s+karo|play\s+kar\s+do|dikhao|open|play)$""",
+        RegexOption.IGNORE_CASE
+    )
+
+    /** Commands that work on whatever app is in front: stop, social buttons, comments, first video. */
+    private fun parseUniversalAction(text: String): ParsedCommand? {
+        socialTapPhrases.firstOrNull { it.first.matches(text) }?.let { return ParsedCommand.TapOnScreen(it.second) }
+        commentPhrase.find(text)?.let { match ->
+            val body = match.groupValues[1].trim()
+            if (body.isNotBlank()) return ParsedCommand.PostComment(body)
+        }
+        firstVideoPhrase.find(text)?.let { match ->
+            val leadingApp = Regex("""^(youtube|you\s*tube|yt|tiktok|tik\s*tok|instagram|insta|spotify)\s+(?:pe|par|per|pr|mein|me|on)\s+""", RegexOption.IGNORE_CASE)
+                .find(match.groupValues[1].trim())
+            val person = if (leadingApp != null) match.groupValues[1].trim().substring(leadingApp.value.length).trim()
+            else match.groupValues[1].trim()
+            if (person.isBlank()) return null
+            val app = match.groupValues[2].ifBlank { leadingApp?.groupValues?.get(1).orEmpty() }.lowercase().replace(" ", "")
+            return if (app.isEmpty() || app == "youtube" || app == "yt") {
+                ParsedCommand.PlayOnYouTube(query = person, mode = YouTubeActionMode.PLAY_VIDEO)
+            } else {
+                ParsedCommand.OpenAndSearch(appQuery = app, query = person)
+            }
+        }
+        return null
     }
 
     private val navigationTarget = Regex(
@@ -272,6 +330,8 @@ object NaturalCommandParser {
             val next = cleaned.replace(politePrefixRegex, "").trim()
             if (next != cleaned) cleaned = next
         }
+        if (stopCommandRegex.matches(cleaned)) return ParsedCommand.StopSpeaking
+        parseUniversalAction(cleaned)?.let { return it }
         cleaned = cleaned
             .replace(Regex("""\s+(?:please|plz|for\s+me|now|kar\s+sakte\s+ho|sakte\s+ho|सकते\s+हो)\s*$""", RegexOption.IGNORE_CASE), "")
             .replace(trailingPunctuationRegex, "")

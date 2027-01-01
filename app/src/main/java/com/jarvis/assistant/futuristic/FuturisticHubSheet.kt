@@ -1,5 +1,6 @@
 package com.jarvis.assistant.futuristic
 
+import com.jarvis.assistant.vision.hand.VisionTabScreen
 import android.Manifest
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
@@ -331,12 +332,16 @@ fun FuturisticHubSheet(
                         onDeleteProject = onDeleteInvention
                     )
 
-                    FuturisticModule.AR_VISION -> ArVisionScreen(
-                        hasCameraPermission = hasCameraPermission,
-                        isScanning = isScanningObject,
-                        lastScan = lastScanResult,
-                        onRequestCameraPermission = { cameraLauncher.launch(Manifest.permission.CAMERA) },
-                        onAnalyzeFrame = onScanObjectBitmap
+                    FuturisticModule.AR_VISION -> VisionTabScreen(
+                        objectScan = {
+                            ArVisionScreen(
+                                hasCameraPermission = hasCameraPermission,
+                                isScanning = isScanningObject,
+                                lastScan = lastScanResult,
+                                onRequestCameraPermission = { cameraLauncher.launch(Manifest.permission.CAMERA) },
+                                onAnalyzeFrame = onScanObjectBitmap
+                            )
+                        }
                     )
 
                     FuturisticModule.FRIDAY -> FridayModuleScreen(

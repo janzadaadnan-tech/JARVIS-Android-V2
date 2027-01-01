@@ -48,7 +48,7 @@ class VoiceCommandExtrasTest {
             "home jao" to NavigationAction.HOME,
             "neeche scroll karo" to NavigationAction.SCROLL_DOWN,
             "ऊपर करो" to NavigationAction.SCROLL_UP
-        ).forEach { (said, action) -> assertEquals(said, ParsedCommand.Navigate(action), NaturalCommandParser.parse(said)) }
+        ).forEach { (said, action) -> assertEquals(said, ParsedCommand.Navigate(action, continuous = action == NavigationAction.SCROLL_DOWN || action == NavigationAction.SCROLL_UP), NaturalCommandParser.parse(said)) }
     }
 
     @Test
@@ -65,7 +65,7 @@ class VoiceCommandExtrasTest {
             "neeche scroll karo" to NavigationAction.SCROLL_DOWN,
             "upar scroll karo" to NavigationAction.SCROLL_UP,
             "skroll karo" to NavigationAction.SCROLL_DOWN
-        ).forEach { (said, action) -> assertEquals(said, ParsedCommand.Navigate(action), NaturalCommandParser.parse(said)) }
+        ).forEach { (said, action) -> assertEquals(said, ParsedCommand.Navigate(action, continuous = action == NavigationAction.SCROLL_DOWN || action == NavigationAction.SCROLL_UP), NaturalCommandParser.parse(said)) }
         assertEquals(ParsedCommand.MediaControl(MediaAction.PLAY_PAUSE), NaturalCommandParser.parse("gaana lagao"))
         assertEquals(ParsedCommand.MediaControl(MediaAction.PLAY_PAUSE), NaturalCommandParser.parse("gaana band karo"))
     }

@@ -670,6 +670,66 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    private val continuousScrollSteps = 40
+    private val continuousScrollDelayMs = 450L
+
+    /**
+     * "scroll karo" keeps making small scroll steps until "stop" cancels this job,
+     * or two steps in a row fail (the screen stopped moving).
+     */
+    private suspend fun continuousScroll(action: NavigationAction) {
+        val step = if (action == NavigationAction.SCROLL_UP) NavigationAction.SCROLL_UP_SMALL else NavigationAction.SCROLL_DOWN_SMALL
+        var failures = 0
+        repeat(continuousScrollSteps) {
+            failures = if (runScrollStep(step)) 0 else failures + 1
+            if (failures >= 2) {
+                appendAssistantReply("Scroll ruk gaya: is screen par scroll nahi ho pa raha.", isError = true)
+                return
+            }
+            kotlinx.coroutines.delay(continuousScrollDelayMs)
+        }
+        appendAssistantReply("Scroll ki limit poori ho gayi. Dobara scroll karne ke liye bolein.")
+    }
+
+    /** One scroll step through Accessibility first, then Shizuku. True when a step was performed. */
+    private suspend fun runScrollStep(step: NavigationAction): Boolean {
+        if (JarvisControlService.isEnabled && JarvisControlService.verifiedNavigate(step) !is ActionOutcome.Failed) return true
+        return shizukuShellAvailable() && runCatching { ShizukuActionEngine.navigate(step) }.isSuccess
+    }
+
+    /**
+     * Opens the comment box, types the text, and submits it. Each button is matched by its label,
+     * so this works on any app whose comment button says Comment, Comments or Add comment.
+     */
+    private suspend fun postComment(text: String) {
+        if (!JarvisControlService.isEnabled) {
+            appendAssistantReply("Comment karne ke liye JARVIS Accessibility ON karein.", isError = true)
+            return
+        }
+        val opened = listOf("Comment", "Comments", "Add comment", "Add a comment").firstNotNullOfOrNull { label ->
+            JarvisControlService.verifiedClick(label).takeIf { it !is ActionOutcome.Failed }
+        }
+        if (opened == null) {
+            appendAssistantReply("Comment ka button is screen par nahi mila.", isError = true)
+            return
+        }
+        kotlinx.coroutines.delay(900L)
+        val typed = JarvisControlService.verifiedType(text)
+        if (typed is ActionOutcome.Failed) {
+            appendAssistantReply(typed.message, isError = true)
+            return
+        }
+        kotlinx.coroutines.delay(300L)
+        val sent = listOf("Post", "Send", "Submit", "Done").firstNotNullOfOrNull { label ->
+            JarvisControlService.verifiedClick(label).takeIf { it !is ActionOutcome.Failed }
+        }
+        if (sent == null) {
+            appendAssistantReply("Comment likh diya, lekin Post/Send button nahi mila. Aap submit karein.", isError = true)
+        } else {
+            appendAssistantReply("Comment post kar diya: \"$text\"")
+        }
+    }
+
     private suspend fun navigatePhone(action: NavigationAction) {
         withScreenActionFallback(
             accessibility = { JarvisControlService.verifiedNavigate(action) },
@@ -731,6 +791,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         is ParsedCommand.SeekMedia,
         is ParsedCommand.ReplayMedia,
         is ParsedCommand.Navigate,
+        is ParsedCommand.PostComment,
         is ParsedCommand.TapOnScreen,
         is ParsedCommand.LongPressOnScreen,
         is ParsedCommand.DragOnScreen,
@@ -785,7 +846,8 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                     else -> handleActionResult(opened)
                 }
             }
-            is ParsedCommand.Navigate -> navigatePhone(command.action)
+            is ParsedCommand.Navigate -> if (command.continuous) continuousScroll(command.action) else navigatePhone(command.action)
+            is ParsedCommand.PostComment -> postComment(command.text)
             is ParsedCommand.TapOnScreen -> withScreenActionFallback({ JarvisControlService.verifiedClick(command.label) }, { ShizukuActionEngine.tapText(command.label) })
             is ParsedCommand.LongPressOnScreen -> withScreenActionFallback({ JarvisControlService.verifiedLongPress(command.label) }, { ShizukuActionEngine.longPressText(command.label) })
             is ParsedCommand.DragOnScreen -> withScreenActionFallback({ JarvisControlService.verifiedDrag(command.fromX, command.fromY, command.toX, command.toY) }, { ShizukuActionEngine.drag(command.fromX, command.fromY, command.toX, command.toY) })
@@ -1603,6 +1665,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
             is ParsedCommand.DragOnScreen,
             is ParsedCommand.TypeOnScreen,
             is ParsedCommand.SearchInCurrentApp,
+            is ParsedCommand.PostComment,
             is ParsedCommand.OpenAndSearch -> Unit
             is ParsedCommand.ChromeSearch -> {
                 lastSearchQuery = command.query

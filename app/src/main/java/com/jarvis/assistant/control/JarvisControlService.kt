@@ -40,6 +40,7 @@ class JarvisControlService : AccessibilityService() {
         NavigationAction.BACK -> performGlobalAction(GLOBAL_ACTION_BACK)
         NavigationAction.HOME -> performGlobalAction(GLOBAL_ACTION_HOME)
         NavigationAction.RECENTS -> performGlobalAction(GLOBAL_ACTION_RECENTS)
+        NavigationAction.NOTIFICATIONS -> performGlobalAction(GLOBAL_ACTION_NOTIFICATIONS)
         NavigationAction.SCROLL_DOWN -> scroll(true)
         NavigationAction.SCROLL_UP -> scroll(false)
         NavigationAction.SCROLL_DOWN_SMALL -> scroll(true, small = true)
@@ -341,6 +342,7 @@ class JarvisControlService : AccessibilityService() {
                 NavigationAction.BACK -> "Went back"
                 NavigationAction.HOME -> "Went to the home screen"
                 NavigationAction.RECENTS -> "Opened recent apps"
+                NavigationAction.NOTIFICATIONS -> "Opened notifications"
                 NavigationAction.SCROLL_DOWN -> "Scrolled down"
                 NavigationAction.SCROLL_UP -> "Scrolled up"
                 NavigationAction.SCROLL_DOWN_SMALL -> "Scrolled down a little"

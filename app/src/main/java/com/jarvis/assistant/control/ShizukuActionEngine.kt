@@ -13,6 +13,7 @@ object ShizukuActionEngine {
             NavigationAction.BACK -> "input keyevent 4"
             NavigationAction.HOME -> "input keyevent 3"
             NavigationAction.RECENTS -> "input keyevent 187"
+            NavigationAction.NOTIFICATIONS -> "cmd statusbar expand-notifications"
             NavigationAction.SCROLL_DOWN, NavigationAction.SCROLL_UP,
             NavigationAction.SCROLL_DOWN_SMALL, NavigationAction.SCROLL_UP_SMALL -> {
                 val down = action == NavigationAction.SCROLL_DOWN || action == NavigationAction.SCROLL_DOWN_SMALL
