@@ -32,13 +32,19 @@ const MAX_BODY_BYTES = 50_000;
 const MAX_MESSAGES = 8;
 const MAX_CONTENT_LENGTH = 8_000;
 const UPSTREAM_TIMEOUT_MS = 25_000;
-const GROQ_MODELS = Object.freeze({ FAST: "openai/gpt-oss-20b", REASONING: "openai/gpt-oss-120b" });
+// /chat brain: Llama 3.3 70B for warm, natural Urdu/Roman/English/Hindi replies (temp 0.7).
+// Complex math/code questions still use gpt-oss-120b, which needs reasoning params.
+const GROQ_MODELS = Object.freeze({ FAST: "llama-3.3-70b-versatile", REASONING: "openai/gpt-oss-120b" });
 const COMPLEX_TASK_PATTERN = /\b(math|mathematics|calculate|calculation|equation|algebra|geometry|logic|logical|reasoning|proof|solve|code|coding|programming|debug|debugging|algorithm|compiler|architecture|optimization|optimize|hisab|hisaab|riyazi)\b/i;
 function selectGroqRoute(messages) {
   const latestUserMessage = [...messages].reverse().find((message) => message.role === "user");
   const content = typeof latestUserMessage?.content === "string" ? latestUserMessage.content : "";
   const complex = COMPLEX_TASK_PATTERN.test(content);
-  return { model: complex ? GROQ_MODELS.REASONING : GROQ_MODELS.FAST, temperature: complex ? 0.3 : 0.6, reasoning_effort: complex ? "high" : "low" };
+  if (!complex) {
+    // Llama does not accept reasoning_effort / include_reasoning, so they are left undefined (dropped by JSON.stringify).
+    return { model: GROQ_MODELS.FAST, temperature: 0.7, reasoning_effort: undefined, include_reasoning: undefined };
+  }
+  return { model: GROQ_MODELS.REASONING, temperature: 0.3, reasoning_effort: "high", include_reasoning: false };
 }
 const SEARCH_RETRY_DELAYS_MS = [400, 1000];
 async function fetchWithBackoff(url, options = {}, maxAttempts = 3) {
@@ -363,7 +369,7 @@ async function callGroqChat(env, systemPrompt, safeMessages, timeoutMs, route) {
           ],
           temperature: route.temperature,
           reasoning_effort: route.reasoning_effort,
-          include_reasoning: false,
+          include_reasoning: route.include_reasoning,
           max_completion_tokens: 4096
         }),
         signal: controller.signal
@@ -599,7 +605,7 @@ async function pipeGroqStream(env, systemPrompt, safeMessages, timeoutMs, route,
         messages: [{ role: "system", content: systemPrompt }, ...safeMessages],
         temperature: route.temperature,
         reasoning_effort: route.reasoning_effort,
-        include_reasoning: false,
+        include_reasoning: route.include_reasoning,
         max_completion_tokens: 4096,
         stream: true
       }),
@@ -2367,6 +2373,8 @@ const PLANNER_SYSTEM_PROMPT = [
   "5. The foreground app package is context only. Never restart an app that is already in the foreground.",
   "6. Use mood to capture feelings. Example: 'zara purane gane laga do' means nostalgic, old songs.",
   '7. If the request is unclear, return {"intent":"actions","needs_clarification":true,"steps":[]}.',
+  '8. Speech-to-text often mishears Urdu words. In a search, type or comment command, "برج" (or "burj" in Roman Urdu) usually means "سرچ" (search). Correct it, and drop leftover fillers such as "میں لکھو کہ", "لکھو", "کرو", "اور" and trailing conjunctions from every value.',
+  '9. A request like "search mein likho aaj ki taza breaking news" means type_text with text "aaj ki taza breaking news" and no command words.',
   'Example: "YouTube open karke search mein Adnan Khan likho, search karo aur pehli video pe click karo" becomes {"intent":"actions","mood":"neutral","needs_clarification":false,"steps":[{"action":"open_app","app":"youtube"},{"action":"wait_ui","target":"search_bar","timeout_ms":4000},{"action":"tap_search"},{"action":"type_text","text":"Adnan Khan"},{"action":"submit_search"},{"action":"wait_ui","target":"results","timeout_ms":4000},{"action":"click_first_result","result_type":"video"}]}'
 ].join("\n");
 
