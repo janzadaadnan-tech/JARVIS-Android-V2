@@ -44,7 +44,19 @@ fun VideoEditorScreen(onBack: () -> Unit) {
     var trimEnd by remember { mutableFloatStateOf(1f) }
     val player= remember { ExoPlayer.Builder(context).build() }
     DisposableEffect(Unit) { onDispose { player.release() } }
-    DisposableEffect(player) {\n        val listener = object : Player.Listener {\n            override fun onTimelineChanged(timeline: androidx.media3.common.Timeline, reason: Int) {\n                if (player.duration > 0) duration = player.duration\n            }\n            override fun onPlaybackStateChanged(playbackState: Int) {\n                if (playbackState == Player.STATE_READY && player.duration > 0) duration = player.duration\n            }\n        }\n        player.addListener(listener)\n        onDispose { player.removeListener(listener) }\n    }\n    val picker=rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { selected -> uri=selected; if(selected!=null){ duration=0L; trimStart=0f; trimEnd=1f; player.setMediaItem(MediaItem.fromUri(selected)); player.prepare(); player.playWhenReady=false; message="Video ready" } }
+    DisposableEffect(player) {
+        val listener = object : Player.Listener {
+            override fun onTimelineChanged(timeline: androidx.media3.common.Timeline, reason: Int) {
+                if (player.duration > 0) duration = player.duration
+            }
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                if (playbackState == Player.STATE_READY && player.duration > 0) duration = player.duration
+            }
+        }
+        player.addListener(listener)
+        onDispose { player.removeListener(listener) }
+    }
+    val picker=rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { selected -> uri=selected; if(selected!=null){ duration=0L; trimStart=0f; trimEnd=1f; player.setMediaItem(MediaItem.fromUri(selected)); player.prepare(); player.playWhenReady=false; message="Video ready" } }
     fun export() {
         val source=uri ?: return
         exporting=true; message="Exporting MP4…"
