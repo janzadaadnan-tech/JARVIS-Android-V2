@@ -6,7 +6,8 @@ enum class VisionMode(val label: String) {
     BOXES("Boxes"),
     XRAY("X-ray"),
     SMOKE("Smoke"),
-    AIR_GUITAR("Harp / Guitar"),\n    HOLOGRAM("Hologram")
+    AIR_GUITAR("Harp / Guitar"),
+    HOLOGRAM("Hologram")
 }
 
 /** Per-hand memory: pinch edges, smoothed flick speed, and the trail. */
@@ -45,7 +46,17 @@ class VisionSession(private val synth: GuitarSynth?) {
         private set
     var pack = SoundPack.GUITAR
     var fps = 0
-    var lastNote = ""\n    var hologramYaw = 0f\n        private set\n    var hologramPitch = 0f\n        private set\n    var hologramScale = 1f\n        private set\n    var hologramGrabbed = false\n        private set\n    private var previousTwoHandGap = 0f\n    private var previousCenter: HandPoint? = null
+    var lastNote = ""
+    var hologramYaw = 0f
+        private set
+    var hologramPitch = 0f
+        private set
+    var hologramScale = 1f
+        private set
+    var hologramGrabbed = false
+        private set
+    private var previousTwoHandGap = 0f
+    private var previousCenter: HandPoint? = null
 
     val soundReady: Boolean get() = synth?.isReady == true
 
@@ -73,11 +84,34 @@ class VisionSession(private val synth: GuitarSynth?) {
         when (mode) {
             VisionMode.BOXES, VisionMode.XRAY -> updatePinch(detected)
             VisionMode.SMOKE -> updateGuitar(detected, timeMs, playSound = false)
-            VisionMode.AIR_GUITAR -> updateGuitar(detected, timeMs, playSound = true)\n            VisionMode.HOLOGRAM -> updateHologram(detected)
+            VisionMode.AIR_GUITAR -> updateGuitar(detected, timeMs, playSound = true)
+            VisionMode.HOLOGRAM -> updateHologram(detected)
         }
     }
 
-    private fun updateHologram(detected: List<HandSample>) {\n        val pinched = detected.filter { it.pinchGap() < HandSample.PINCH_GAP }\n        if (pinched.size >= 2) {\n            val a = pinched[0].pinchPoint(); val b = pinched[1].pinchPoint()\n            val center = HandPoint((a.x + b.x) / 2f, (a.y + b.y) / 2f)\n            val gap = distance(a, b).coerceAtLeast(0.01f)\n            if (!hologramGrabbed) { previousTwoHandGap = gap; previousCenter = center }\n            else {\n                hologramScale = (hologramScale * (gap / previousTwoHandGap.coerceAtLeast(0.01f))).coerceIn(0.55f, 2.2f)\n                previousCenter?.let { old -> hologramYaw += (center.x - old.x) * 360f; hologramPitch = (hologramPitch + (center.y - old.y) * 240f).coerceIn(-80f, 80f) }\n                previousTwoHandGap = gap; previousCenter = center\n            }\n            hologramGrabbed = true\n        } else if (pinched.size == 1) {\n            val p = pinched.first().pinchPoint()\n            previousCenter?.let { old -> hologramYaw += (p.x - old.x) * 240f; hologramPitch = (hologramPitch + (p.y - old.y) * 180f).coerceIn(-80f, 80f) }\n            previousCenter = p; hologramGrabbed = true\n        } else {\n            hologramGrabbed = false; previousCenter = null; previousTwoHandGap = 0f\n        }\n    }\n\n    fun clear() {
+    private fun updateHologram(detected: List<HandSample>) {
+        val pinched = detected.filter { it.pinchGap() < HandSample.PINCH_GAP }
+        if (pinched.size >= 2) {
+            val a = pinched[0].pinchPoint(); val b = pinched[1].pinchPoint()
+            val center = HandPoint((a.x + b.x) / 2f, (a.y + b.y) / 2f)
+            val gap = distance(a, b).coerceAtLeast(0.01f)
+            if (!hologramGrabbed) { previousTwoHandGap = gap; previousCenter = center }
+            else {
+                hologramScale = (hologramScale * (gap / previousTwoHandGap.coerceAtLeast(0.01f))).coerceIn(0.55f, 2.2f)
+                previousCenter?.let { old -> hologramYaw += (center.x - old.x) * 360f; hologramPitch = (hologramPitch + (center.y - old.y) * 240f).coerceIn(-80f, 80f) }
+                previousTwoHandGap = gap; previousCenter = center
+            }
+            hologramGrabbed = true
+        } else if (pinched.size == 1) {
+            val p = pinched.first().pinchPoint()
+            previousCenter?.let { old -> hologramYaw += (p.x - old.x) * 240f; hologramPitch = (hologramPitch + (p.y - old.y) * 180f).coerceIn(-80f, 80f) }
+            previousCenter = p; hologramGrabbed = true
+        } else {
+            hologramGrabbed = false; previousCenter = null; previousTwoHandGap = 0f
+        }
+    }
+
+    fun clear() {
         pinch.clear()
         guitar.forEach {
             it.trail.clear()
