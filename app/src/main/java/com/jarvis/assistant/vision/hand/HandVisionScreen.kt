@@ -406,14 +406,14 @@ private fun DrawScope.drawOverlay(
 
     if (session.mode == VisionMode.XRAY) {
         session.faces.forEach { face ->
-            if (xraySkull != null) drawAnatomicalSkull(face, xraySkull, at) else drawXrayMissing(nativePaint)
+            if (xraySkull != null) drawAnatomicalSkull(face, xraySkull, ::at) else drawXrayMissing(nativePaint)
         }
         session.hands.forEach { hand ->
-            if (xrayHand != null) drawAnatomicalHand(hand, xrayHand, at) else drawXrayMissing(nativePaint)
+            if (xrayHand != null) drawAnatomicalHand(hand, xrayHand, ::at) else drawXrayMissing(nativePaint)
         }
         if (session.faces.isEmpty() && session.hands.isEmpty() && (xraySkull == null || xrayHand == null)) drawXrayMissing(nativePaint)
     } else {
-        session.hands.forEach { hand -> drawSkeleton(hand, at) }
+        session.hands.forEach { hand -> drawSkeleton(hand, ::at) }
     }
 
     drawHud(session, nativePaint)
