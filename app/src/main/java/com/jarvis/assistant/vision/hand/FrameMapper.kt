@@ -19,11 +19,15 @@ class FrameMapper(
     private val offsetY = (viewHeight - displayHeight) / 2f
 
     /** Returns the on-screen (x, y) for a normalized frame point. */
-    fun toView(x: Float, y: Float): Pair<Float, Float> {
+    fun toView(x: Float, y: Float): Pair<Float, Float> = viewX(x) to viewY(y)
+
+    /** Allocation-free mapping for the draw loop. */
+    fun viewX(x: Float): Float {
         val raw = offsetX + x * displayWidth
-        val screenX = if (mirrored) viewWidth - raw else raw
-        return screenX to (offsetY + y * displayHeight)
+        return if (mirrored) viewWidth - raw else raw
     }
+
+    fun viewY(y: Float): Float = offsetY + y * displayHeight
 
     /** Length in view pixels of a horizontal distance given in normalized frame units. */
     fun widthPx(normalized: Float): Float = normalized * displayWidth

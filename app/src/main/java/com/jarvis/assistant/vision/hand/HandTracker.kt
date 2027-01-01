@@ -28,6 +28,9 @@ class HandTracker(
 
     val isReady: Boolean get() = landmarker != null
 
+    /** True while a frame is still being processed. The camera buffer must not be reused until then. */
+    fun isBusy(): Boolean = inFlight.get()
+
     fun start(): Boolean {
         if (landmarker != null) return true
         return try {

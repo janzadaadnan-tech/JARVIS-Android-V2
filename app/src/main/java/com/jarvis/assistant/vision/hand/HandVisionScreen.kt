@@ -21,6 +21,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageAnalysis
+import androidx.camera.core.ImageProxy
 import androidx.camera.core.Preview
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
@@ -54,7 +55,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.BlendMode
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
@@ -172,6 +172,8 @@ fun HandVisionScreen() {
                 mainHandler.post {
                     session.onFrame(hands, timestampMs)
                     revision++
+                    // The globe only redraws when told, so push its state every tracked frame.
+                    if (session.mode == VisionMode.GLOBE) pushGlobeState(globeWebView, session)
                 }
             },
             onError = { message -> mainHandler.post { error = message } }
@@ -187,24 +189,42 @@ fun HandVisionScreen() {
         }
 
         var frameCount = 0
+        var windowStart = SystemClock.uptimeMillis()
+        // Reused buffers: camera pixels and their upright copy are written in place, never reallocated.
+        // A frame is written only while no tracker still reads the buffers (see the busy check below).
+        var cameraBitmap: Bitmap? = null
+        var uprightBitmap: Bitmap? = null
+        val rotationMatrix = Matrix()
         var lastFrameW = -1f
         var lastFrameH = -1f
-        var windowStart = SystemClock.uptimeMillis()
         val analyzer = ImageAnalysis.Analyzer { proxy ->
             try {
-                val upright = rotateUpright(proxy.toBitmap(), proxy.imageInfo.rotationDegrees)
                 val now = SystemClock.uptimeMillis()
-                frameCount++
-                val width = upright.width.toFloat()
-                val height = upright.height.toFloat()
-                // Only post when the analysis size actually changes: avoids one UI post per frame.
-                if (width != lastFrameW || height != lastFrameH) {
-                    lastFrameW = width
-                    lastFrameH = height
-                    mainHandler.post {
-                        frameWidth = width
-                        frameHeight = height
+                val faceNeeded = faceWanted.get()
+                if (!faceNeeded && faceTracker.isActive && !faceTracker.isBusy()) {
+                    faceTracker.close()
+                    mainHandler.post { session.onFaces(emptyList()); revision++ }
+                }
+                if (!tracker.isBusy() && !faceTracker.isBusy()) {
+                    val camera = fillCameraBitmap(proxy, cameraBitmap)
+                    cameraBitmap = camera
+                    val rotation = proxy.imageInfo.rotationDegrees
+                    val upright = if (rotation == 0) camera else {
+                        rotateInto(camera, rotation, uprightBitmap, rotationMatrix).also { uprightBitmap = it }
                     }
+                    val width = upright.width.toFloat()
+                    val height = upright.height.toFloat()
+                    if (width != lastFrameW || height != lastFrameH) {
+                        lastFrameW = width
+                        lastFrameH = height
+                        mainHandler.post {
+                            frameWidth = width
+                            frameHeight = height
+                        }
+                    }
+                    frameCount++
+                    tracker.detect(upright, now)
+                    if (faceNeeded && faceTracker.ensureStarted()) faceTracker.detect(upright, now)
                 }
                 if (now - windowStart >= 1000L) {
                     val fpsValue = frameCount
@@ -214,13 +234,6 @@ fun HandVisionScreen() {
                         session.fps = fpsValue
                         revision++
                     }
-                }
-                tracker.detect(upright, now)
-                if (faceWanted.get()) {
-                    if (faceTracker.ensureStarted()) faceTracker.detect(upright, now)
-                } else if (faceTracker.isActive) {
-                    faceTracker.close()
-                    mainHandler.post { session.onFaces(emptyList()); revision++ }
                 }
             } catch (t: Throwable) {
                 mainHandler.post { error = "Camera frame error: ${t.message ?: t.javaClass.simpleName}" }
@@ -360,7 +373,7 @@ private fun ChipButton(label: String, selected: Boolean, onClick: () -> Unit) {
             .clickable(onClick = onClick)
             .padding(horizontal = 12.dp, vertical = 8.dp)
     ) {
-        Text(label, color = foreground, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+        Text(label, color = foreground, fontWeight = FontWeight.Bold, fontSize = 12.sp, maxLines = 1, softWrap = false)
     }
 }
 
@@ -378,10 +391,7 @@ private fun DrawScope.drawOverlay(
     if (frameW <= 0f || frameH <= 0f) return
     if (session.mode == VisionMode.GLOBE) return
     val mapper = FrameMapper(size.width, size.height, frameW, frameH, mirrored = true)
-    fun at(p: HandPoint): Offset {
-        val (x, y) = mapper.toView(p.x, p.y)
-        return Offset(x, y)
-    }
+    fun at(p: HandPoint): Offset = Offset(mapper.viewX(p.x), mapper.viewY(p.y))
 
     if (session.mode == VisionMode.HOLOGRAM) {
         drawHologram3d(session, nativePaint)
@@ -402,9 +412,9 @@ private fun DrawScope.drawOverlay(
                 val o = at(point)
                 if (index == 0) path.moveTo(o.x, o.y) else path.lineTo(o.x, o.y)
             }
-            drawPath(path, Color(0x5500E5FF), style = Stroke(width = 26f, cap = StrokeCap.Round, join = StrokeJoin.Round))
-            drawPath(path, Color(0xAA66F6FF), style = Stroke(width = 10f, cap = StrokeCap.Round, join = StrokeJoin.Round))
-            drawPath(path, Color.White, style = Stroke(width = 3f, cap = StrokeCap.Round, join = StrokeJoin.Round))
+            drawPath(path, Color(0x5500E5FF), style = Stroke(width = 12f, cap = StrokeCap.Round, join = StrokeJoin.Round))
+            drawPath(path, Color(0xAA66F6FF), style = Stroke(width = 5f, cap = StrokeCap.Round, join = StrokeJoin.Round))
+            drawPath(path, Color.White, style = Stroke(width = 2f, cap = StrokeCap.Round, join = StrokeJoin.Round))
         }
         drawStrings(session.activePinches()) { p -> at(p) }
     }
@@ -476,62 +486,12 @@ private fun DrawScope.drawSkeleton(hand: HandSample, at: (HandPoint) -> Offset) 
 
 
 
+private val hologramSphere = HologramSphere()
+
 private fun DrawScope.drawHologram3d(session: VisionSession, nativePaint: AndroidPaint) {
     val center = Offset(size.width * 0.5f, size.height * 0.46f)
     val radius = min(size.width, size.height) * 0.22f * session.hologramScale
-    val yaw = Math.toRadians(session.hologramYaw.toDouble()).toFloat()
-    val pitch = Math.toRadians(session.hologramPitch.toDouble()).toFloat()
-    fun project(lat: Float, lon: Float): Pair<Offset, Float> {
-        val x0 = cos(lat) * sin(lon)
-        val y0 = sin(lat)
-        val z0 = cos(lat) * cos(lon)
-        val x1 = x0 * cos(yaw) + z0 * sin(yaw)
-        val z1 = -x0 * sin(yaw) + z0 * cos(yaw)
-        val y1 = y0 * cos(pitch) - z1 * sin(pitch)
-        val z2 = y0 * sin(pitch) + z1 * cos(pitch)
-        val perspective = 2.8f / (2.8f - z2 * 0.42f)
-        return Pair(Offset(center.x + x1 * radius * perspective, center.y - y1 * radius * perspective), z2)
-    }
-    drawCircle(Color(0x2200BFFF), radius * 1.45f, center, blendMode = BlendMode.Plus)
-    drawCircle(Color(0x3300E5FF), radius * 1.17f, center, blendMode = BlendMode.Plus)
-    for (ring in 1..8) {
-        val latitude = -PI.toFloat() / 2f + ring * PI.toFloat() / 9f
-        var previous: Pair<Offset, Float>? = null
-        for (step in 0..96) {
-            val point = project(latitude, step / 96f * 2f * PI.toFloat())
-            previous?.let { prev ->
-                val alpha = if (point.second >= 0f && prev.second >= 0f) 0.88f else 0.16f
-                drawLine(Color(0.12f, 0.9f, 1f, alpha), prev.first, point.first, 1.7f, cap = StrokeCap.Round, blendMode = BlendMode.Plus)
-            }
-            previous = point
-        }
-    }
-    for (meridian in 0 until 12) {
-        val longitude = meridian / 12f * 2f * PI.toFloat()
-        var previous: Pair<Offset, Float>? = null
-        for (step in 0..72) {
-            val latitude = -PI.toFloat() / 2f + step / 72f * PI.toFloat()
-            val point = project(latitude, longitude)
-            previous?.let { prev ->
-                val alpha = if (point.second >= 0f && prev.second >= 0f) 0.84f else 0.14f
-                drawLine(Color(0.2f, 0.7f, 1f, alpha), prev.first, point.first, 1.5f, blendMode = BlendMode.Plus)
-            }
-            previous = point
-        }
-    }
-    for (ring in 0..2) {
-        val orbit = Path()
-        val tilt = yaw * 0.28f + ring * PI.toFloat() / 3f
-        for (step in 0..96) {
-            val t = step / 96f * 2f * PI.toFloat()
-            val x = center.x + cos(t) * radius * 1.35f
-            val y = center.y + sin(t) * radius * (0.2f + ring * 0.045f) + sin(tilt) * 3f
-            if (step == 0) orbit.moveTo(x, y) else orbit.lineTo(x, y)
-        }
-        drawPath(orbit, Color(0x7733DFFF), style = Stroke(width = 2f, cap = StrokeCap.Round, join = StrokeJoin.Round), blendMode = BlendMode.Plus)
-        drawCircle(Color(0xFFBDFBFF), 4f, Offset(center.x + cos(tilt) * radius * 1.35f, center.y + sin(tilt) * radius * 0.3f), blendMode = BlendMode.Plus)
-    }
-    drawCircle(Color(0x2200DFFF), radius * 0.68f, center, blendMode = BlendMode.Plus)
+    hologramSphere.draw(this, center, radius, session.hologramYaw, session.hologramPitch)
     nativePaint.color = android.graphics.Color.CYAN
     nativePaint.textSize = 22f
     drawContext.canvas.nativeCanvas.drawText("SYSTEM LOCKED // HOLOGRAM CORE", 18f, 34f, nativePaint)
@@ -566,22 +526,16 @@ private fun DrawScope.drawHud(session: VisionSession, nativePaint: AndroidPaint)
     }
 }
 
-/** Radial-gradient neon particles with age-based fading and size expansion. */
+/** Neon smoke: three solid concentric glows per particle, fading with age. No shader allocations. */
 private fun DrawScope.drawSmoke(particles: List<SmokeParticle>, at: (HandPoint) -> Offset) {
     particles.forEach { particle ->
         val center = at(HandPoint(particle.x, particle.y))
         val life = (particle.ageMs / particle.lifetimeMs).coerceIn(0f, 1f)
         val alpha = (1f - life) * (1f - life)
         val radius = particle.radius * (0.65f + life * 0.9f) * size.minDimension
-        drawCircle(
-            brush = Brush.radialGradient(
-                colors = listOf(Color.White.copy(alpha = 0.88f * alpha), Color(0xFF00E5FF).copy(alpha = 0.62f * alpha), Color(0xFF9B5CFF).copy(alpha = 0.25f * alpha), Color.Transparent),
-                center = center,
-                radius = radius
-            ),
-            radius = radius,
-            center = center
-        )
+        drawCircle(Color(0xFF9B5CFF).copy(alpha = 0.22f * alpha), radius * 1.6f, center, blendMode = BlendMode.Plus)
+        drawCircle(Color(0xFF00E5FF).copy(alpha = 0.45f * alpha), radius, center, blendMode = BlendMode.Plus)
+        drawCircle(Color.White.copy(alpha = 0.7f * alpha), radius * 0.35f, center, blendMode = BlendMode.Plus)
     }
 }
 
@@ -601,8 +555,8 @@ private fun DrawScope.drawStrings(pinches: List<HandPoint>, at: (HandPoint) -> O
         val wobble = 12f * sin(PI.toFloat() * t) * sin(time * 2f * PI.toFloat() * 6f)
         if (i == 0) path.moveTo(x, y + wobble) else path.lineTo(x, y + wobble)
     }
-    drawPath(path, Color(0x6600E5FF), style = Stroke(width = 14f, cap = StrokeCap.Round))
-    drawPath(path, Color(0xDDEFFFFF), style = Stroke(width = 3f, cap = StrokeCap.Round))
+    drawPath(path, Color(0x6600E5FF), style = Stroke(width = 6f, cap = StrokeCap.Round))
+    drawPath(path, Color(0xDDEFFFFF), style = Stroke(width = 1.6f, cap = StrokeCap.Round))
 }
 
 /** Face-aligned skull: temples 234/454 set the width, crown 10 to chin 152 set the height, eye line 33/263 sets the roll. */
@@ -678,9 +632,39 @@ private val HAND_BONES: List<Pair<Int, Int>> = listOf(
     0 to 17
 )
 
-/** Rotates a camera frame upright. No mirroring here: the overlay mapper mirrors to match the preview. */
-private fun rotateUpright(source: Bitmap, rotationDegrees: Int): Bitmap {
-    if (rotationDegrees == 0) return source
-    val matrix = Matrix().apply { postRotate(rotationDegrees.toFloat()) }
-    return Bitmap.createBitmap(source, 0, 0, source.width, source.height, matrix, true)
+/** Copies the camera's RGBA plane into a reused bitmap. Falls back to a copy only for odd row layouts. */
+private fun fillCameraBitmap(proxy: ImageProxy, current: Bitmap?): Bitmap {
+    val w = proxy.width
+    val h = proxy.height
+    val plane = proxy.planes[0]
+    if (plane.pixelStride != 4 || plane.rowStride != w * 4) return proxy.toBitmap()
+    val target = if (current != null && current.width == w && current.height == h) current
+    else Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+    plane.buffer.rewind()
+    target.copyPixelsFromBuffer(plane.buffer)
+    return target
+}
+
+/** Rotates a frame upright into a reused bitmap. The overlay mapper mirrors to match the preview. */
+private fun rotateInto(source: Bitmap, degrees: Int, current: Bitmap?, matrix: Matrix): Bitmap {
+    val swap = degrees == 90 || degrees == 270
+    val w = if (swap) source.height else source.width
+    val h = if (swap) source.width else source.height
+    val target = if (current != null && current.width == w && current.height == h) current
+    else Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+    matrix.reset()
+    matrix.setRotate(degrees.toFloat(), source.width / 2f, source.height / 2f)
+    matrix.postTranslate((w - source.width) / 2f, (h - source.height) / 2f)
+    target.eraseColor(android.graphics.Color.TRANSPARENT)
+    android.graphics.Canvas(target).drawBitmap(source, matrix, null)
+    return target
+}
+
+/** Sends the Earth state to the WebGL globe. Called once per tracked frame. */
+private fun pushGlobeState(view: WebView, session: VisionSession) {
+    val gesture = session.globeGesture.replace("\\", "").replace("\"", "")
+    view.evaluateJavascript(
+        "window.setGlobeState && window.setGlobeState(${session.globeYaw},${session.globePitch},${session.globeZoom},\"$gesture\")",
+        null
+    )
 }

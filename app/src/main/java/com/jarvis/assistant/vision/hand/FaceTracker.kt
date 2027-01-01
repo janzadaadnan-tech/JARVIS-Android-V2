@@ -29,6 +29,9 @@ class FaceTracker(
 
     val isActive: Boolean get() = landmarker != null
 
+    /** True while a frame is still being processed. The camera buffer must not be reused until then. */
+    fun isBusy(): Boolean = inFlight.get()
+
     /** Loads the model on first use. Returns false when the model is missing or broken. */
     fun ensureStarted(): Boolean {
         if (landmarker != null) return true
