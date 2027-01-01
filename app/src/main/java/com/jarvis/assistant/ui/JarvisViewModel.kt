@@ -699,6 +699,32 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    /** True when the app the user named is already in front, so the command runs there without a relaunch. */
+    private fun isAppForeground(appQuery: String): Boolean {
+        val current = JarvisControlService.currentPackage ?: return false
+        val target = phoneControl.resolveInstalledApp(appQuery)?.packageName ?: return false
+        return current == target
+    }
+
+    /** Searches in the app that is already in front: Accessibility first, then Shizuku. */
+    private suspend fun searchInForeground(query: String, appLabel: String): String = when {
+        JarvisControlService.isEnabled && JarvisControlService.searchCurrentApp(query) ->
+            "Searched for '$query' in $appLabel."
+        shizukuShellAvailable() -> runCatching { ShizukuActionEngine.searchCurrentApp(query) }
+            .getOrElse { "Couldn't search in $appLabel: ${it.message ?: "unknown error"}." }
+        else -> "Couldn't search in $appLabel: JARVIS Accessibility or Shizuku permission is needed."
+    }
+
+    /** Barge-in: cancels the running screen action and the screen-agent loop. True if something was running. */
+    private fun cancelActiveAction(): Boolean {
+        val running = activeActionJob?.isActive == true || screenAgentJob?.isActive == true
+        activeActionJob?.cancel()
+        activeActionJob = null
+        screenAgentJob?.cancel()
+        screenAgentJob = null
+        return running
+    }
+
     /** Commands that wait on the screen or the media player, so they must finish before the next step. */
     private fun isAsyncCommand(command: ParsedCommand): Boolean = when (command) {
         is ParsedCommand.MediaControl,
@@ -745,19 +771,16 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                 }
             }
             is ParsedCommand.OpenAndSearch -> {
-                when (val opened = phoneControl.launchAppByQuery(command.appQuery)) {
+                if (isAppForeground(command.appQuery)) {
+                    // Already in that app: search in place, never relaunch it.
+                    val searched = searchInForeground(command.query, command.appQuery)
+                    appendAssistantReply(searched, isError = searched.startsWith("Couldn't"))
+                } else when (val opened = phoneControl.launchAppByQuery(command.appQuery)) {
                     is PhoneActionResult.Success -> {
                         appendAssistantReply(opened.message)
                         kotlinx.coroutines.delay(1_000L)
-                        val searched = if (JarvisControlService.isEnabled && JarvisControlService.searchCurrentApp(command.query)) {
-                            "Searched for '${command.query}' in ${command.appQuery}."
-                        } else if (shizukuShellAvailable()) {
-                            runCatching { ShizukuActionEngine.searchCurrentApp(command.query) }
-                                .getOrElse { it.message ?: "Search failed in ${command.appQuery}." }
-                        } else {
-                            "Opened ${command.appQuery}, but searching inside it needs JARVIS Accessibility or Shizuku permission."
-                        }
-                        appendAssistantReply(searched, isError = searched.startsWith("Opened ${command.appQuery}, but"))
+                        val searched = searchInForeground(command.query, command.appQuery)
+                        appendAssistantReply(searched, isError = searched.startsWith("Couldn't"))
                     }
                     else -> handleActionResult(opened)
                 }
@@ -1146,6 +1169,8 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     private var lastSearchQuery: String? = null
     private var lastYouTubeQuery: String? = null
     private var screenAgentJob: Job? = null
+    /** The running screen action (scroll, tap, search). "stop" / "ruko" / "bas" cancels it. */
+    private var activeActionJob: Job? = null
     private val mediaTransport by lazy { MediaTransport(getApplication<Application>()) }
 
     fun isMissionRunning(): Boolean = missionJob?.isActive == true
@@ -1415,13 +1440,19 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
 
     private fun handleParsedCommand(command: ParsedCommand) {
         if (isAsyncCommand(command)) {
-            viewModelScope.launch { handleAsyncCommand(command) }
+            // A new screen action replaces the one still running.
+            activeActionJob?.cancel()
+            activeActionJob = viewModelScope.launch { handleAsyncCommand(command) }
             return
         }
         when (command) {
             is ParsedCommand.StopSpeaking -> {
+                val cancelled = cancelActiveAction()
                 stopSpeaking()
-                appendAssistantReply("Stopped speaking.", speak = false)
+                appendAssistantReply(
+                    if (cancelled) "Stopped the current action." else "Stopped speaking.",
+                    speak = false
+                )
             }
             is ParsedCommand.ReadNotifications -> readNotificationsAloud(command.app)
             is ParsedCommand.ReplyToNotification -> {

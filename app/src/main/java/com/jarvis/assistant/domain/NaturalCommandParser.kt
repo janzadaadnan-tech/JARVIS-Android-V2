@@ -18,7 +18,7 @@ enum class YouTubeActionMode {
     OPEN, SEARCH, PLAY_VIDEO
 }
 
-enum class NavigationAction { BACK, HOME, RECENTS, SCROLL_DOWN, SCROLL_UP }
+enum class NavigationAction { BACK, HOME, RECENTS, SCROLL_DOWN, SCROLL_UP, SCROLL_DOWN_SMALL, SCROLL_UP_SMALL }
 
 sealed class ParsedCommand {
     data class ReadNotifications(val app: String? = null) : ParsedCommand()
@@ -189,10 +189,28 @@ object NaturalCommandParser {
         NavigationAction.SCROLL_UP to """(?:up|upar|oopar)\s+(?:scroll|skroll|skrol)(?:\s+karo)?|(?:scroll|skroll|skrol)\s+(?:up|upar|oopar)(?:\s+(?:karo|kar\s+do|karein))?|go\s+up|move\s+up|upar\s+(?:jao|karo|aao)|oopar\s+(?:jao|karo)|(?:oo?pa?r)\s+(?:scroll\s+)?(?:karo|jao)|اوپر\s+(?:کرو|جاؤ|سکرول\s+کرو)|ऊपर\s+(?:करो|जाओ|स्क्रॉल\s+करो)"""
     )
 
+    /** "thora scroll karo", "chhota neeche", "thoda upar karo": a partial scroll, not a full page. */
+    private val smallScrollPhrase = Regex(
+        """(?:(?:thora|thoda|thodi|thori|chhota|chhoti|chota|chotta)\s+(?:scroll|skroll|skrol|neeche|niche|upar|oopar)(?:\s+(?:karo|kar\s+do|karein|jao))?|(?:scroll|skroll|skrol|neeche|niche|upar|oopar)\s+(?:thora|thoda|thodi|chhota|chhoti|chota)(?:\s+(?:karo|kar\s+do|karein))?)""",
+        RegexOption.IGNORE_CASE
+    )
+    private val upWord = Regex("""\b(?:upar|oopar|up)\b|اوپر|ऊपर""", RegexOption.IGNORE_CASE)
+    /** "poora scroll" means the full-page scroll, which the normal phrases already match. */
+    private val fullScrollPrefix = Regex(
+        """^(?:poora|pura|poori|puri)\s+(?=scroll|skroll|skrol|neeche|niche|upar|oopar)""",
+        RegexOption.IGNORE_CASE
+    )
+
     /** Whole-sentence matches only, so "back camera kholo" or "home work" are left alone. */
     private fun parseNavigation(text: String): ParsedCommand? {
         // "ye youtube ko back karo" means press Back, not search YouTube for "back".
-        val bare = text.replace(navigationTarget, "")
+        val trimmed = text.trim()
+        if (smallScrollPhrase.matches(trimmed)) {
+            return ParsedCommand.Navigate(
+                if (upWord.containsMatchIn(trimmed)) NavigationAction.SCROLL_UP_SMALL else NavigationAction.SCROLL_DOWN_SMALL
+            )
+        }
+        val bare = trimmed.replaceFirst(fullScrollPrefix, "").replace(navigationTarget, "")
         return navigationPhrases.entries.firstOrNull { Regex(it.value).matches(bare) }?.let { ParsedCommand.Navigate(it.key) }
     }
 
@@ -325,6 +343,13 @@ object NaturalCommandParser {
                 val points = (1..4).map { m.groupValues[it].toInt() }
                 if (points.all { it in 0..100 }) return ParsedCommand.DragOnScreen(points[0], points[1], points[2], points[3])
             }
+        // Play by title in the current app: "yeh jo cartoon hai Ambulance play karo", "cartoon play karo".
+        // The title must not contain app, media or sentence words, so generic and compound commands are left alone.
+        Regex("""^(?:yeh\s+|ye\s+)?(?:(?:jo|wo|woh|vo)\s+)?(?:.+?\s+(?:hai|hain)\s+)?(?![\s\S]*\b(?:youtube|yt|kholo|khol|open|aur|and|par|pe|on|song|gaana|gana|music|video|dobara|phir|replay|again|is|ye|yeh|wo|woh|vo|jo|ko|ki|ka|ke)\b)(.+?)\s+(?:play|chalao|bajao)(?:\s+(?:karo|kar\s+do|karein|kardo))?$""", RegexOption.IGNORE_CASE)
+            .find(cleaned)?.let { m -> m.groupValues[1].trim().takeIf { it.isNotBlank() }?.let { return ParsedCommand.TapOnScreen(it) } }
+        // Roman Urdu only: "play karo Ambulance", "chalao Ambulance", "bajao Ambulance".
+        Regex("""^(?:play\s+karo|chalao|bajao)\s+(?:karo\s+|kar\s+do\s+)?(?![\s\S]*\b(?:youtube|yt|kholo|khol|open|aur|and|par|pe|on|song|gaana|gana|music|video|dobara|phir|replay|again|is|ye|yeh|wo|woh|vo|jo|ko|ki|ka|ke)\b)(.+)$""", RegexOption.IGNORE_CASE)
+            .find(cleaned)?.let { m -> m.groupValues[1].trim().takeIf { it.isNotBlank() }?.let { return ParsedCommand.TapOnScreen(it) } }
         Regex("""^(?:tap|click|press|select)\s+(.+)$""", RegexOption.IGNORE_CASE)
             .find(cleaned)?.let { return ParsedCommand.TapOnScreen(it.groupValues[1].trim()) }
         Regex("""^(?:type|enter|likho|لکھو)\s+(.+)$""", RegexOption.IGNORE_CASE)

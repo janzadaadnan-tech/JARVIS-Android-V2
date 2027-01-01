@@ -42,18 +42,24 @@ class JarvisControlService : AccessibilityService() {
         NavigationAction.RECENTS -> performGlobalAction(GLOBAL_ACTION_RECENTS)
         NavigationAction.SCROLL_DOWN -> scroll(true)
         NavigationAction.SCROLL_UP -> scroll(false)
+        NavigationAction.SCROLL_DOWN_SMALL -> scroll(true, small = true)
+        NavigationAction.SCROLL_UP_SMALL -> scroll(false, small = true)
     }
 
-    private fun scroll(down: Boolean): Boolean {
+    private fun scroll(down: Boolean, small: Boolean = false): Boolean {
         val root = rootInActiveWindow
         val action = if (down) AccessibilityNodeInfo.ACTION_SCROLL_FORWARD else AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
-        if (root != null && performScrollable(root, action)) return true
+        // A small scroll is always a gesture, so it never jumps a whole page.
+        if (!small && root != null && performScrollable(root, action)) return true
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return false
         val metrics = resources.displayMetrics
         val x = metrics.widthPixels / 2f
+        // Full page: 75% to 30% of the height. Small: a 30% swipe, from 65% to 35%.
+        val fromFraction = if (small) (if (down) .65f else .35f) else (if (down) .75f else .30f)
+        val toFraction = if (small) (if (down) .35f else .65f) else (if (down) .30f else .75f)
         val path = Path().apply {
-            moveTo(x, metrics.heightPixels * if (down) .75f else .30f)
-            lineTo(x, metrics.heightPixels * if (down) .30f else .75f)
+            moveTo(x, metrics.heightPixels * fromFraction)
+            lineTo(x, metrics.heightPixels * toFraction)
         }
         val gesture = GestureDescription.Builder()
             .addStroke(GestureDescription.StrokeDescription(path, 0L, 300L)).build()
@@ -337,12 +343,17 @@ class JarvisControlService : AccessibilityService() {
                 NavigationAction.RECENTS -> "Opened recent apps"
                 NavigationAction.SCROLL_DOWN -> "Scrolled down"
                 NavigationAction.SCROLL_UP -> "Scrolled up"
+                NavigationAction.SCROLL_DOWN_SMALL -> "Scrolled down a little"
+                NavigationAction.SCROLL_UP_SMALL -> "Scrolled up a little"
             }
             return verifyScreenChange(
                 service, performed, before,
                 verified = "$label. The screen changed.",
                 unverified = "$label was requested, but the screen did not visibly change, so I can't confirm it.",
-                notPerformed = if (action == NavigationAction.SCROLL_DOWN || action == NavigationAction.SCROLL_UP) {
+                notPerformed = if (action in setOf(
+                        NavigationAction.SCROLL_DOWN, NavigationAction.SCROLL_UP,
+                        NavigationAction.SCROLL_DOWN_SMALL, NavigationAction.SCROLL_UP_SMALL
+                    )) {
                     "I couldn't scroll here. No scrollable area or gesture was available."
                 } else {
                     "Android did not accept the $label request."

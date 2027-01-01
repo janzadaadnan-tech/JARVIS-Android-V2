@@ -13,14 +13,26 @@ object ShizukuActionEngine {
             NavigationAction.BACK -> "input keyevent 4"
             NavigationAction.HOME -> "input keyevent 3"
             NavigationAction.RECENTS -> "input keyevent 187"
-            NavigationAction.SCROLL_DOWN, NavigationAction.SCROLL_UP -> {
+            NavigationAction.SCROLL_DOWN, NavigationAction.SCROLL_UP,
+            NavigationAction.SCROLL_DOWN_SMALL, NavigationAction.SCROLL_UP_SMALL -> {
+                val down = action == NavigationAction.SCROLL_DOWN || action == NavigationAction.SCROLL_DOWN_SMALL
+                val small = action == NavigationAction.SCROLL_DOWN_SMALL || action == NavigationAction.SCROLL_UP_SMALL
                 val sizeText = run("wm size").getOrDefault("")
                 val match = Regex("(\\d+)x(\\d+)").findAll(sizeText).lastOrNull()
                 val width = match?.groupValues?.get(1)?.toIntOrNull() ?: 1080
                 val height = match?.groupValues?.get(2)?.toIntOrNull() ?: 2400
                 val x = width / 2
-                val startY = if (action == NavigationAction.SCROLL_DOWN) height * 3 / 4 else height / 4
-                val endY = if (action == NavigationAction.SCROLL_DOWN) height / 4 else height * 3 / 4
+                // Full page: 3/4 to 1/4 of the height. Small: a 30% swipe, from 65% to 35%.
+                val startY = if (small) {
+                    if (down) height * 65 / 100 else height * 35 / 100
+                } else {
+                    if (down) height * 3 / 4 else height / 4
+                }
+                val endY = if (small) {
+                    if (down) height * 35 / 100 else height * 65 / 100
+                } else {
+                    if (down) height / 4 else height * 3 / 4
+                }
                 "input swipe $x $startY $x $endY 380"
             }
         }
