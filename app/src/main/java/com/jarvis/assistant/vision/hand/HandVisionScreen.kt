@@ -9,7 +9,6 @@ import android.Manifest
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
-import android.graphics.LightingColorFilter
 import android.graphics.Matrix
 import android.graphics.Paint as AndroidPaint
 import android.graphics.Typeface
@@ -117,8 +116,11 @@ fun HandVisionScreen() {
     // Read on the analyzer thread: the face model runs only while X-ray mode is on.
     val faceWanted = remember { AtomicBoolean(false) }
     val previewView = remember { PreviewView(context).apply { scaleType = PreviewView.ScaleType.FILL_CENTER } }
-    val xraySkull = remember(context) { runCatching { context.assets.open("xray_skull.png").use { BitmapFactory.decodeStream(it) } }.getOrNull() }
-    val xrayHand = remember(context) { runCatching { context.assets.open("xray_hand.png").use { BitmapFactory.decodeStream(it) } }.getOrNull() }
+    // Tinted once here, then only drawn. Alpha is per pixel, so the background never shows.
+    val xraySkull = remember(context) { runCatching { context.assets.open("xray_skull.png").use { BitmapFactory.decodeStream(it) } }.getOrNull()?.let { XrayTint.tint(it) } }
+    val xrayHand = remember(context) { runCatching { context.assets.open("xray_hand.png").use { BitmapFactory.decodeStream(it) } }.getOrNull()?.let { XrayTint.tint(it) } }
+    val xrayGlowPaint = remember { AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG or AndroidPaint.FILTER_BITMAP_FLAG).apply { alpha = 96 } }
+    val xrayDetailPaint = remember { AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG or AndroidPaint.FILTER_BITMAP_FLAG).apply { alpha = 200 } }
     val globeWebView = remember(context) {
         WebView(context).apply {
             setBackgroundColor(android.graphics.Color.TRANSPARENT)
@@ -185,6 +187,8 @@ fun HandVisionScreen() {
         }
 
         var frameCount = 0
+        var lastFrameW = -1f
+        var lastFrameH = -1f
         var windowStart = SystemClock.uptimeMillis()
         val analyzer = ImageAnalysis.Analyzer { proxy ->
             try {
@@ -193,9 +197,14 @@ fun HandVisionScreen() {
                 frameCount++
                 val width = upright.width.toFloat()
                 val height = upright.height.toFloat()
-                mainHandler.post {
-                    frameWidth = width
-                    frameHeight = height
+                // Only post when the analysis size actually changes: avoids one UI post per frame.
+                if (width != lastFrameW || height != lastFrameH) {
+                    lastFrameW = width
+                    lastFrameH = height
+                    mainHandler.post {
+                        frameWidth = width
+                        frameHeight = height
+                    }
                 }
                 if (now - windowStart >= 1000L) {
                     val fpsValue = frameCount
@@ -266,7 +275,7 @@ fun HandVisionScreen() {
         } else {
             AndroidView(factory = { previewView }, modifier = Modifier.fillMaxSize())
             Canvas(Modifier.fillMaxSize()) {
-                drawOverlay(session, frameWidth, frameHeight, nativePaint, xraySkull, xrayHand, revision)
+                drawOverlay(session, frameWidth, frameHeight, nativePaint, xraySkull, xrayHand, xrayGlowPaint, xrayDetailPaint, revision)
             }
             if (mode == VisionMode.GLOBE) {
                 AndroidView(
@@ -362,6 +371,8 @@ private fun DrawScope.drawOverlay(
     nativePaint: AndroidPaint,
     xraySkull: Bitmap?,
     xrayHand: Bitmap?,
+    xrayGlowPaint: AndroidPaint,
+    xrayDetailPaint: AndroidPaint,
     @Suppress("UNUSED_PARAMETER") revisionRead: Int
 ) {
     if (frameW <= 0f || frameH <= 0f) return
@@ -410,10 +421,10 @@ private fun DrawScope.drawOverlay(
 
     if (session.mode == VisionMode.XRAY) {
         session.faces.forEach { face ->
-            if (xraySkull != null) drawAnatomicalSkull(face, xraySkull, ::at) else drawXrayMissing(nativePaint)
+            if (xraySkull != null) drawAnatomicalSkull(face, xraySkull, ::at, xrayGlowPaint, xrayDetailPaint) else drawXrayMissing(nativePaint)
         }
         session.hands.forEach { hand ->
-            if (xrayHand != null) drawAnatomicalHand(hand, xrayHand, ::at) else drawXrayMissing(nativePaint)
+            if (xrayHand != null) drawAnatomicalHand(hand, xrayHand, ::at, xrayGlowPaint, xrayDetailPaint) else drawXrayMissing(nativePaint)
         }
         if (session.faces.isEmpty() && session.hands.isEmpty() && (xraySkull == null || xrayHand == null)) drawXrayMissing(nativePaint)
     } else {
@@ -594,58 +605,62 @@ private fun DrawScope.drawStrings(pinches: List<HandPoint>, at: (HandPoint) -> O
     drawPath(path, Color(0xDDEFFFFF), style = Stroke(width = 3f, cap = StrokeCap.Round))
 }
 
-private fun DrawScope.drawAnatomicalSkull(face: List<HandPoint>, bitmap: Bitmap, at: (HandPoint) -> Offset) {
+/** Face-aligned skull: temples 234/454 set the width, crown 10 to chin 152 set the height, eye line 33/263 sets the roll. */
+private fun DrawScope.drawAnatomicalSkull(
+    face: List<HandPoint>,
+    bitmap: Bitmap,
+    at: (HandPoint) -> Offset,
+    glowPaint: AndroidPaint,
+    detailPaint: AndroidPaint
+) {
     if (face.size < 468) return
     val center = at(face[168])
-    val left = at(face[33]); val right = at(face[263])
-    val top = at(face[10]); val bottom = at(face[152])
-    val width = kotlin.math.hypot((right.x-left.x).toDouble(), (right.y-left.y).toDouble()).toFloat() * 2.45f
-    val height = kotlin.math.hypot((bottom.x-top.x).toDouble(), (bottom.y-top.y).toDouble()).toFloat() * 1.42f
-    val angle = Math.toDegrees(atan2((right.y-left.y).toDouble(), (right.x-left.x).toDouble())).toFloat()
-    val matrix = Matrix().apply {
-        setTranslate(-bitmap.width / 2f, -bitmap.height / 2f)
-        postScale(width / bitmap.width, height / bitmap.height)
-        postRotate(angle)
-        postTranslate(center.x, center.y)
-    }
-    val glow = AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG).apply {
-        alpha = 82
-        colorFilter = LightingColorFilter(android.graphics.Color.rgb(90, 225, 255), android.graphics.Color.rgb(0, 24, 42))
-        setShadowLayer(20f, 0f, 0f, android.graphics.Color.CYAN)
-    }
-    val detail = AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG).apply {
-        alpha = 142
-        colorFilter = LightingColorFilter(android.graphics.Color.rgb(180, 248, 255), android.graphics.Color.rgb(0, 18, 32))
-    }
-    drawContext.canvas.nativeCanvas.drawBitmap(bitmap, matrix, glow)
-    drawContext.canvas.nativeCanvas.drawBitmap(bitmap, matrix, detail)
+    val eyeL = at(face[33]); val eyeR = at(face[263])
+    val templeL = at(face[234]); val templeR = at(face[454])
+    val crown = at(face[10]); val chin = at(face[152])
+    val width = kotlin.math.hypot((templeR.x - templeL.x).toDouble(), (templeR.y - templeL.y).toDouble()).toFloat() * 1.08f
+    val height = kotlin.math.hypot((chin.x - crown.x).toDouble(), (chin.y - crown.y).toDouble()).toFloat() * 1.12f
+    val angle = Math.toDegrees(atan2((eyeR.y - eyeL.y).toDouble(), (eyeR.x - eyeL.x).toDouble())).toFloat()
+    drawXrayBitmap(bitmap, center, width, height, angle, glowPaint, detailPaint)
 }
 
-private fun DrawScope.drawAnatomicalHand(hand: HandSample, bitmap: Bitmap, at: (HandPoint) -> Offset) {
+/** Hand-aligned overlay: wrist 0 to middle MCP 9 sets the length, index 5 to pinky 17 sets the width. */
+private fun DrawScope.drawAnatomicalHand(
+    hand: HandSample,
+    bitmap: Bitmap,
+    at: (HandPoint) -> Offset,
+    glowPaint: AndroidPaint,
+    detailPaint: AndroidPaint
+) {
     if (hand.points.size < 21) return
     val wrist = at(hand.points[0]); val middle = at(hand.points[9])
     val index = at(hand.points[5]); val pinky = at(hand.points[17])
     val center = Offset((wrist.x + middle.x) / 2f, (wrist.y + middle.y) / 2f)
-    val width = kotlin.math.hypot((index.x-pinky.x).toDouble(), (index.y-pinky.y).toDouble()).toFloat() * 2f
-    val height = kotlin.math.hypot((middle.x-wrist.x).toDouble(), (middle.y-wrist.y).toDouble()).toFloat() * 2.3f
-    val angle = Math.toDegrees(atan2((middle.y-wrist.y).toDouble(), (middle.x-wrist.x).toDouble())).toFloat() + 90f
+    val width = kotlin.math.hypot((index.x - pinky.x).toDouble(), (index.y - pinky.y).toDouble()).toFloat() * 2f
+    val height = kotlin.math.hypot((middle.x - wrist.x).toDouble(), (middle.y - wrist.y).toDouble()).toFloat() * 2.3f
+    val angle = Math.toDegrees(atan2((middle.y - wrist.y).toDouble(), (middle.x - wrist.x).toDouble())).toFloat() + 90f
+    drawXrayBitmap(bitmap, center, width, height, angle, glowPaint, detailPaint)
+}
+
+/** Draws a pre-tinted overlay centered on a point, scaled to width/height and rotated. No color filters. */
+private fun DrawScope.drawXrayBitmap(
+    bitmap: Bitmap,
+    center: Offset,
+    width: Float,
+    height: Float,
+    angle: Float,
+    glowPaint: AndroidPaint,
+    detailPaint: AndroidPaint
+) {
     val matrix = Matrix().apply {
         setTranslate(-bitmap.width / 2f, -bitmap.height / 2f)
         postScale(width / bitmap.width, height / bitmap.height)
         postRotate(angle)
         postTranslate(center.x, center.y)
     }
-    val glow = AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG).apply {
-        alpha = 82
-        colorFilter = LightingColorFilter(android.graphics.Color.rgb(90, 225, 255), android.graphics.Color.rgb(0, 24, 42))
-        setShadowLayer(20f, 0f, 0f, android.graphics.Color.CYAN)
-    }
-    val detail = AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG).apply {
-        alpha = 142
-        colorFilter = LightingColorFilter(android.graphics.Color.rgb(180, 248, 255), android.graphics.Color.rgb(0, 18, 32))
-    }
-    drawContext.canvas.nativeCanvas.drawBitmap(bitmap, matrix, glow)
-    drawContext.canvas.nativeCanvas.drawBitmap(bitmap, matrix, detail)
+    val canvas = drawContext.canvas.nativeCanvas
+    canvas.drawBitmap(bitmap, matrix, glowPaint)
+    canvas.drawBitmap(bitmap, matrix, detailPaint)
 }
 
 private fun DrawScope.drawXrayMissing(paint: AndroidPaint) {
