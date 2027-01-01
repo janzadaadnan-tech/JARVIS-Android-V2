@@ -159,13 +159,18 @@ jobs:
             "https://api.github.com/repos/$GITHUB_REPO/releases/latest" | jq -r '.body // ""' 2>/dev/null || true)"
           PREV_CODE="$(echo "$PREV_BODY" | grep -oiE 'versionCode\s*[:=#]?\s*[0-9]+' | grep -oE '[0-9]+' | head -n1 || true)"
 
-          if [ -n "$PREV_CODE" ] && [ "$VERSION_CODE" -le "$PREV_CODE" ]; then
-            echo "ERROR: versionCode ($VERSION_CODE) must be strictly greater than latest release versionCode ($PREV_CODE)."
-            echo "Bump versionCode in app/build.gradle (or pass a higher version_code input) before releasing."
+          TAG="v${VERSION_NAME}-b${VERSION_CODE}"
+          if [ -n "$PREV_CODE" ] && [ "$VERSION_CODE" -lt "$PREV_CODE" ]; then
+            echo "ERROR: versionCode ($VERSION_CODE) is lower than latest release versionCode ($PREV_CODE)."
             exit 1
           fi
-
-          TAG="v${VERSION_NAME}-b${VERSION_CODE}"
+          if [ -n "$PREV_CODE" ] && [ "$VERSION_CODE" -eq "$PREV_CODE" ]; then
+            if ! gh release view "$TAG" >/dev/null 2>&1; then
+              echo "ERROR: versionCode ($VERSION_CODE) equals latest release but target tag $TAG does not exist."
+              exit 1
+            fi
+            echo "Rebuilding existing release $TAG at the same versionCode."
+          fi
           echo "code=$VERSION_CODE" >> "$GITHUB_OUTPUT"
           echo "name=$VERSION_NAME" >> "$GITHUB_OUTPUT"
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
