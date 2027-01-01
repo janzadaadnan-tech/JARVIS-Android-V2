@@ -46,8 +46,9 @@ class HologramSphere {
     private val lineBack = Stroke(width = 1.1f, cap = StrokeCap.Round)
     private val orbitStroke = Stroke(width = 2f, cap = StrokeCap.Round)
 
+    private val pi = PI.toFloat()
+
     init {
-        val pi = PI.toFloat()
         for (r in 0 until ringCount) {
             val lat = -pi / 2f + (r + 1) * pi / (ringCount + 1)
             val cl = cos(lat)
