@@ -197,6 +197,15 @@ jobs:
             https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task
           test "$(stat -c%s app/src/main/assets/face_landmarker.task)" -gt 1000000
 
+      - name: Download NASA Blue Marble Earth texture (public domain)
+        run: |
+          set -euo pipefail
+          mkdir -p app/src/main/assets
+          curl -fsSL --retry 3 -o app/src/main/assets/earth_texture.png \
+            https://assets.science.nasa.gov/content/dam/science/cds/svs/a000000/a002900/a002915/bluemarble-2048.png
+          test "$(stat -c%s app/src/main/assets/earth_texture.png)" -gt 100000
+          file app/src/main/assets/earth_texture.png
+
       - name: Run unit tests
         id: unit_tests
         run: gradle testDebugUnitTest --no-daemon

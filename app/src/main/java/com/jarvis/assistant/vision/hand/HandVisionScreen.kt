@@ -11,6 +11,8 @@ import android.graphics.Bitmap
 import android.graphics.Matrix
 import android.graphics.Paint as AndroidPaint
 import android.graphics.Typeface
+import android.webkit.WebView
+import android.view.View
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -31,6 +33,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.Text
@@ -108,6 +111,18 @@ fun HandVisionScreen() {
     // Read on the analyzer thread: the face model runs only while X-ray mode is on.
     val faceWanted = remember { AtomicBoolean(false) }
     val previewView = remember { PreviewView(context).apply { scaleType = PreviewView.ScaleType.FILL_CENTER } }
+    val globeWebView = remember(context) {
+        WebView(context).apply {
+            setBackgroundColor(android.graphics.Color.TRANSPARENT)
+            setLayerType(View.LAYER_TYPE_HARDWARE, null)
+            settings.javaScriptEnabled = true
+            settings.domStorageEnabled = false
+            loadUrl("file:///android_asset/globe.html")
+        }
+    }
+    DisposableEffect(globeWebView) {
+        onDispose { runCatching { globeWebView.stopLoading(); globeWebView.destroy() } }
+    }
     val nativePaint = remember { AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG).apply { textSize = 28f; typeface = Typeface.MONOSPACE } }
 
     // Only read inside the Canvas draw block, so these never trigger a recomposition.
@@ -125,8 +140,8 @@ fun HandVisionScreen() {
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
-                Lifecycle.Event.ON_PAUSE -> Thread { synth.stop() }.start()
-                Lifecycle.Event.ON_RESUME -> Thread { synth.start() }.start()
+                Lifecycle.Event.ON_PAUSE -> { Thread { synth.stop() }.start(); globeWebView.onPause() }
+                Lifecycle.Event.ON_RESUME -> { Thread { synth.start() }.start(); globeWebView.onResume() }
                 else -> Unit
             }
         }
@@ -245,6 +260,22 @@ fun HandVisionScreen() {
             Canvas(Modifier.fillMaxSize()) {
                 drawOverlay(session, frameWidth, frameHeight, nativePaint, revision)
             }
+            if (mode == VisionMode.GLOBE) {
+                AndroidView(
+                    factory = { globeWebView },
+                    modifier = Modifier.fillMaxSize(),
+                    update = { view ->
+                        val yaw = session.globeYaw
+                        val pitch = session.globePitch
+                        val zoom = session.globeZoom
+                        val gesture = session.globeGesture.replace("\\", "").replace("\"", "")
+                        view.evaluateJavascript(
+                            "window.setGlobeState && window.setGlobeState($yaw,$pitch,$zoom,\"$gesture\")",
+                            null
+                        )
+                    }
+                )
+            }
         }
 
         error?.let { message ->
@@ -262,7 +293,7 @@ fun HandVisionScreen() {
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     VisionMode.entries.forEach { m ->
                         ChipButton(m.label, selected = mode == m) {
                             mode = m
@@ -322,6 +353,7 @@ private fun DrawScope.drawOverlay(
     @Suppress("UNUSED_PARAMETER") revisionRead: Int
 ) {
     if (frameW <= 0f || frameH <= 0f) return
+    if (session.mode == VisionMode.GLOBE) return
     val mapper = FrameMapper(size.width, size.height, frameW, frameH, mirrored = true)
     fun at(p: HandPoint): Offset {
         val (x, y) = mapper.toView(p.x, p.y)

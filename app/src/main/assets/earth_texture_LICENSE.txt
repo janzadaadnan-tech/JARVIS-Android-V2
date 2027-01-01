@@ -1,0 +1,5 @@
+Earth texture: NASA Blue Marble (NASA Scientific Visualization Studio, visualization ID 2915), 2048 x 1024 PNG.
+Source: https://science.nasa.gov/svs/blue-marble-a-seamless-image-mosaic-of-the-earth-wms/
+Direct asset: https://assets.science.nasa.gov/content/dam/science/cds/svs/a000000/a002900/a002915/bluemarble-2048.png
+NASA credits the Blue Marble data to Reto Stockli (NASA/GSFC). U.S. Government work; public domain. NASA page describes the satellite-observation mosaic and source credits.
+This asset is downloaded by .github/workflows/android-apk.yml into app/src/main/assets/earth_texture.png before Gradle packaging, so it is bundled for offline rendering in the installed APK.

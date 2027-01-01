@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<style>
+html,body{margin:0;width:100%;height:100%;overflow:hidden;background:rgba(1,5,18,.82);font-family:monospace;color:#b8f7ff}
+#space{position:absolute;inset:0;background-image:radial-gradient(1px 1px at 8% 16%,#fff 70%,transparent),radial-gradient(1px 1px at 22% 72%,#9beaff 70%,transparent),radial-gradient(1px 1px at 38% 31%,#fff 70%,transparent),radial-gradient(1px 1px at 61% 18%,#fff 70%,transparent),radial-gradient(1px 1px at 77% 64%,#b5eaff 70%,transparent),radial-gradient(1px 1px at 91% 38%,#fff 70%,transparent),radial-gradient(1px 1px at 49% 83%,#fff 70%,transparent),radial-gradient(ellipse at 50% 48%,rgba(0,50,95,.18),transparent 65%);background-size:100% 100%}
+#globe{position:absolute;width:min(82vw,66vh);height:min(82vw,66vh);left:50%;top:46%;transform:translate(-50%,-50%);border-radius:50%;box-shadow:0 0 22px 5px rgba(0,170,255,.24),0 0 58px 18px rgba(0,120,255,.2),inset 0 0 22px rgba(120,225,255,.18)}
+canvas{width:100%;height:100%;display:block}
+#hud{position:absolute;left:12px;right:12px;top:14px;padding:10px 12px;border:1px solid rgba(0,220,255,.55);border-radius:9px;background:rgba(0,16,34,.72);box-shadow:0 0 16px rgba(0,180,255,.12);font-size:11px;letter-spacing:.5px}
+#title{font-size:14px;font-weight:bold;color:#fff;letter-spacing:2px;margin-bottom:5px}
+#readout{color:#8beeff;line-height:1.6}
+#hint{position:absolute;left:12px;right:12px;bottom:14px;text-align:center;font-size:10px;color:#8bdff0;background:rgba(0,16,34,.68);border:1px solid rgba(0,190,255,.32);border-radius:8px;padding:9px}
+</style>
+</head>
+<body>
+<div id="space"></div>
+<div id="hud"><div id="title">J.A.R.V.I.S. // EARTH SYSTEM</div><div id="readout">LAT 0.0°  LON 0.0°  ZOOM 1.00x<br>GESTURE: AUTO ROTATE</div></div>
+<div id="globe"><canvas id="earth"></canvas></div>
+<div id="hint">ONE-HAND PINCH: ROTATE &nbsp; • &nbsp; TWO-HAND PINCH: ZOOM &nbsp; • &nbsp; FIST: RESET</div>
+<script>
+(function(){
+const canvas=document.getElementById('earth'),gl=canvas.getContext('webgl',{alpha:true,antialias:true,premultipliedAlpha:false});
+const readout=document.getElementById('readout');
+let yaw=0,pitch=0,zoom=1,gesture='AUTO ROTATE',textureReady=false,program=null,vertexBuffer=null,indexBuffer=null,indexCount=0,texture=null;
+if(!gl){readout.textContent='WebGL unavailable — Earth renderer cannot start';return;}
+const vertexSource='attribute vec3 aPosition; attribute vec2 aUv; uniform float uYaw; uniform float uPitch; uniform float uZoom; varying vec2 vUv; varying vec3 vNormal; void main(){float cy=cos(uYaw),sy=sin(uYaw),cp=cos(uPitch),sp=sin(uPitch);vec3 p=vec3(aPosition.x*cy+aPosition.z*sy,aPosition.y,-aPosition.x*sy+aPosition.z*cy);p=vec3(p.x,p.y*cp-p.z*sp,p.y*sp+p.z*cp);vNormal=p;vUv=aUv;gl_Position=vec4(p.x*uZoom*0.88,p.y*uZoom*0.88,-p.z*0.24,1.0);}';
+const fragmentSource='precision mediump float; varying vec2 vUv; varying vec3 vNormal; uniform sampler2D uTexture; void main(){vec3 n=normalize(vNormal);vec3 light=normalize(vec3(-0.42,0.22,0.88));float diffuse=max(dot(n,light),0.10);vec4 tex=texture2D(uTexture,vUv);float rim=pow(1.0-max(dot(n,vec3(0.0,0.0,1.0)),0.0),3.0);vec3 color=tex.rgb*(0.30+0.90*diffuse)+vec3(0.02,0.28,0.55)*rim*0.48;gl_FragColor=vec4(color,tex.a);}';
+function shader(type,source){const s=gl.createShader(type);gl.shaderSource(s,source);gl.compileShader(s);if(!gl.getShaderParameter(s,gl.COMPILE_STATUS))throw new Error(gl.getShaderInfoLog(s));return s;}
+try{
+program=gl.createProgram();gl.attachShader(program,shader(gl.VERTEX_SHADER,vertexSource));gl.attachShader(program,shader(gl.FRAGMENT_SHADER,fragmentSource));gl.linkProgram(program);if(!gl.getProgramParameter(program,gl.LINK_STATUS))throw new Error(gl.getProgramInfoLog(program));
+const lat=48,lon=64,vertices=[],indices=[];
+for(let y=0;y<=lat;y++){const v=y/lat,phi=(v-.5)*Math.PI;for(let x=0;x<=lon;x++){const u=x/lon,theta=u*2*Math.PI;const cp=Math.cos(phi);vertices.push(cp*Math.sin(theta),Math.sin(phi),cp*Math.cos(theta),u,1-v);}}
+for(let y=0;y<lat;y++)for(let x=0;x<lon;x++){const a=y*(lon+1)+x,b=a+lon+1;indices.push(a,b,a+1,b,b+1,a+1);}
+vertexBuffer=gl.createBuffer();gl.bindBuffer(gl.ARRAY_BUFFER,vertexBuffer);gl.bufferData(gl.ARRAY_BUFFER,new Float32Array(vertices),gl.STATIC_DRAW);
+indexBuffer=gl.createBuffer();gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,indexBuffer);gl.bufferData(gl.ELEMENT_ARRAY_BUFFER,new Uint16Array(indices),gl.STATIC_DRAW);indexCount=indices.length;
+texture=gl.createTexture();gl.bindTexture(gl.TEXTURE_2D,texture);gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,1,1,0,gl.RGBA,gl.UNSIGNED_BYTE,new Uint8Array([12,55,95,255]));gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.LINEAR);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.REPEAT);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);
+const img=new Image();img.onload=function(){gl.bindTexture(gl.TEXTURE_2D,texture);gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL,true);gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,img);textureReady=true;};img.onerror=function(){readout.textContent='NASA texture missing — check bundled asset';};img.src='earth_texture.png';
+}catch(e){readout.textContent='Earth renderer error: '+e.message;return;}
+function resize(){const dpr=Math.min(window.devicePixelRatio||1,1.5),w=Math.max(1,Math.floor(canvas.clientWidth*dpr)),h=Math.max(1,Math.floor(canvas.clientHeight*dpr));if(canvas.width!==w||canvas.height!==h){canvas.width=w;canvas.height=h;gl.viewport(0,0,w,h);}}
+function draw(){resize();gl.clearColor(0,0,0,0);gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);gl.enable(gl.DEPTH_TEST);gl.useProgram(program);gl.bindBuffer(gl.ARRAY_BUFFER,vertexBuffer);gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,indexBuffer);const stride=20,pos=gl.getAttribLocation(program,'aPosition'),uv=gl.getAttribLocation(program,'aUv');gl.enableVertexAttribArray(pos);gl.vertexAttribPointer(pos,3,gl.FLOAT,false,stride,0);gl.enableVertexAttribArray(uv);gl.vertexAttribPointer(uv,2,gl.FLOAT,false,stride,12);gl.activeTexture(gl.TEXTURE0);gl.bindTexture(gl.TEXTURE_2D,texture);gl.uniform1i(gl.getUniformLocation(program,'uTexture'),0);gl.uniform1f(gl.getUniformLocation(program,'uYaw'),yaw*Math.PI/180);gl.uniform1f(gl.getUniformLocation(program,'uPitch'),pitch*Math.PI/180);gl.uniform1f(gl.getUniformLocation(program,'uZoom'),zoom);gl.drawElements(gl.TRIANGLES,indexCount,gl.UNSIGNED_SHORT,0);requestAnimationFrame(draw);}
+window.setGlobeState=function(y,p,z,g){yaw=Number(y)||0;pitch=Number(p)||0;zoom=Math.max(.65,Math.min(2.6,Number(z)||1));gesture=String(g||'AUTO ROTATE');readout.innerHTML='LAT '+pitch.toFixed(1)+'° &nbsp; LON '+yaw.toFixed(1)+'° &nbsp; ZOOM '+zoom.toFixed(2)+'x<br>GESTURE: '+gesture.replace(/[<>&]/g,'');};
+window.addEventListener('resize',resize);draw();
+})();
+</script>
+</body>
+</html>

@@ -7,7 +7,8 @@ enum class VisionMode(val label: String) {
     XRAY("X-ray"),
     SMOKE("Smoke"),
     AIR_GUITAR("Harp / Guitar"),
-    HOLOGRAM("Hologram")
+    HOLOGRAM("Hologram"),
+    GLOBE("Earth")
 }
 
 /** Per-hand memory: pinch edges, smoothed flick speed, and the trail. */
@@ -58,6 +59,19 @@ class VisionSession(private val synth: GuitarSynth?) {
     private var previousTwoHandGap = 0f
     private var previousCenter: HandPoint? = null
 
+    var globeYaw = 0f
+        private set
+    var globePitch = 0f
+        private set
+    var globeZoom = 1f
+        private set
+    var globeGesture = "AUTO ROTATE"
+        private set
+    private var previousGlobePinch: HandPoint? = null
+    private var previousGlobeGap = 0f
+    private var globeYawVelocity = 0f
+    private var globePitchVelocity = 0f
+
     val soundReady: Boolean get() = synth?.isReady == true
 
     fun trailOf(slot: Int): List<HandPoint> = guitar[slot].trail.toList()
@@ -86,6 +100,7 @@ class VisionSession(private val synth: GuitarSynth?) {
             VisionMode.SMOKE -> updateGuitar(detected, timeMs, playSound = false)
             VisionMode.AIR_GUITAR -> updateGuitar(detected, timeMs, playSound = true)
             VisionMode.HOLOGRAM -> updateHologram(detected)
+            VisionMode.GLOBE -> updateGlobe(detected)
         }
     }
 
@@ -109,6 +124,74 @@ class VisionSession(private val synth: GuitarSynth?) {
         } else {
             hologramGrabbed = false; previousCenter = null; previousTwoHandGap = 0f
         }
+    }
+
+    /** Earth controls: one pinch rotates, two pinches zoom, fist resets, open palm releases. */
+    private fun updateGlobe(detected: List<HandSample>) {
+        if (detected.any { isClosedFist(it) }) {
+            globeYaw = 0f
+            globePitch = 0f
+            globeZoom = 1f
+            globeYawVelocity = 0f
+            globePitchVelocity = 0f
+            globeGesture = "FIST / RESET"
+            previousGlobePinch = null
+            previousGlobeGap = 0f
+            return
+        }
+
+        val pinched = detected.filter { it.pinchGap() < HandSample.PINCH_GAP }
+        when {
+            pinched.size >= 2 -> {
+                val a = pinched[0].pinchPoint()
+                val b = pinched[1].pinchPoint()
+                val gap = distance(a, b).coerceAtLeast(0.025f)
+                if (previousGlobeGap > 0f) {
+                    val target = (globeZoom * gap / previousGlobeGap).coerceIn(0.65f, 2.6f)
+                    globeZoom += (target - globeZoom) * 0.32f
+                }
+                previousGlobeGap = gap
+                previousGlobePinch = HandPoint((a.x + b.x) / 2f, (a.y + b.y) / 2f)
+                globeGesture = "TWO-HAND PINCH / ZOOM"
+            }
+            pinched.size == 1 -> {
+                val point = pinched.first().pinchPoint()
+                previousGlobePinch?.let { old ->
+                    val yawDelta = ((point.x - old.x) * 250f).coerceIn(-18f, 18f)
+                    val pitchDelta = ((point.y - old.y) * 190f).coerceIn(-14f, 14f)
+                    globeYawVelocity = globeYawVelocity * 0.52f + yawDelta * 0.48f
+                    globePitchVelocity = globePitchVelocity * 0.52f + pitchDelta * 0.48f
+                    globeYaw = (globeYaw + globeYawVelocity) % 360f
+                    globePitch = (globePitch + globePitchVelocity).coerceIn(-82f, 82f)
+                }
+                previousGlobePinch = point
+                previousGlobeGap = 0f
+                globeGesture = "PINCH / GRAB & ROTATE"
+            }
+            else -> {
+                previousGlobePinch = null
+                previousGlobeGap = 0f
+                if (detected.any { isOpenPalm(it) }) {
+                    globeGesture = "OPEN PALM / RELEASE"
+                } else {
+                    globeGesture = if (detected.isEmpty()) "NO HAND / AUTO ROTATE" else "RELEASE / AUTO ROTATE"
+                }
+                globeYawVelocity *= 0.90f
+                globePitchVelocity *= 0.88f
+                globeYaw = (globeYaw + 0.10f + globeYawVelocity) % 360f
+                globePitch = (globePitch + globePitchVelocity).coerceIn(-82f, 82f)
+            }
+        }
+    }
+
+    private fun isClosedFist(hand: HandSample): Boolean {
+        val tips = intArrayOf(8, 12, 16, 20)
+        return tips.all { distance(hand.points[it], hand.wrist) < 0.30f }
+    }
+
+    private fun isOpenPalm(hand: HandSample): Boolean {
+        val tips = intArrayOf(8, 12, 16, 20)
+        return tips.all { distance(hand.points[it], hand.wrist) > 0.38f }
     }
 
     fun clear() {
