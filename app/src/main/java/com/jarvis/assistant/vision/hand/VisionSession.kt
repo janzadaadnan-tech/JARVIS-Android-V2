@@ -1,6 +1,8 @@
 package com.jarvis.assistant.vision.hand
 
 import kotlin.math.pow
+import kotlin.math.sin
+import kotlin.math.cos
 
 enum class VisionMode(val label: String) {
     BOXES("Boxes"),
@@ -10,6 +12,8 @@ enum class VisionMode(val label: String) {
     HOLOGRAM("Hologram"),
     GLOBE("Earth")
 }
+
+data class SmokeParticle(var x: Float, var y: Float, val velocityX: Float, val velocityY: Float, var ageMs: Float, val lifetimeMs: Float, val radius: Float)
 
 /** Per-hand memory: pinch edges, smoothed flick speed, and the trail. */
 private class GuitarHandState {
@@ -28,9 +32,10 @@ private class GuitarHandState {
 class VisionSession(private val synth: GuitarSynth?) {
     val pinch = PinchBoxController()
     private val guitar = Array(2) { GuitarHandState() }
-    private val smokeTrail = ArrayDeque<HandPoint>()
+    private val smoke = ArrayList<SmokeParticle>(240)
     private val smokeEmitAt = LongArray(2)
-    fun smokeTrailPoints(): List<HandPoint> = smokeTrail.toList()
+    private var smokeLastFrameMs = 0L
+    fun smokeParticles(): List<SmokeParticle> = smoke.toList()
 
     // Pinch debounce: a box starts only after PINCH_ON_FRAMES frames of a real pinch, and ends
     // only after RELEASE_FRAMES frames without one. A single noisy frame never creates a box.
@@ -100,7 +105,7 @@ class VisionSession(private val synth: GuitarSynth?) {
         hands = detected
         when (mode) {
             VisionMode.BOXES, VisionMode.XRAY -> updatePinch(detected)
-            VisionMode.SMOKE -> updateGuitar(detected, timeMs, playSound = false)
+            VisionMode.SMOKE -> updateSmoke(detected, timeMs)
             VisionMode.AIR_GUITAR -> updateGuitar(detected, timeMs, playSound = true)
             VisionMode.HOLOGRAM -> updateHologram(detected)
             VisionMode.GLOBE -> updateGlobe(detected)
@@ -203,8 +208,9 @@ class VisionSession(private val synth: GuitarSynth?) {
             it.trail.clear()
             it.wasPinched = false
         }
-        smokeTrail.clear()
+        smoke.clear()
         smokeEmitAt.fill(0L)
+        smokeLastFrameMs = 0L
         pinchFrames = 0
         releaseFrames = 0
         held = false
@@ -228,6 +234,24 @@ class VisionSession(private val synth: GuitarSynth?) {
         pinch.update(if (held) point ?: lastPinchPoint else null)
     }
 
+    /** Five fingertip streams emit at 10 Hz per hand, then integrate velocity and lifetime. */
+    private fun updateSmoke(detected: List<HandSample>, timeMs: Long) {
+        val dt = if (smokeLastFrameMs == 0L) 0f else ((timeMs - smokeLastFrameMs).coerceIn(1L, 80L) / 1000f)
+        smokeLastFrameMs = timeMs
+        smoke.forEach { p -> p.x += p.velocityX * dt; p.y += p.velocityY * dt; p.ageMs += dt * 1000f }
+        smoke.removeAll { it.ageMs >= it.lifetimeMs }
+        for (slot in 0..1) {
+            val hand = detected.getOrNull(slot) ?: continue
+            if (timeMs - smokeEmitAt[slot] < 100L) continue
+            intArrayOf(4, 8, 12, 16, 20).forEachIndexed { index, landmark ->
+                val point = hand.points[landmark]
+                val seed = (timeMs / 100L + slot * 7L + index * 3L).toFloat()
+                smoke.add(SmokeParticle(point.x, point.y, sin(seed * 0.73f) * 0.055f, -0.10f - (cos(seed * 0.41f) + 1f) * 0.045f, 0f, 850f + (index % 3) * 180f, 0.018f + (index % 2) * 0.006f))
+            }
+            smokeEmitAt[slot] = timeMs
+        }
+        while (smoke.size > 240) smoke.removeAt(0)
+    }
     private fun updateGuitar(detected: List<HandSample>, timeMs: Long, playSound: Boolean) {
         for (slot in guitar.indices) {
             val state = guitar[slot]
@@ -248,11 +272,6 @@ class VisionSession(private val synth: GuitarSynth?) {
             state.lastTip = tip
             state.lastTimeMs = timeMs
 
-            if (!playSound && timeMs - smokeEmitAt[slot] >= 100L) {
-                intArrayOf(4, 8, 12, 16, 20).forEach { landmark -> smokeTrail.addLast(hand.points[landmark]) }
-                smokeEmitAt[slot] = timeMs
-                while (smokeTrail.size > 180) smokeTrail.removeFirst()
-            }
 
             val pinched = hand.pinchGap() < HandSample.PINCH_GAP
             if (pinched && !state.wasPinched && playSound) {
@@ -263,9 +282,8 @@ class VisionSession(private val synth: GuitarSynth?) {
             }
             state.wasPinched = pinched
 
-            // Smoke always leaves a puff at the fingertip while the hand is visible.
             // Harp/Guitar leaves a trail only while pinching or flicking fast.
-            val leaveTrail = !playSound || pinched || state.speed > FLICK_SPEED
+            val leaveTrail = pinched || state.speed > FLICK_SPEED
             if (leaveTrail) {
                 state.trail.addLast(tip)
                 while (state.trail.size > MAX_TRAIL) state.trail.removeFirst()

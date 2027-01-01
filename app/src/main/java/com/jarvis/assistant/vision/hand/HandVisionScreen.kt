@@ -55,6 +55,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
@@ -376,7 +377,7 @@ private fun DrawScope.drawOverlay(
     }
 
     if (session.mode == VisionMode.SMOKE) {
-        drawSmoke(session.smokeTrailPoints()) { p -> at(p) }
+        drawSmoke(session.smokeParticles()) { p -> at(p) }
     }
 
     if (session.mode == VisionMode.AIR_GUITAR) {
@@ -388,9 +389,9 @@ private fun DrawScope.drawOverlay(
                 val o = at(point)
                 if (index == 0) path.moveTo(o.x, o.y) else path.lineTo(o.x, o.y)
             }
-            drawPath(path, Color(0x5500E5FF), style = Stroke(width = 26f, cap = StrokeCap.Round))
-            drawPath(path, Color(0xAA66F6FF), style = Stroke(width = 10f, cap = StrokeCap.Round))
-            drawPath(path, Color.White, style = Stroke(width = 3f, cap = StrokeCap.Round))
+            drawPath(path, Color(0x5500E5FF), style = Stroke(width = 26f, cap = StrokeCap.Round, join = StrokeJoin.Round))
+            drawPath(path, Color(0xAA66F6FF), style = Stroke(width = 10f, cap = StrokeCap.Round, join = StrokeJoin.Round))
+            drawPath(path, Color.White, style = Stroke(width = 3f, cap = StrokeCap.Round, join = StrokeJoin.Round))
         }
         drawStrings(session.activePinches()) { p -> at(p) }
     }
@@ -458,48 +459,7 @@ private fun DrawScope.drawSkeleton(hand: HandSample, at: (HandPoint) -> Offset) 
     hand.points.forEach { p -> drawCircle(Color(0xFF39FF14), radius = 5f, center = at(p)) }
 }
 
-/** X-ray look: glowing bone shafts with a white core, and hollow joints. */
-private fun DrawScope.drawXray(hand: HandSample, at: (HandPoint) -> Offset) {
-    HAND_BONES.forEach { (a, b) ->
-        val start = at(hand.points[a])
-        val end = at(hand.points[b])
-        drawLine(Color(0x338A2BE2), start, end, strokeWidth = 30f, cap = StrokeCap.Round)
-        drawLine(Color(0x5500E5FF), start, end, strokeWidth = 14f, cap = StrokeCap.Round)
-        drawLine(Color(0xFFEFFFFF), start, end, strokeWidth = 3f, cap = StrokeCap.Round)
-    }
-    hand.points.forEach { p -> drawCircle(Color(0xFF7FFFD4), radius = 8f, center = at(p), style = Stroke(width = 2f)) }
-}
 
-private fun DrawScope.drawHologram(session: VisionSession, nativePaint: AndroidPaint) {
-    val c = Offset(size.width * 0.5f, size.height * 0.46f)
-    val radius = min(size.width, size.height) * 0.19f * session.hologramScale
-    drawCircle(Color(0x2200BFFF), radius * 1.38f, c)
-    drawCircle(Color(0x4400E5FF), radius * 1.12f, c)
-    drawCircle(Color(0xFF00D9FF), radius, c, style = Stroke(3.5f))
-    drawCircle(Color(0x8899F6FF), radius * 0.78f, c, style = Stroke(1.5f))
-    val yaw = Math.toRadians(session.hologramYaw.toDouble()).toFloat()
-    val pitch = Math.toRadians(session.hologramPitch.toDouble()).toFloat()
-    for (i in 0..2) {
-        val angle = yaw + i * (PI.toFloat() / 3f)
-        val path = Path()
-        for (step in 0..80) {
-            val t = step / 80f * 2f * PI.toFloat()
-            val x = c.x + radius * cos(t) * cos(angle)
-            val y = c.y + radius * sin(t) * cos(pitch)
-            if (step == 0) path.moveTo(x, y) else path.lineTo(x, y)
-        }
-        drawPath(path, Color(0xAA55EFFF), style = Stroke(2f))
-    }
-    drawCircle(Color.White, 4f, Offset(c.x - radius * 0.25f, c.y - radius * 0.2f))
-    drawCircle(Color(0xFF00E5FF), 7f, c)
-    val status = if (session.hologramGrabbed) "GRABBED / TRACKING" else "OPEN PALM / RELEASE"
-    nativePaint.color = android.graphics.Color.CYAN
-    nativePaint.textSize = 26f
-    drawContext.canvas.nativeCanvas.drawText("HOLOGRAM CORE  •  $status", 22f, size.height * 0.16f, nativePaint)
-    drawContext.canvas.nativeCanvas.drawText("ROT ${session.hologramYaw.toInt()}°  TILT ${session.hologramPitch.toInt()}°  ZOOM ${"%.2f".format(session.hologramScale)}x", 22f, size.height * 0.20f, nativePaint)
-    drawRect(Color(0x9900182A), Offset(14f, size.height * 0.82f), androidx.compose.ui.geometry.Size(size.width - 28f, 62f))
-    drawContext.canvas.nativeCanvas.drawText("PINCH: GRAB   •   TWO HANDS: ZOOM   •   OPEN PALM: RELEASE", 26f, size.height * 0.87f, nativePaint)
-}
 
 private fun DrawScope.drawHologram3d(session: VisionSession, nativePaint: AndroidPaint) {
     val center = Offset(size.width * 0.5f, size.height * 0.46f)
@@ -553,7 +513,7 @@ private fun DrawScope.drawHologram3d(session: VisionSession, nativePaint: Androi
             val y = center.y + sin(t) * radius * (0.2f + ring * 0.045f) + sin(tilt) * 3f
             if (step == 0) orbit.moveTo(x, y) else orbit.lineTo(x, y)
         }
-        drawPath(orbit, Color(0x7733DFFF), style = Stroke(2f), blendMode = BlendMode.Plus)
+        drawPath(orbit, Color(0x7733DFFF), style = Stroke(width = 2f, cap = StrokeCap.Round, join = StrokeJoin.Round), blendMode = BlendMode.Plus)
         drawCircle(Color(0xFFBDFBFF), 4f, Offset(center.x + cos(tilt) * radius * 1.35f, center.y + sin(tilt) * radius * 0.3f), blendMode = BlendMode.Plus)
     }
     drawCircle(Color(0x2200DFFF), radius * 0.68f, center, blendMode = BlendMode.Plus)
@@ -591,16 +551,22 @@ private fun DrawScope.drawHud(session: VisionSession, nativePaint: AndroidPaint)
     }
 }
 
-/** Soft particle trail: older puffs are bigger and fainter, the newest is small and bright. */
-private fun DrawScope.drawSmoke(points: List<HandPoint>, at: (HandPoint) -> Offset) {
-    val n = points.size
-    points.forEachIndexed { index, point ->
-        val t = (index + 1).toFloat() / n
-        val center = at(point)
-        val radius = 12f + 46f * (1f - t)
-        drawCircle(Color(0f, 0.9f, 1f, 0.04f + 0.16f * t), radius = radius, center = center)
-        drawCircle(Color(0.75f, 0.45f, 1f, 0.03f + 0.10f * t), radius = radius * 0.55f, center = center)
-        drawCircle(Color.White.copy(alpha = 0.05f + 0.20f * t), radius = 4f + 4f * t, center = center)
+/** Radial-gradient neon particles with age-based fading and size expansion. */
+private fun DrawScope.drawSmoke(particles: List<SmokeParticle>, at: (HandPoint) -> Offset) {
+    particles.forEach { particle ->
+        val center = at(HandPoint(particle.x, particle.y))
+        val life = (particle.ageMs / particle.lifetimeMs).coerceIn(0f, 1f)
+        val alpha = (1f - life) * (1f - life)
+        val radius = particle.radius * (0.65f + life * 0.9f) * size.minDimension
+        drawCircle(
+            brush = Brush.radialGradient(
+                colors = listOf(Color.White.copy(alpha = 0.88f * alpha), Color(0xFF00E5FF).copy(alpha = 0.62f * alpha), Color(0xFF9B5CFF).copy(alpha = 0.25f * alpha), Color.Transparent),
+                center = center,
+                radius = radius
+            ),
+            radius = radius,
+            center = center
+        )
     }
 }
 
