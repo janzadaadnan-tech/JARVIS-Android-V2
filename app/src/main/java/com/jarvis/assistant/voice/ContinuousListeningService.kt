@@ -30,6 +30,14 @@ import androidx.core.content.ContextCompat
 import com.jarvis.assistant.MainActivity
 import com.jarvis.assistant.R
 import com.jarvis.assistant.config.JarvisConfig
+import com.jarvis.assistant.data.repository.JarvisRepository
+import com.jarvis.assistant.network.BrainClient
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import com.jarvis.assistant.diagnostics.DiagnosticsLog
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -299,6 +307,12 @@ class ContinuousListeningService : Service() {
                     publishState(ListeningState.LISTENING)
                     stateMachine.markMicSessionEnded()
                 } else if (!stateMachine.markMicSessionStarted()) {
+                    return@post
+                }
+
+                // Command phase: record with Groq Whisper when available, Android recognizer otherwise.
+                if (awaitingCommand && whisperCommandAllowed()) {
+                    startWhisperCommand()
                     return@post
                 }
 
@@ -600,19 +614,7 @@ class ContinuousListeningService : Service() {
                 }
             } else {
                 // Full command heard right after wake word
-                val best = candidates.first()
-                val cleaned = WakeWordDetector.detect(best).let {
-                    if (it.detected && it.trailingCommand.isNotBlank()) it.trailingCommand else best
-                }
-                stateMachine.enterProcessing()
-                publishState(ListeningState.PROCESSING)
-                updateNotification("Processing: \"$cleaned\"")
-                dispatchCommand(cleaned)
-                handler.postDelayed({
-                    if (!isStopping && !externalTtsSpeaking) {
-                        returnToWakeWait(delayMs = POST_COMMAND_RESUME_MS)
-                    }
-                }, 1_200L)
+                onCommandHeard(candidates.first())
             }
         }
     }
@@ -734,6 +736,50 @@ class ContinuousListeningService : Service() {
         return true
     }
 
+    private val whisperScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    private var whisperCommandJob: Job? = null
+    @Volatile private var whisperDisabledUntil = 0L
+    private val whisperRetryAfterMs = 600_000L
+
+    /** A full command was heard right after the wake word (from the Android recognizer or Whisper). */
+    private fun onCommandHeard(best: String) {
+        val cleaned = WakeWordDetector.detect(best).let {
+            if (it.detected && it.trailingCommand.isNotBlank()) it.trailingCommand else best
+        }
+        stateMachine.enterProcessing()
+        publishState(ListeningState.PROCESSING)
+        updateNotification("Processing: \"$cleaned\"")
+        dispatchCommand(cleaned)
+        handler.postDelayed({
+            if (!isStopping && !externalTtsSpeaking) {
+                returnToWakeWait(delayMs = POST_COMMAND_RESUME_MS)
+            }
+        }, 1_200L)
+    }
+
+    private fun whisperCommandAllowed(): Boolean = System.currentTimeMillis() >= whisperDisabledUntil
+
+    /** Records the command and transcribes it with Whisper. Falls back to the Android recognizer when Whisper cannot run. */
+    private fun startWhisperCommand() {
+        whisperCommandJob?.cancel()
+        whisperCommandJob = whisperScope.launch {
+            val worker = withContext(Dispatchers.IO) {
+                BrainClient.baseUrl(JarvisRepository(applicationContext).loadSettings().workerUrl)
+            }
+            val result = WhisperCapture(applicationContext, worker).capture()
+            if (isStopping) return@launch
+            when (result) {
+                is WhisperResult.Text -> onCommandHeard(result.text)
+                WhisperResult.NoSpeech -> returnToWakeWait(IDLE_RESTART_MS)
+                is WhisperResult.Unavailable -> {
+                    whisperDisabledUntil = System.currentTimeMillis() + whisperRetryAfterMs
+                    DiagnosticsLog.record("HandsFree", "Whisper unavailable (${result.reason}); using Android recognizer")
+                    startSession()
+                }
+            }
+        }
+    }
+
     private fun dispatchCommand(command: String) {
         followUpRequestedAt = if (NaturalCommandParser.parse(command) is ParsedCommand.StopSpeaking) {
             0L
@@ -839,6 +885,7 @@ class ContinuousListeningService : Service() {
 
     override fun onDestroy() {
         isStopping = true
+        whisperCommandJob?.cancel()
         handler.removeCallbacksAndMessages(null)
         restoreSystemStreams()
         releaseWakeLock()

@@ -106,6 +106,15 @@ object ShizukuBridge {
         }
     }
 
+    /** Opens a long-running privileged process (used by the touch counter). Null when Shizuku or root is not connected. */
+    fun openStream(command: String): Process? = runCatching {
+        when (mutableStatus.value) {
+            Status.CONNECTED_ADB -> Shizuku.newProcess(arrayOf("sh", "-c", command), null, null)
+            Status.CONNECTED_ROOT -> Runtime.getRuntime().exec(arrayOf("su", "-c", command))
+            else -> null
+        }
+    }.getOrNull()
+
     private fun rootAvailable(): Boolean = runCatching {
         val process = Runtime.getRuntime().exec(arrayOf("su", "-c", "id"))
         val output = process.inputStream.bufferedReader().readText()

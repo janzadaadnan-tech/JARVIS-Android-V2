@@ -50,6 +50,27 @@ object SequencePlanner {
         "send" to "Send"
     )
 
+    private val knownPackages = mapOf(
+        "youtube" to "com.google.android.youtube",
+        "tiktok" to "com.zhiliaoapp.musically",
+        "instagram" to "com.instagram.android",
+        "facebook" to "com.facebook.katana",
+        "whatsapp" to "com.whatsapp",
+        "spotify" to "com.spotify.music",
+        "chrome" to "com.android.chrome",
+        "google" to "com.google.android.googlequicksearchbox",
+        "play store" to "com.android.vending",
+        "gmail" to "com.google.android.gm",
+        "maps" to "com.google.android.apps.maps",
+        "settings" to "com.android.settings"
+    )
+
+    /** Known package for a spoken app name, matched by containment so "YouTube app" also works. */
+    fun packageFor(app: String): String? {
+        val key = app.lowercase().trim()
+        return knownPackages.entries.firstOrNull { key.contains(it.key) }?.value
+    }
+
     /** Visible label for a button target such as "like" or "subscribe". */
     fun buttonLabel(target: String): String =
         buttonLabels[target.lowercase()] ?: target.replaceFirstChar { it.uppercase() }
@@ -181,6 +202,34 @@ User sentence: $text
             if (root.optBoolean("needs_clarification", false)) return@runCatching null
             val array = root.optJSONArray("steps") ?: return@runCatching null
             parseSteps(array)
+        }.getOrNull()
+    }
+
+    /** Full planner answer: intent ("actions" or "chat"), mood, clarification flag and steps. */
+    data class ParsedPlan(
+        val intent: String,
+        val mood: String,
+        val needsClarification: Boolean,
+        val steps: List<ActionStep>
+    )
+
+    /** Parses the Worker planner JSON. Null when the JSON is broken or any step is invalid. */
+    fun parsePlan(json: String): ParsedPlan? {
+        val start = json.indexOf('{')
+        val end = json.lastIndexOf('}')
+        if (start < 0 || end <= start) return null
+        return runCatching {
+            val root = JSONObject(json.substring(start, end + 1))
+            val intent = if (root.optString("intent", "actions").trim().lowercase() == "chat") "chat" else "actions"
+            val mood = root.optString("mood", "neutral").take(40)
+            val clarify = root.optBoolean("needs_clarification", false)
+            val array = root.optJSONArray("steps") ?: JSONArray()
+            val steps: List<ActionStep> = if (array.length() == 0) {
+                emptyList()
+            } else {
+                parseSteps(array) ?: return@runCatching null
+            }
+            ParsedPlan(intent, mood, clarify, steps)
         }.getOrNull()
     }
 

@@ -12,6 +12,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -20,14 +21,15 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.jarvis.assistant.control.ActionLog
+import com.jarvis.assistant.control.PhysicalTouchCounter
 import com.jarvis.assistant.control.ScreenPrivacy
 import com.jarvis.assistant.voice.ContinuousListeningService
 import kotlinx.coroutines.delay
 
 /**
  * Hands-free control panel. Every number is counted from an action that actually ran:
- *  - Physical touches are shown as N/A, because Android does not expose finger touches to apps.
- *    A Shizuku getevent counter is not implemented yet, so the panel never shows a fake 0.
+ *  - Physical touches come from `getevent -lt` through Shizuku. Without Shizuku the panel shows N/A,
+ *    never a fake 0.
  *  - Success rate shows "--" until the first step has run.
  */
 @Composable
@@ -40,6 +42,13 @@ fun HandsFreePanel(modifier: Modifier = Modifier) {
     val sequence by ActionLog.sequence.collectAsState()
     val listening by ContinuousListeningService.isRunning.collectAsState()
     val sharing by ScreenPrivacy.sharing.collectAsState()
+    val touches by PhysicalTouchCounter.touches.collectAsState()
+    val touchStatus by PhysicalTouchCounter.status.collectAsState()
+
+    DisposableEffect(Unit) {
+        PhysicalTouchCounter.start()
+        onDispose { PhysicalTouchCounter.stop() }
+    }
 
     LaunchedEffect(Unit) {
         while (true) {
@@ -65,7 +74,8 @@ fun HandsFreePanel(modifier: Modifier = Modifier) {
         }
 
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            Text("Physical touches: N/A (Shizuku needed)", color = Color(0xFF9CC9D6), fontSize = 11.sp)
+            val touchLabel = if (touchStatus == "Running") "Physical touches $touches (getevent)" else "Physical touches: $touchStatus"
+            Text(touchLabel, color = Color(0xFF9CC9D6), fontSize = 11.sp)
         }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             Text("Auto taps $autoTaps", color = Color(0xFFB0F4FF), fontSize = 12.sp)

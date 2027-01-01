@@ -23,6 +23,7 @@ import com.jarvis.assistant.control.ActionOutcome
 import com.jarvis.assistant.control.ActionStep
 import com.jarvis.assistant.control.SequencePlanner
 import com.jarvis.assistant.control.SequentialActionExecutor
+import com.jarvis.assistant.network.BrainClient
 import com.jarvis.assistant.control.MediaTransport
 import com.jarvis.assistant.control.PhoneControlEngine
 import com.jarvis.assistant.control.JarvisControlService
@@ -1137,6 +1138,8 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         val bargeIn = NaturalCommandParser.parse(text)
         if (bargeIn is ParsedCommand.StopSpeaking) {
             sequenceExecutor.cancel()
+            brainJob?.cancel()
+            brainJob = null
             screenAgentJob?.cancel()
             screenAgentJob = null
             handleParsedCommand(bargeIn)
@@ -1195,6 +1198,40 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
             return
         }
 
+        if (launchBrain(text)) return
+        continueLocally(text)
+    }
+
+    /**
+     * Brain first: the Worker's Groq llama planner reads every command the local parser does not own,
+     * with the foreground app and the last three turns. Returns false when the local path should run.
+     */
+    private fun launchBrain(text: String): Boolean {
+        if (NaturalCommandParser.parse(text) !is ParsedCommand.None) return false
+        if (LiveIntelDetector.isLiveIntelQuery(text)) return false
+        val workerUrl = BrainClient.baseUrl(_uiState.value.settings.workerUrl)
+        val prior = _uiState.value.messages
+            .let { if (it.lastOrNull()?.content == text) it.dropLast(1) else it }
+            .takeLast(3)
+        brainJob?.cancel()
+        _uiState.update { it.copy(neuralStage = NeuralStage.REASONING, neuralRouteLabel = "Groq brain") }
+        brainJob = viewModelScope.launch {
+            val plan = BrainClient.plan(workerUrl, text, JarvisControlService.currentPackage, prior)
+            when {
+                plan == null -> continueLocally(text)
+                plan.intent == "actions" && plan.steps.isNotEmpty() && !plan.needsClarification -> {
+                    ActionLog.record(text, "voice command")
+                    runSequence(plan.steps)
+                }
+                plan.intent == "actions" && !plan.needsClarification -> continueLocally(text)
+                else -> sendToAiBackend(text)
+            }
+        }
+        return true
+    }
+
+    /** Local routing, used when the brain is unreachable or has no action to run. */
+    private fun continueLocally(text: String) {
         // Compound sentence ("X kholo, search karo Y, pehli video tap karo"): ordered steps, with command words kept out of text fields.
         SequencePlanner.segment(text)?.let { steps ->
             ActionLog.record(text, "voice command")
@@ -1234,20 +1271,8 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         // Nothing local matched and Accessibility is on: let the screen agent try to operate the phone.
         // If the AI says it is only a conversation, the normal chat path below answers it.
         if (JarvisControlService.isEnabled && looksLikePhoneAction(text)) {
-            _uiState.update { it.copy(neuralStage = NeuralStage.REASONING, neuralRouteLabel = "Action planner") }
+            _uiState.update { it.copy(neuralStage = NeuralStage.REASONING, neuralRouteLabel = "Screen agent") }
             screenAgentJob = viewModelScope.launch {
-                // Groq returns strict JSON steps. Anything it cannot plan goes to the screen agent as before.
-                val planned = SequencePlanner.planWithGroq(
-                    apiClient,
-                    _uiState.value.settings.workerUrl,
-                    text,
-                    JarvisControlService.currentPackage
-                )
-                if (!planned.isNullOrEmpty()) {
-                    ActionLog.record(text, "voice command")
-                    runSequence(planned)
-                    return@launch
-                }
                 val handled = runScreenAgent(text)
                 if (!handled) sendToAiBackend(text)
             }
@@ -1307,6 +1332,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     private var lastYouTubeQuery: String? = null
     private var screenAgentJob: Job? = null
     private val sequenceExecutor by lazy { SequentialActionExecutor(phoneControl, application) }
+    private var brainJob: Job? = null
     /** The running screen action (scroll, tap, search). "stop" / "ruko" / "bas" cancels it. */
     private var activeActionJob: Job? = null
     private val mediaTransport by lazy { MediaTransport(getApplication<Application>()) }

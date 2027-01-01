@@ -93,12 +93,20 @@ class SequentialActionExecutor(
         }
     }
 
-    private fun openApp(app: String): StepResult {
+    private suspend fun openApp(app: String): StepResult {
         val wanted = engine.resolveInstalledApp(app)
         if (wanted != null && wanted.packageName == JarvisControlService.currentPackage) {
             return StepResult(true, "${wanted.label} pehle se khuli hai, usi mein kaam hoga")
         }
-        return engine.launchAppByQuery(app).toStep()
+        val launched = engine.launchAppByQuery(app)
+        if (launched is PhoneActionResult.Success) return launched.toStep()
+        // Fallback: launch through Shizuku with the package name, when Shizuku is connected.
+        val pkg = SequencePlanner.packageFor(app) ?: wanted?.packageName
+        if (pkg != null && PACKAGE_NAME.matches(pkg)) {
+            val sent = ShizukuBridge.execute("monkey -p $pkg -c android.intent.category.LAUNCHER 1")
+            if (sent.isSuccess) return StepResult(true, "$app Shizuku se khola")
+        }
+        return launched.toStep()
     }
 
     /** Polls the accessibility tree until the expected element is visible, or the timeout passes. */
@@ -228,6 +236,7 @@ class SequentialActionExecutor(
 
     private companion object {
         const val CONTINUOUS_SCROLL_STEPS = 40
+        val PACKAGE_NAME = Regex("[A-Za-z0-9_.]+")
         const val SCROLL_GAP_MS = 450L
     }
 }

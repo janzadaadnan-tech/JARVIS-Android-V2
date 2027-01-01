@@ -18,6 +18,8 @@ import android.os.Looper
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
+import com.jarvis.assistant.data.repository.JarvisRepository
+import com.jarvis.assistant.network.BrainClient
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import android.util.Log
@@ -481,7 +483,47 @@ class VoiceAssistantManager(
             pendingRecognitionFallbacks = ArrayDeque(LanguageDetector.speechRecognizerFallbackTags(primaryTag))
             _partialTranscript.value = ""
             _audioLevel.value = 0.08f
-            startRecognizerWithTag(primaryTag)
+            startWhisperOrRecognizer(primaryTag)
+        }
+    }
+
+    private val whisperScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    private var whisperJob: Job? = null
+    @Volatile private var whisperDisabledUntil = 0L
+    private val whisperRetryAfterMs = 600_000L
+
+    /** Records with Groq Whisper when the Worker has it. Otherwise (or on any failure) uses Android speech recognition. */
+    private fun startWhisperOrRecognizer(languageTag: String) {
+        if (System.currentTimeMillis() < whisperDisabledUntil) {
+            startRecognizerWithTag(languageTag)
+            return
+        }
+        _isListening.value = true
+        requestAudioFocus()
+        whisperJob?.cancel()
+        whisperJob = whisperScope.launch {
+            val appContext = context.applicationContext
+            val worker = withContext(Dispatchers.IO) {
+                BrainClient.baseUrl(JarvisRepository(appContext).loadSettings().workerUrl)
+            }
+            val result = WhisperCapture(appContext, worker).capture { level -> _audioLevel.value = level }
+            _isListening.value = false
+            _audioLevel.value = 0f
+            when (result) {
+                is WhisperResult.Text -> {
+                    abandonAudioFocus()
+                    onRecognizedText(result.text)
+                }
+                WhisperResult.NoSpeech -> {
+                    abandonAudioFocus()
+                    onVoiceError("No speech recognized. Please try again.")
+                }
+                is WhisperResult.Unavailable -> {
+                    whisperDisabledUntil = System.currentTimeMillis() + whisperRetryAfterMs
+                    abandonAudioFocus()
+                    startRecognizerWithTag(languageTag)
+                }
+            }
         }
     }
 
@@ -520,6 +562,8 @@ class VoiceAssistantManager(
     }
 
     fun stopListening() {
+        whisperJob?.cancel()
+        whisperJob = null
         mainHandler.post {
             try {
                 speechRecognizer?.stopListening()

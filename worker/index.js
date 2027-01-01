@@ -169,6 +169,16 @@ export default {
       return handleIntelRequest(request, env, headers, respond);
     }
 
+    // Brain planner (Groq llama-3.3-70b, strict JSON actions or chat intent, temperature 0.1)
+    if (url.pathname === "/plan") {
+      return handlePlanRequest(request, env, headers, respond);
+    }
+
+    // Speech-to-text (Groq whisper-large-v3-turbo) for hands-free commands
+    if (url.pathname === "/stt") {
+      return handleSttRequest(request, env, headers, respond);
+    }
+
     // --- V3 Master AI Evolution endpoints (strictly env-gated, never fabricate media) ---
     if (url.pathname === "/v3/status" && request.method === "GET") {
       return handleV3Status(env, respond);
@@ -2335,5 +2345,135 @@ async function handleVidIqOAuthExchange(request, env, respond) {
   }
 }
 
+// ---------------------------------------------------------------------------
+// Brain planner and speech-to-text for the phone app.
+// ---------------------------------------------------------------------------
+const BRAIN_MODEL = "llama-3.3-70b-versatile";
+const STT_MODEL = "whisper-large-v3-turbo";
+const STT_MAX_BYTES = 6 * 1024 * 1024;
 
+const PLANNER_SYSTEM_PROMPT = [
+  "You are JARVIS's brain. You understand a spoken or typed command (Urdu script, Roman Urdu, Hindi, English or a mix) and decide what the phone should do.",
+  "Reply with ONLY one JSON object. No markdown, no prose. Schema:",
+  '{"intent":"actions" or "chat","mood":"one short word such as happy, sad, nostalgic or neutral","needs_clarification":false,"steps":[{"action":"...", ...}]}',
+  'Use intent "actions" when the phone must do something on screen: open an app, search, type, play, click, scroll, like, comment, camera, media, volume, brightness, back or home.',
+  'Use intent "chat" for questions, feelings, opinions or conversation. Then steps must be an empty array.',
+  "Allowed steps: open_app(app) | wait_ui(target: search_bar|results|profile|comment_box|any, timeout_ms) | tap_search | type_text(text) | submit_search | click_first_result(result_type: video|reel|post|song|profile|item) | click_by_text(text) | click_button(target: like|unlike|follow|unfollow|subscribe|share|save|comment|post|send|back|home|recents|notifications) | comment(text) | scroll(direction: up|down|left|right, amount: small|full|continuous) | stop | camera(op: open|capture|show_last_photo) | media_control(op: play|pause|next|prev|volume_up|volume_down|mute) | system_control(target: brightness|torch, value).",
+  "Rules:",
+  "1. Keep the order the user asked for. For 'open X and search Y' use open_app, wait_ui search_bar, tap_search, type_text, submit_search, wait_ui results.",
+  "2. Text, query and comment values contain ONLY the clean entity: the name, title or words to type. Never include command words or fillers (open, kholo, chalao, search, dhoondo, likho, type, karo, kar do, karke, click, play, dabao, pehli video, pe, mein, bhai, yaar) in any value.",
+  "3. Use click_first_result for a first or pehli video or result. Use click_by_text with the exact title when the user names a specific item.",
+  "4. Use stop for stop, ruko, bas, band karo, ruk jao.",
+  "5. The foreground app package is context only. Never restart an app that is already in the foreground.",
+  "6. Use mood to capture feelings. Example: 'zara purane gane laga do' means nostalgic, old songs.",
+  '7. If the request is unclear, return {"intent":"actions","needs_clarification":true,"steps":[]}.',
+  'Example: "YouTube open karke search mein Adnan Khan likho, search karo aur pehli video pe click karo" becomes {"intent":"actions","mood":"neutral","needs_clarification":false,"steps":[{"action":"open_app","app":"youtube"},{"action":"wait_ui","target":"search_bar","timeout_ms":4000},{"action":"tap_search"},{"action":"type_text","text":"Adnan Khan"},{"action":"submit_search"},{"action":"wait_ui","target":"results","timeout_ms":4000},{"action":"click_first_result","result_type":"video"}]}'
+].join("\n");
+
+function workerAuthorized(request, env) {
+  if (!env.APP_AUTH_TOKEN) return true;
+  const authHeader = request.headers.get("Authorization") || "";
+  return timingSafeEqual(authHeader, `Bearer ${env.APP_AUTH_TOKEN}`);
+}
+
+async function handlePlanRequest(request, env, headers, respond) {
+  if (request.method !== "POST") {
+    return respond({ error: "POST method required." }, 405, { Allow: "POST, OPTIONS" });
+  }
+  if (!workerAuthorized(request, env)) return respond({ error: "Unauthorized." }, 401);
+  if (!env.GROQ_API_KEY) return respond({ error: "Planner is not configured.", configured: false }, 503);
+
+  let body;
+  try {
+    body = JSON.parse(await request.text());
+  } catch {
+    return respond({ error: "Invalid JSON." }, 400);
+  }
+  const transcript = String(body?.transcript || "").slice(0, 600).trim();
+  if (!transcript) return respond({ error: "transcript is required." }, 400);
+  const foreground = String(body?.foreground || "unknown").slice(0, 120);
+  const history = Array.isArray(body?.history)
+    ? body.history.slice(-3).map((turn) => ({
+        role: turn?.role === "assistant" ? "assistant" : "user",
+        content: String(turn?.content || "").slice(0, 400)
+      }))
+    : [];
+
+  const messages = [
+    { role: "system", content: PLANNER_SYSTEM_PROMPT },
+    ...history,
+    { role: "user", content: `Foreground app package: ${foreground}\nUser said: ${transcript}` }
+  ];
+
+  let upstream;
+  try {
+    upstream = await fetch("https://api.groq.com/openai/v1/chat/completions", {
+      method: "POST",
+      headers: { "Authorization": `Bearer ${env.GROQ_API_KEY}`, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        model: BRAIN_MODEL,
+        messages,
+        temperature: 0.1,
+        max_tokens: 800,
+        response_format: { type: "json_object" }
+      }),
+      signal: AbortSignal.timeout(12_000)
+    });
+  } catch {
+    return respond({ error: "Planner unreachable." }, 502);
+  }
+  if (!upstream.ok) return respond({ error: "Planner unavailable.", status: upstream.status }, 502);
+  const data = await upstream.json().catch(() => null);
+  const plan = data?.choices?.[0]?.message?.content;
+  if (typeof plan !== "string" || !plan.trim()) return respond({ error: "Empty plan." }, 502);
+  return respond({ plan });
+}
+
+async function handleSttRequest(request, env, headers, respond) {
+  if (request.method !== "POST") {
+    return respond({ error: "POST method required." }, 405, { Allow: "POST, OPTIONS" });
+  }
+  if (!workerAuthorized(request, env)) return respond({ error: "Unauthorized." }, 401);
+  if (!env.GROQ_API_KEY) return respond({ error: "Speech-to-text is not configured.", configured: false }, 503);
+
+  const contentType = request.headers.get("Content-Type") || "";
+  if (!contentType.startsWith("multipart/form-data")) {
+    return respond({ error: "multipart/form-data with an audio field is required." }, 415);
+  }
+  if (Number(request.headers.get("Content-Length") || 0) > STT_MAX_BYTES) {
+    return respond({ error: "Audio is too large." }, 413);
+  }
+
+  let form;
+  try {
+    form = await request.formData();
+  } catch {
+    return respond({ error: "Invalid multipart body." }, 400);
+  }
+  const audio = form.get("audio");
+  if (!audio || typeof audio.arrayBuffer !== "function") return respond({ error: "audio field is required." }, 400);
+  if (audio.size > STT_MAX_BYTES) return respond({ error: "Audio is too large." }, 413);
+
+  const upstreamForm = new FormData();
+  upstreamForm.append("file", audio, "command.wav");
+  upstreamForm.append("model", STT_MODEL);
+  upstreamForm.append("response_format", "json");
+  upstreamForm.append("temperature", "0");
+  upstreamForm.append("prompt", "Short phone voice commands mixing Urdu, Roman Urdu, Hindi and English.");
+
+  let upstream;
+  try {
+    upstream = await fetch("https://api.groq.com/openai/v1/audio/transcriptions", {
+      method: "POST",
+      headers: { "Authorization": `Bearer ${env.GROQ_API_KEY}` },
+      body: upstreamForm,
+      signal: AbortSignal.timeout(20_000)
+    });
+  } catch {
+    return respond({ error: "Transcription unreachable." }, 502);
+  }
+  if (!upstream.ok) return respond({ error: "Transcription unavailable.", status: upstream.status }, 502);
+  const data = await upstream.json().catch(() => null);
+  return respond({ text: String(data?.text || "").trim() });
+}
 
