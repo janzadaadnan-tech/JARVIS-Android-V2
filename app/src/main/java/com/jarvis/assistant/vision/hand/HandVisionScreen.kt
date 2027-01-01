@@ -370,7 +370,7 @@ private fun DrawScope.drawOverlay(
     }
 
     if (session.mode == VisionMode.HOLOGRAM) {
-        drawHologram(session, nativePaint)
+        drawHologram3d(session, nativePaint)
         drawHud(session, nativePaint)
         return
     }
@@ -499,6 +499,70 @@ private fun DrawScope.drawHologram(session: VisionSession, nativePaint: AndroidP
     drawContext.canvas.nativeCanvas.drawText("ROT ${session.hologramYaw.toInt()}°  TILT ${session.hologramPitch.toInt()}°  ZOOM ${"%.2f".format(session.hologramScale)}x", 22f, size.height * 0.20f, nativePaint)
     drawRect(Color(0x9900182A), Offset(14f, size.height * 0.82f), androidx.compose.ui.geometry.Size(size.width - 28f, 62f))
     drawContext.canvas.nativeCanvas.drawText("PINCH: GRAB   •   TWO HANDS: ZOOM   •   OPEN PALM: RELEASE", 26f, size.height * 0.87f, nativePaint)
+}
+
+private fun DrawScope.drawHologram3d(session: VisionSession, nativePaint: AndroidPaint) {
+    val center = Offset(size.width * 0.5f, size.height * 0.46f)
+    val radius = min(size.width, size.height) * 0.22f * session.hologramScale
+    val yaw = Math.toRadians(session.hologramYaw.toDouble()).toFloat()
+    val pitch = Math.toRadians(session.hologramPitch.toDouble()).toFloat()
+    fun project(lat: Float, lon: Float): Pair<Offset, Float> {
+        val x0 = cos(lat) * sin(lon)
+        val y0 = sin(lat)
+        val z0 = cos(lat) * cos(lon)
+        val x1 = x0 * cos(yaw) + z0 * sin(yaw)
+        val z1 = -x0 * sin(yaw) + z0 * cos(yaw)
+        val y1 = y0 * cos(pitch) - z1 * sin(pitch)
+        val z2 = y0 * sin(pitch) + z1 * cos(pitch)
+        val perspective = 2.8f / (2.8f - z2 * 0.42f)
+        return Pair(Offset(center.x + x1 * radius * perspective, center.y - y1 * radius * perspective), z2)
+    }
+    drawCircle(Color(0x2200BFFF), radius * 1.45f, center, blendMode = BlendMode.Plus)
+    drawCircle(Color(0x3300E5FF), radius * 1.17f, center, blendMode = BlendMode.Plus)
+    for (ring in 1..8) {
+        val latitude = -PI.toFloat() / 2f + ring * PI.toFloat() / 9f
+        var previous: Pair<Offset, Float>? = null
+        for (step in 0..96) {
+            val point = project(latitude, step / 96f * 2f * PI.toFloat())
+            previous?.let { prev ->
+                val alpha = if (point.second >= 0f && prev.second >= 0f) 0.88f else 0.16f
+                drawLine(Color(0.12f, 0.9f, 1f, alpha), prev.first, point.first, 1.7f, cap = StrokeCap.Round, blendMode = BlendMode.Plus)
+            }
+            previous = point
+        }
+    }
+    for (meridian in 0 until 12) {
+        val longitude = meridian / 12f * 2f * PI.toFloat()
+        var previous: Pair<Offset, Float>? = null
+        for (step in 0..72) {
+            val latitude = -PI.toFloat() / 2f + step / 72f * PI.toFloat()
+            val point = project(latitude, longitude)
+            previous?.let { prev ->
+                val alpha = if (point.second >= 0f && prev.second >= 0f) 0.84f else 0.14f
+                drawLine(Color(0.2f, 0.7f, 1f, alpha), prev.first, point.first, 1.5f, blendMode = BlendMode.Plus)
+            }
+            previous = point
+        }
+    }
+    for (ring in 0..2) {
+        val orbit = Path()
+        val tilt = yaw * 0.28f + ring * PI.toFloat() / 3f
+        for (step in 0..96) {
+            val t = step / 96f * 2f * PI.toFloat()
+            val x = center.x + cos(t) * radius * 1.35f
+            val y = center.y + sin(t) * radius * (0.2f + ring * 0.045f) + sin(tilt) * 3f
+            if (step == 0) orbit.moveTo(x, y) else orbit.lineTo(x, y)
+        }
+        drawPath(orbit, Color(0x7733DFFF), Stroke(2f), blendMode = BlendMode.Plus)
+        drawCircle(Color(0xFFBDFBFF), 4f, Offset(center.x + cos(tilt) * radius * 1.35f, center.y + sin(tilt) * radius * 0.3f), blendMode = BlendMode.Plus)
+    }
+    drawCircle(Color(0x2200DFFF), radius * 0.68f, center, blendMode = BlendMode.Plus)
+    nativePaint.color = android.graphics.Color.CYAN
+    nativePaint.textSize = 22f
+    drawContext.canvas.nativeCanvas.drawText("SYSTEM LOCKED // HOLOGRAM CORE", 18f, 34f, nativePaint)
+    drawContext.canvas.nativeCanvas.drawText("YAW " + session.hologramYaw.toInt() + " PITCH " + session.hologramPitch.toInt() + " ZOOM " + session.hologramScale, 18f, 62f, nativePaint)
+    drawContext.canvas.nativeCanvas.drawText("HANDS " + session.hands.size + " POINTS " + session.hands.sumOf { it.points.size } + " FPS " + session.fps, 18f, 90f, nativePaint)
+    drawContext.canvas.nativeCanvas.drawText(if (session.hologramGrabbed) "GESTURE: PINCH / GRABBED" else "GESTURE: RELEASE / AUTO", 18f, 118f, nativePaint)
 }
 
 private fun DrawScope.drawHud(session: VisionSession, nativePaint: AndroidPaint) {
