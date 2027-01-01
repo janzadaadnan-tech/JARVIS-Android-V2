@@ -85,7 +85,19 @@ fun PhotoEditorScreen(onBack: () -> Unit) {
             Button(onClick = { compare = !compare }, enabled = bitmap != null) { Text(if (compare) "AFTER" else "BEFORE") }
         }
         Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            listOf("ROTATE" to { transform(90f) }, "FLIP" to { checkpoint(); flip = !flip }, "1:1 CROP" to { bitmap?.let { b -> checkpoint(); val side = minOf(b.width,b.height); bitmap = Bitmap.createBitmap(b,(b.width-side)/2,(b.height-side)/2,side,side) } }, "B&W" to { bitmap?.let { b -> checkpoint(); val out = Bitmap.createBitmap(b.width,b.height,Bitmap.Config.ARGB_8888); val c=Canvas(out); val p=android.graphics.Paint(); val cm=android.graphics.ColorMatrix().apply { setSaturation(0f) }; p.colorFilter=android.graphics.ColorMatrixColorFilter(cm); c.drawBitmap(b,0f,0f,p); bitmap=out } }, "WARM" to { brightness = .08f; saturation = 1.15f }, "RESET" to { bitmap=original; rotation=0f; flip=false; brightness=0f; contrast=1f; saturation=1f }).forEach { (label, action) -> OutlinedButton(onClick=action) { Text(label, maxLines=1) } }
+        val photoActions: List<Pair<String, () -> Unit>> = listOf(
+            "ROTATE" to { transform(90f) },
+            "FLIP" to { checkpoint(); flip = !flip },
+            "1:1 CROP" to { bitmap?.let { b -> checkpoint(); val side = minOf(b.width, b.height); bitmap = Bitmap.createBitmap(b, (b.width-side)/2, (b.height-side)/2, side, side) }; Unit },
+            "B&W" to { bitmap?.let { b -> checkpoint(); val out = Bitmap.createBitmap(b.width, b.height, Bitmap.Config.ARGB_8888); val canvas = Canvas(out); val paint = android.graphics.Paint(); val matrix = android.graphics.ColorMatrix().apply { setSaturation(0f) }; paint.colorFilter = android.graphics.ColorMatrixColorFilter(matrix); canvas.drawBitmap(b, 0f, 0f, paint); bitmap = out }; Unit },
+            "WARM" to { brightness = .08f; saturation = 1.15f },
+            "RESET" to { bitmap = original; rotation = 0f; flip = false; brightness = 0f; contrast = 1f; saturation = 1f }
+        )
+        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            for ((label, action) in photoActions) {
+                OutlinedButton(onClick = action) { Text(label, maxLines = 1) }
+            }
+        }
         }
         Text("Brightness", color=Color.White); Slider(value=brightness, onValueChange={brightness=it}, valueRange=-.5f.. .5f)
         Text("Contrast", color=Color.White); Slider(value=contrast, onValueChange={contrast=it}, valueRange=.5f..2f)
