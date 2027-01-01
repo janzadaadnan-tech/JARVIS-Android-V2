@@ -115,6 +115,22 @@ object NaturalCommandParser {
 
     private val trailingPunctuationRegex = Regex("""[\s.?!,،।;:]+$""")
 
+    // A spoken YouTube command often carries the NEXT steps in the same breath
+    // ("... aur thoda scroll karo, latest video pe click karo, 10 second forward karo").
+    // Those steps must never be typed into the YouTube search box as part of the query.
+    private val youtubeBareChainCutRegex = Regex(
+        """\s+(?:scroll|click|tap|forward|rewind|subscribe|skip)\b.*$""",
+        RegexOption.IGNORE_CASE
+    )
+    private val youtubeConnectedChainCutRegex = Regex(
+        """(?:[,;।]|\s+(?:aur|and|phir|fir|then|uske\s+baad|us\s+ke\s+baad))\s+(?:aage|peeche|like|comment|latest|pehli|first|open|play|scroll|click|tap|forward|rewind|subscribe|skip)\b.*$""",
+        RegexOption.IGNORE_CASE
+    )
+    private val youtubeDanglingConnectorRegex = Regex(
+        """(?:\s+(?:aur|and|phir|fir|then|thoda|thora|thodi|zara|sa|si|karo|kar|karein|bhi))+\s*$""",
+        RegexOption.IGNORE_CASE
+    )
+
     private val YOUTUBE_PLAY_VERB = Regex(
         """(?i)\b(?:play|chalao|chala\s+do|bajao|lagao|sunao)\b|چلاؤ|بجاؤ|چلائیں|चलाओ|बजाओ|प्ले|चला\s+दो"""
     )
@@ -967,6 +983,10 @@ object NaturalCommandParser {
     private fun cleanYouTubeQuery(raw: String): String {
         val trimmed = raw
             .replace(Regex("""^(?:for|a|an|some|any|koi|ek|कोई|एक|the\s+video\s+of|video\s+of)\s+""", RegexOption.IGNORE_CASE), "")
+            .replace(youtubeConnectedChainCutRegex, "")
+            .replace(youtubeBareChainCutRegex, "")
+            .replace(trailingPunctuationRegex, "")
+            .replace(youtubeDanglingConnectorRegex, "")
             .replace(trailingPunctuationRegex, "")
             .trim()
         return when (trimmed.lowercase()) {
