@@ -45,7 +45,8 @@ object BrainClient {
         foregroundPackage: String?,
         recentTurns: List<ChatMessage>,
         rawTranscript: String = transcript,
-        experienceContext: String = ""
+        experienceContext: String = "",
+        languageMode: String = "en"
     ): BrainPlan? = withContext(Dispatchers.IO) {
         val history = recentTurns
             .filter { it.role == ChatRole.USER || it.role == ChatRole.ASSISTANT }
@@ -54,7 +55,7 @@ object BrainClient {
                 val role = if (turn.role == ChatRole.ASSISTANT) "assistant" else "user"
                 """{"role":"$role","content":${jsonString(turn.content.take(400))}}"""
             }
-        val payload = """{"transcript":${jsonString(transcript)},"raw":${jsonString(rawTranscript)},"foreground":${jsonString(foregroundPackage ?: "unknown")},"history":[${history.joinToString(",")}],"experience_context":${jsonString(experienceContext)}}"""
+        val payload = """{"transcript":${jsonString(transcript)},"raw":${jsonString(rawTranscript)},"foreground":${jsonString(foregroundPackage ?: "unknown")},"history":[${history.joinToString(",")}] ,"experience_context":${jsonString(experienceContext)},"language":${jsonString(languageMode)}}"""
         var response: Pair<Int, String>? = null
         for (attempt in 0..1) {
             response = postJson("$workerBaseUrl/plan", payload)
