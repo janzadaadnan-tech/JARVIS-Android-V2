@@ -1,0 +1,55 @@
+name: Restore SettingsScreen
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/restore-settings-screen.yml'
+
+permissions:
+  contents: write
+
+jobs:
+  restore:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout branch
+        uses: actions/checkout@v4
+        with:
+          ref: feat/ultimate-v2-phase1-2
+          fetch-depth: 0
+
+      - name: Restore SettingsScreen from main and apply language chips
+        run: |
+          set -euo pipefail
+          TARGET="app/src/main/java/com/jarvis/assistant/ui/screens/SettingsScreen.kt"
+          git show origin/main:"$TARGET" > "$TARGET"
+          python3 << 'PY'
+          from pathlib import Path
+          p = Path("app/src/main/java/com/jarvis/assistant/ui/screens/SettingsScreen.kt")
+          text = p.read_text()
+          text = text.replace("VoiceLanguage.entries.forEach", "VoiceLanguage.selectableModes.forEach")
+          text = text.replace(
+              "selected = settings.voiceLanguage == lang",
+              "selected = VoiceLanguage.coerceToSelectable(settings.voiceLanguage) == lang",
+          )
+          if "selectableModes" not in text:
+              raise SystemExit("patch failed: selectableModes missing")
+          if "fun SettingsScreen" not in text:
+              raise SystemExit("restore failed: SettingsScreen missing")
+          p.write_text(text)
+          print("restored", len(text), "bytes")
+          PY
+
+      - name: Commit and push if changed
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add app/src/main/java/com/jarvis/assistant/ui/screens/SettingsScreen.kt
+          if git diff --cached --quiet; then
+            echo "No changes to commit"
+            exit 0
+          fi
+          git commit -m "Restore SettingsScreen from main; ENGLISH + ROMAN ENGLISH chips only"
+          git push origin HEAD:feat/ultimate-v2-phase1-2
