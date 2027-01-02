@@ -63,10 +63,21 @@ enum class VoiceLanguage(
     val apiCode: String
 ) {
     AUTO("auto", "Auto Detect", "AUTO", "auto"),
-    EN_US("en-US", "English (US)", "EN", "en"),
+    EN_US("en-US", "English", "ENGLISH", "en"),
     UR_PK("ur-PK", "Urdu (Pakistan)", "UR", "ur"),
-    ROMAN_URDU("ur-Latn", "Roman Urdu", "ROM", "roman-ur"),
-    HI_IN("hi-IN", "Hindi (India)", "HI", "hi")
+    // User-facing name is ROMAN ENGLISH (Latin-script Roman Urdu). Enum id kept for persistence.
+    ROMAN_URDU("ur-Latn", "Roman English", "ROMAN ENGLISH", "roman-ur"),
+    HI_IN("hi-IN", "Hindi (India)", "HI", "hi");
+
+    companion object {
+        /** Exactly two user-facing modes: ENGLISH and ROMAN ENGLISH. */
+        val selectableModes: List<VoiceLanguage> = listOf(EN_US, ROMAN_URDU)
+
+        fun coerceToSelectable(language: VoiceLanguage): VoiceLanguage = when (language) {
+            EN_US -> EN_US
+            ROMAN_URDU, UR_PK, HI_IN, AUTO -> ROMAN_URDU
+        }
+    }
 }
 
 enum class AssistantStatus(val label: String) {
