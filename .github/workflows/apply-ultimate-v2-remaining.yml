@@ -1,1 +1,31 @@
-PLACEHOLDER
+name: Apply Ultimate V2 Remaining Patches
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - ".github/workflows/apply-ultimate-v2-remaining.yml"
+permissions:
+  contents: write
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: feat/ultimate-v2-phase1-2
+          fetch-depth: 0
+      - name: Run surgical Ultimate V2 patches
+        run: |
+          python3 -c "import base64,pathlib; pathlib.Path('/tmp/patch.py').write_bytes(base64.b64decode('$(cat /tmp/patch_b64.txt)'))"
+          python3 /tmp/patch.py
+      - name: Commit and push
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          if git diff --cached --quiet; then
+            echo "No changes"
+            exit 0
+          fi
+          git commit -m "Ultimate V2: Iron Man suite voice routing, capability injection, ENGLISH/ROMAN ENGLISH worker lock, X-ray visibility"
+          git push origin HEAD:feat/ultimate-v2-phase1-2
