@@ -91,6 +91,8 @@ sealed class ParsedCommand {
     data class ResearchCouncil(val query: String) : ParsedCommand()
     data class WhatIfAnalysis(val scenario: String) : ParsedCommand()
     data class OpenV3Module(val moduleKey: String) : ParsedCommand()
+    /** Iron Man Suite modules: RADAR, NAV, CCTV, AVATAR, CORE, GESTURE, AR_VISION, etc. */
+    data class OpenIronManModule(val moduleKey: String) : ParsedCommand()
     // YouTube Creator Command Center & official vidIQ MCP intents
     data class CreatorAction(val actionKey: String, val query: String) : ParsedCommand()
     data object StopSpeaking : ParsedCommand()
@@ -407,6 +409,10 @@ object NaturalCommandParser {
                 if (query.isNotBlank()) return ParsedCommand.SearchInCurrentApp(query)
             }
         // Stop speaking
+
+        // Iron Man Suite / internal modules (voice must never claim these are missing)
+        parseIronManSuiteIntent(text)?.let { return it }
+
         if (text in setOf("stop", "jarvis stop", "stop automation", "cancel mission", "stop speaking", "chup", "chup ho jao", "bas", "quiet", "silence", "ruko", "رک जाओ", "رک جاؤ", "रुको", "चुप")) {
             return ParsedCommand.StopSpeaking
         }
@@ -1096,6 +1102,33 @@ object NaturalCommandParser {
                 else -> "AUDIO_INTEL"
             }
             return ParsedCommand.OpenV3Module(key)
+        }
+        return null
+    }
+
+    
+    private fun parseIronManSuiteIntent(text: String): ParsedCommand? {
+        val t = text.lowercase()
+        if (matchesAny(t, listOf(
+                "iron man mode", "iron man suite", "ironman mode", "suite kholo", "suite open",
+                "hud on", "futuristic suite", "mission control kholo"
+            ))) {
+            return ParsedCommand.OpenIronManModule("CORE")
+        }
+        val pairs = listOf(
+            "RADAR" to listOf("radar dikhao", "radar kholo", "global radar", "map kholo", "globe dikhao", "satellite map", "radar on"),
+            "NAV" to listOf("live nav", "navigation kholo", "rasta batao", "navigate karo", "mujhe jana hai", "route dikhao", "live navigation"),
+            "CCTV" to listOf("live cctv", "cctv dikhao", "cctv kholo", "cameras dhoondo", "live cams", "surveillance cameras"),
+            "AVATAR" to listOf("avatar dikhao", "avatar kholo", "3d avatar", "jarvis avatar"),
+            "GESTURE" to listOf("gesture mode", "gest on", "gestures kholo", "isharon se control"),
+            "AR_VISION" to listOf("ar vision", "xray mode", "x-ray mode", "x ray mode", "xray dikhao", "hand vision", "vision mode kholo"),
+            "NEURAL" to listOf("neural brain", "brain module", "ai brain dikhao"),
+            "CORE" to listOf("core module", "3d core", "open core"),
+            "SURVEILLANCE" to listOf("surveillance module", "surveillance kholo"),
+            "PLACES" to listOf("places module", "places and route"),
+        )
+        for ((key, phrases) in pairs) {
+            if (matchesAny(t, phrases)) return ParsedCommand.OpenIronManModule(key)
         }
         return null
     }

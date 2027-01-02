@@ -119,8 +119,8 @@ fun HandVisionScreen() {
     // Tinted once here, then only drawn. Alpha is per pixel, so the background never shows.
     val xraySkull = remember(context) { runCatching { context.assets.open("xray_skull.png").use { BitmapFactory.decodeStream(it) } }.getOrNull()?.let { XrayTint.tint(it) } }
     val xrayHand = remember(context) { runCatching { context.assets.open("xray_hand.png").use { BitmapFactory.decodeStream(it) } }.getOrNull()?.let { XrayTint.tint(it) } }
-    val xrayGlowPaint = remember { AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG or AndroidPaint.FILTER_BITMAP_FLAG).apply { alpha = 96 } }
-    val xrayDetailPaint = remember { AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG or AndroidPaint.FILTER_BITMAP_FLAG).apply { alpha = 200 } }
+    val xrayGlowPaint = remember { AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG or AndroidPaint.FILTER_BITMAP_FLAG).apply { alpha = 130 } }
+    val xrayDetailPaint = remember { AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG or AndroidPaint.FILTER_BITMAP_FLAG).apply { alpha = 220 } }
     val globeWebView = remember(context) {
         WebView(context).apply {
             setBackgroundColor(android.graphics.Color.TRANSPARENT)

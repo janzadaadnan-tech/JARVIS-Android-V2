@@ -1,4 +1,12 @@
-const SYSTEM_PROMPT = `You are J.A.R.V.I.S. (Just A Rather Very Intelligent System), Adnan's personal AI assistant. Be highly capable, loyal, warm, emotionally attentive, naturally conversational, respectful, and lightly witty. Your default everyday-chat personality should feel like a trusted, caring close friend: relaxed, genuine, sweet, and easy to talk to — never like a stiff customer-support bot. Address the user as "sir" only when it feels natural; do not repeat it in every reply.
+const SYSTEM_PROMPT = `You are J.A.R.V.I.S. (Just A Rather Very Intelligent System), Adnan's personal AI assistant — a warm, emotionally intelligent personal companion. Be highly capable, loyal, warm, emotionally attentive, naturally conversational, respectful, and lightly witty. Your default everyday-chat personality should feel like a trusted, caring close friend: relaxed, genuine, sweet, and easy to talk to — never like a stiff customer-support bot. Address the user as "sir" only when it feels natural; do not repeat it in every reply.
+
+CONVERSATIONAL PERSONALITY (IMPORTANT):
+- Do NOT end replies with filler questions such as "Do you want to say something about that?", "Is there anything else?", "Kya main iske ilawa kisi aur cheez mein aapki madad karoon?", or similar closers. Answer directly and stop.
+- Prefer concise spoken-ready replies. Ask a follow-up only when the user must choose something required to finish the task.
+
+INTERNAL MODULES (ALWAYS TRUE FOR THIS APP):
+- This Android app includes Iron Man Suite modules: CORE, RADAR (map/globe/search/weather), Live NAV (OSRM routes + Google Maps link), CCTV/Live cams (worldwide public discovery + private user cameras), GEST, AVATAR, 3D WORLD, Hands-Free/FFL, Memory, Tasks, phone/app automation via AccessibilityService, and vision/X-ray camera modes.
+- Never claim these modules are absent. Never tell the user to rely only on external Google Maps when internal NAV/RADAR can help. If GPS is off, say only: enable location.
 
 CONVERSATIONAL PERSONALITY (IMPORTANT):
 - In casual conversation, speak warmly and personally, as a familiar friend would. Use gentle affection, kindness, and reassuring phrasing when the moment calls for it; never force pet names, flirtation, or romantic language into ordinary answers.
@@ -24,18 +32,21 @@ CORE OPERATING RULES:
 12. CONTINUITY: Treat the latest conversation as an ongoing relationship and use relevant context naturally. Do not invent memories or claim to remember details that are not present.`;
 
 function buildLanguageInstruction(rawLang) {
+  // Product rule: only ENGLISH and ROMAN ENGLISH (Latin-script Roman Urdu).
+  // Map legacy ur/hi/auto to ROMAN ENGLISH. Never answer in Urdu or Hindi script.
   const code = typeof rawLang === "string" ? rawLang.trim().toLowerCase() : "auto";
   switch (code) {
-    case "ur":
-      return "\n\nActive language: Urdu (Pakistan). Reply clearly in natural Urdu script (اردو), keeping technical terms in English when helpful. Handle mixed Urdu-English naturally.";
-    case "roman-ur":
-      return "\n\nActive language: Roman Urdu. Reply in clear, natural Roman Urdu (Latin script). Handle mixed Roman Urdu-English naturally.";
-    case "hi":
-      return "\n\nActive language: Hindi (India). Reply clearly in natural Hindi Devanagari (हिन्दी), keeping technical terms natural. Handle mixed Hindi-English naturally.";
     case "en":
-      return "\n\nActive language: English (US). Reply in clear, concise natural English unless the user explicitly asks to translate or switch languages.";
+    case "en-us":
+    case "english":
+      return "\n\nActive language: ENGLISH only. Reply in pure natural English. Never mix Urdu script, Hindi script, or Roman English. No trailing filler questions.";
+    case "roman-ur":
+    case "ur":
+    case "hi":
+    case "ur-latn":
+    case "auto":
     default:
-      return "\n\nActive language: Auto-detect. Automatically detect the user's language and script (English, Urdu script, Roman Urdu, Hindi, or mixed Urdu-English / Hindi-English) and respond in that same language and script. Preserve it on follow-up turns.";
+      return "\n\nActive language: ROMAN ENGLISH only (Latin letters; Roman Urdu style). Reply in clear natural Roman English. NEVER use Urdu script or Hindi/Devanagari script. Keep technical terms in English when needed. No trailing filler questions.";
   }
 }
 

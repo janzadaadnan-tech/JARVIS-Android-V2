@@ -1897,6 +1897,22 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                 openV3Studio(V3Module.WHAT_IF)
                 runWhatIfAnalysis(command.scenario)
             }
+            is ParsedCommand.OpenIronManModule -> {
+                val module = runCatching {
+                    com.jarvis.assistant.futuristic.FuturisticModule.valueOf(command.moduleKey)
+                }.getOrDefault(com.jarvis.assistant.futuristic.FuturisticModule.CORE)
+                openFuturisticSuite(module)
+                appendAssistantReply(
+                    when (module) {
+                        com.jarvis.assistant.futuristic.FuturisticModule.RADAR -> "Opening Global Radar."
+                        com.jarvis.assistant.futuristic.FuturisticModule.NAV -> "Opening Live Navigation."
+                        com.jarvis.assistant.futuristic.FuturisticModule.CCTV -> "Opening Live CCTV."
+                        com.jarvis.assistant.futuristic.FuturisticModule.AVATAR -> "Opening 3D Avatar."
+                        com.jarvis.assistant.futuristic.FuturisticModule.AR_VISION -> "Opening AR / X-ray vision."
+                        else -> "Opening ${module.label}."
+                    }
+                )
+            }
             is ParsedCommand.OpenV3Module -> {
                 val target = runCatching { V3Module.valueOf(command.moduleKey) }.getOrDefault(V3Module.TAKE_OVER)
                 openV3Studio(target)

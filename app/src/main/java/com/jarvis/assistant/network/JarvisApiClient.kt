@@ -1,6 +1,7 @@
 package com.jarvis.assistant.network
 
 import com.jarvis.assistant.config.JarvisConfig
+import com.jarvis.assistant.domain.JarvisCapabilityRegistry
 import com.jarvis.assistant.data.model.ChatMessage
 import com.jarvis.assistant.data.model.ChatRole
 import com.jarvis.assistant.diagnostics.DiagnosticsLog
@@ -808,8 +809,13 @@ class JarvisApiClient {
 
             return JSONObject().apply {
                 put("messages", messagesArray)
-                val safeContext = memoryContext?.trim()?.take(JarvisConfig.MAX_MEMORY_CONTEXT_LENGTH)
-                if (!safeContext.isNullOrEmpty()) {
+                val capabilityBlock = JarvisCapabilityRegistry.systemPromptManifest()
+                val mergedContext = listOfNotNull(
+                    capabilityBlock.take(900),
+                    memoryContext?.trim()?.takeIf { it.isNotEmpty() }
+                ).joinToString("\n\n")
+                val safeContext = mergedContext.take(JarvisConfig.MAX_MEMORY_CONTEXT_LENGTH)
+                if (safeContext.isNotEmpty()) {
                     put("memoryContext", safeContext)
                 }
                 val safeLang = language?.trim()?.lowercase()?.takeIf {
