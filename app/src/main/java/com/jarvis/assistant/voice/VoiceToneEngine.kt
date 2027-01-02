@@ -56,7 +56,7 @@ object VoiceToneEngine {
         """(?i)\b(congrats|congratulations|awesome|great|happy|welcome|hello|hi|salam|assalam|shukriya|thanks|thank you|zabardast|shabash|badhai|dhanyavad)\b|مبارک|شکریہ|سلام|बधाई|धन्यवाद|नमस्ते"""
     )
 
-    fun detectStyleForText(text: String, fallback: VoiceStyle = VoiceStyle.PROFESSIONAL): VoiceStyle {
+    fun detectStyleForText(text: String, fallback: VoiceStyle = VoiceStyle.FRIENDLY): VoiceStyle {
         val sample = text.trim()
         if (sample.isEmpty()) return fallback
         return when {

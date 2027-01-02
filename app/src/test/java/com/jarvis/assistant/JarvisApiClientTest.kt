@@ -186,4 +186,15 @@ class JarvisApiClientTest {
         assertEquals(429, sse429!!.status)
         assertTrue(JarvisApiClient.formatStreamError(sse429).contains("429"))
     }
+    @Test
+    fun `TTS defaults to friendly speaking style while keeping explicit styles`() {
+        val defaultPayload = JarvisApiClient.buildTtsPayload("Hello there", "ur")
+        assertNotNull(defaultPayload)
+        assertEquals("friendly", JSONObject(defaultPayload!!).getString("voiceStyle"))
+
+        val explicitPayload = JarvisApiClient.buildTtsPayload("Critical warning", "en", "serious")
+        assertNotNull(explicitPayload)
+        assertEquals("serious", JSONObject(explicitPayload!!).getString("voiceStyle"))
+    }
+
 }

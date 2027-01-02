@@ -164,9 +164,9 @@ class VoiceAssistantManager(
     private var preferFemaleVoice: Boolean = false
     private var speechRate: Float = 1.0f
     private var speechPitch: Float = 1.0f
-    private var activeVoiceStyle: VoiceStyle = VoiceStyle.PROFESSIONAL
+    private var activeVoiceStyle: VoiceStyle = VoiceStyle.FRIENDLY
     private var autoToneEnabled: Boolean = true
-    private var lastSpokenStyle: VoiceStyle = VoiceStyle.PROFESSIONAL
+    private var lastSpokenStyle: VoiceStyle = VoiceStyle.FRIENDLY
     private var activeTtsUtteranceId: String? = null
     private val activeTtsUtteranceIds = mutableSetOf<String>()
     private var lastTtsUtteranceId: String? = null
