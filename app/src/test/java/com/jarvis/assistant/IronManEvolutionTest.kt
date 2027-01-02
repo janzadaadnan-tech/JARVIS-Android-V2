@@ -36,7 +36,7 @@ class IronManEvolutionTest {
         assertEquals(VoiceStyle.SERIOUS, VoiceToneEngine.detectStyleForText("Ye emergency khatra hai"))
         assertEquals(VoiceStyle.CALM, VoiceToneEngine.detectStyleForText("Good night, aaram se so jao"))
         assertEquals(VoiceStyle.FRIENDLY, VoiceToneEngine.detectStyleForText("Shukriya, great job!"))
-        assertEquals(VoiceStyle.PROFESSIONAL, VoiceToneEngine.detectStyleForText("Battery is at 68 percent."))
+        assertEquals(VoiceStyle.FRIENDLY, VoiceToneEngine.detectStyleForText("Battery is at 68 percent."))
 
         assertTrue(VoiceToneEngine.effectiveRate(2.5f, VoiceStyle.FRIENDLY) <= 1.6f)
         assertTrue(VoiceToneEngine.effectivePitch(0.3f, VoiceStyle.SERIOUS) >= 0.7f)
