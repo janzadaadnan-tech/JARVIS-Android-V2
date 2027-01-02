@@ -63,9 +63,9 @@ enum class VoiceLanguage(
     val apiCode: String
 ) {
     AUTO("auto", "Auto Detect", "AUTO", "auto"),
-    EN_US("en-US", "English (US)", "EN", "en"),
+    EN_US("en-US", "English", "ENGLISH", "en"),
     UR_PK("ur-PK", "Urdu (Pakistan)", "UR", "ur"),
-    ROMAN_URDU("ur-Latn", "Roman Urdu", "ROM", "roman-ur"),
+    ROMAN_URDU("ur-Latn", "Roman English", "ROMAN ENGLISH", "roman-ur"),
     HI_IN("hi-IN", "Hindi (India)", "HI", "hi")
 }
 

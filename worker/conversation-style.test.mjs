@@ -34,8 +34,38 @@ test("normal chat uses warm close-friend personality without changing the chat p
     assert.match(sent.messages[0].content, /Notice the user's mood/i);
     assert.match(sent.messages[0].content, /Match the user's language and script naturally/i);
     assert.match(sent.messages[0].content, /without pretending to be human/i);
-    assert.match(sent.messages[0].content, /Active language: Roman Urdu/i);
+    assert.match(sent.messages[0].content, /ACTIVE LANGUAGE MODE: ROMAN ENGLISH/i);
   } finally {
     globalThis.fetch = originalFetch;
   }
+});
+
+test("English mode explicitly locks replies to English", async () => {
+  const originalFetch = globalThis.fetch;
+  let sent;
+  try {
+    globalThis.fetch = async (_url, options) => {
+      sent = JSON.parse(options.body);
+      return new Response(JSON.stringify({ choices: [{ message: { content: "I am here. Tell me what you need." } }] }), { status: 200, headers: { "Content-Type": "application/json" } });
+    };
+    const response = await worker.fetch(chatRequest({ messages: [{ role: "user", content: "Yaar meri baat suno." }], language: "en" }), { GROQ_API_KEY: "test" });
+    assert.equal(response.status, 200);
+    assert.match(sent.messages[0].content, /ACTIVE LANGUAGE MODE: ENGLISH \(STRICT\)/);
+    assert.match(sent.messages[0].content, /Never insert Urdu, Roman Urdu, Hindi/i);
+  } finally { globalThis.fetch = originalFetch; }
+});
+
+test("Roman English mode locks replies to Roman Urdu Latin script", async () => {
+  const originalFetch = globalThis.fetch;
+  let sent;
+  try {
+    globalThis.fetch = async (_url, options) => {
+      sent = JSON.parse(options.body);
+      return new Response(JSON.stringify({ choices: [{ message: { content: "Haan yaar, main sun raha hoon." } }] }), { status: 200, headers: { "Content-Type": "application/json" } });
+    };
+    const response = await worker.fetch(chatRequest({ messages: [{ role: "user", content: "Please meri help karo." }], language: "roman-ur" }), { GROQ_API_KEY: "test" });
+    assert.equal(response.status, 200);
+    assert.match(sent.messages[0].content, /ACTIVE LANGUAGE MODE: ROMAN ENGLISH \(STRICT\)/);
+    assert.match(sent.messages[0].content, /Never use Urdu\/Arabic script or Devanagari/i);
+  } finally { globalThis.fetch = originalFetch; }
 });
