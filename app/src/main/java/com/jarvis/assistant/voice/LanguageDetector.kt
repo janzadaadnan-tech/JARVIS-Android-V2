@@ -87,22 +87,21 @@ object LanguageDetector {
         inputText: String,
         previousDetected: VoiceLanguage? = null
     ): VoiceLanguage {
+        // Product rule: only ENGLISH and ROMAN ENGLISH (enum ROMAN_URDU) are active modes.
+        val mode = VoiceLanguage.coerceToSelectable(selected)
         val detected = detect(inputText)
-        return when (selected) {
-            VoiceLanguage.AUTO -> detected ?: previousDetected ?: VoiceLanguage.EN_US
-            else -> {
-                // If user explicitly chose Urdu/Hindi/Roman Urdu, preserve it even on short English follow-ups.
-                // Only switch if the user writes in a different non-Latin script explicitly.
-                if (detected == VoiceLanguage.HI_IN || detected == VoiceLanguage.UR_PK) {
-                    if (selected == VoiceLanguage.EN_US || selected == VoiceLanguage.ROMAN_URDU) {
-                        selected
-                    } else {
-                        detected
-                    }
-                } else {
-                    selected
+        return when (mode) {
+            VoiceLanguage.EN_US -> VoiceLanguage.EN_US
+            VoiceLanguage.ROMAN_URDU -> {
+                // Keep ROMAN ENGLISH mode even on short English follow-ups.
+                // Never emit Urdu/Hindi script modes from this resolver.
+                when (detected) {
+                    VoiceLanguage.EN_US -> previousDetected?.let { VoiceLanguage.coerceToSelectable(it) }
+                        ?: VoiceLanguage.ROMAN_URDU
+                    else -> VoiceLanguage.ROMAN_URDU
                 }
             }
+            else -> VoiceLanguage.ROMAN_URDU
         }
     }
 
