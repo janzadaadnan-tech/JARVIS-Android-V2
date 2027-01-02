@@ -4,6 +4,7 @@ import android.app.Activity
 import android.content.Intent
 import android.net.Uri
 import android.speech.RecognizerIntent
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.LinearEasing
@@ -30,6 +31,9 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -47,6 +51,8 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Cloud
 import androidx.compose.material.icons.rounded.Directions
 import androidx.compose.material.icons.rounded.Explore
+import androidx.compose.material.icons.rounded.Fullscreen
+import androidx.compose.material.icons.rounded.FullscreenExit
 import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.LocationOn
 import androidx.compose.material.icons.rounded.Map
@@ -93,6 +99,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.jarvis.assistant.config.JarvisConfig
+import com.jarvis.assistant.futuristic.cctv.CameraDirectory
+import com.jarvis.assistant.futuristic.cctv.CameraFeed
+import com.jarvis.assistant.futuristic.cctv.CameraPanel
+import com.jarvis.assistant.futuristic.cctv.LiveViewDialog
+import com.jarvis.assistant.futuristic.cctv.PrivateCameraStore
+import com.jarvis.assistant.futuristic.nav.RoutePanel
 import com.jarvis.assistant.futuristic.GlobalGeocodingClient.Companion.toOfflineRadarPlace
 import com.jarvis.assistant.network.IntelSource
 import com.jarvis.assistant.ui.theme.JarvisAmber
@@ -106,6 +118,8 @@ import com.jarvis.assistant.ui.theme.JarvisSurfaceElevated
 import com.jarvis.assistant.ui.theme.JarvisTextMuted
 import com.jarvis.assistant.ui.theme.JarvisTextPrimary
 import com.jarvis.assistant.ui.theme.JarvisTextSecondary
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -114,10 +128,13 @@ import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
 
+/** The same live map serves the RADAR, NAV and CCTV tabs; only the panel below it changes. */
+enum class RadarScreenMode { RADAR, NAV, CCTV }
+
 /**
  * Upgraded Global Radar (Iron Man Suite Module 2/12):
  * Real interactive MapLibre GL world map (OpenFreeMap Dark/Street, OpenTopoMap Terrain,
- * EOX Sentinel-2 Cloudless Satellite) with non-blocking cyan Tactical Radar HUD overlay,
+ * Esri World Imagery Satellite Hybrid) with non-blocking cyan Tactical Radar HUD overlay,
  * live forward & reverse geocoding, multilingual voice search, live Open-Meteo weather/timezone,
  * nearby POIs, regional news, and preserved offline globe fallback.
  */
@@ -130,7 +147,9 @@ fun GlobalRadarScreen(
     lastIntelFetchedAtMillis: Long?,
     onFetchWeather: (String) -> Unit,
     onFetchIntel: (String) -> Unit,
-    workerBaseUrl: String = JarvisConfig.DEFAULT_WORKER_URL
+    workerBaseUrl: String = JarvisConfig.DEFAULT_WORKER_URL,
+    mode: RadarScreenMode = RadarScreenMode.RADAR,
+    onOpenModule: (FuturisticModule) -> Unit = {}
 ) {
     val context = LocalContext.current
     val focusManager = LocalFocusManager.current
@@ -144,10 +163,8 @@ fun GlobalRadarScreen(
     var isSearching by remember { mutableStateOf(false) }
     var searchNote by remember { mutableStateOf<String?>(null) }
 
-    var selectedPlace by remember {
-        mutableStateOf(WorldCityCatalog.locations.first().toOfflineRadarPlace())
-    }
-    var mapLayer by remember { mutableStateOf(RadarMapLayer.TACTICAL_DARK) }
+    var selectedPlace by RadarSession::selectedPlace
+    var mapLayer by RadarSession::mapLayer
     var overlayMode by remember { mutableStateOf(RadarOverlayMode.TACTICAL_OVERLAY) }
     var useLegacyGlobeFallback by remember { mutableStateOf(false) }
     var legacyAutoSpin by remember { mutableStateOf(false) }
@@ -156,12 +173,20 @@ fun GlobalRadarScreen(
     var cameraTargetZoom by remember { mutableDoubleStateOf(5.2) }
     var zoomDeltaRequest by remember { mutableStateOf<Pair<Int, Double>?>(null) }
     var resetBearingRequestId by remember { mutableIntStateOf(0) }
-    var is3dTiltEnabled by remember { mutableStateOf(false) }
+    var is3dTiltEnabled by RadarSession::is3d
     var tiltToggleRequest by remember { mutableStateOf<Pair<Int, Double>?>(null) }
 
     var liveCameraLat by remember { mutableDoubleStateOf(selectedPlace.lat) }
     var liveCameraLon by remember { mutableDoubleStateOf(selectedPlace.lon) }
-    var liveCameraZoom by remember { mutableDoubleStateOf(4.2) }
+    var liveCameraZoom by remember { mutableDoubleStateOf(RadarSession.zoom) }
+    var isMapExpanded by remember { mutableStateOf(false) }
+    val cameraStore = remember { PrivateCameraStore(context) }
+    var cameras by remember { mutableStateOf<List<CameraFeed>>(emptyList()) }
+    var cameraNotes by remember { mutableStateOf<List<String>>(emptyList()) }
+    var isLoadingCameras by remember { mutableStateOf(false) }
+    var cameraRefresh by remember { mutableIntStateOf(0) }
+    var openCamera by remember { mutableStateOf<CameraFeed?>(null) }
+    var tapJob by remember { mutableStateOf<Job?>(null) }
     var liveCameraBearing by remember { mutableDoubleStateOf(0.0) }
 
     var isStyleLoading by remember { mutableStateOf(true) }
@@ -195,6 +220,9 @@ fun GlobalRadarScreen(
     }
 
     fun selectAndFlyTo(place: RadarPlace, zoom: Double) {
+        tapJob?.cancel()
+        isReverseGeocoding = false
+        liveMetrics = null
         selectedPlace = place
         cameraTargetZoom = zoom
         cameraRequestId++
@@ -213,19 +241,14 @@ fun GlobalRadarScreen(
         scope.launch {
             isSearching = true
             searchNote = null
-            val (results, err) = geocoder.searchPlaces(q, limit = 8)
+            val (results, err) = geocoder.searchNear(q, selectedPlace.lat, selectedPlace.lon, limit = 8)
             isSearching = false
             searchResults = results
             searchNote = err
             if (results.isNotEmpty()) {
                 val top = results.first()
-                val targetZoom = when {
-                    top.placeType?.contains("country", ignoreCase = true) == true -> 4.6
-                    top.placeType?.equals("PCLI", ignoreCase = true) == true -> 4.6
-                    top.placeType?.contains("landmark", ignoreCase = true) == true -> 14.0
-                    else -> 9.8
-                }
-                selectAndFlyTo(top, targetZoom)
+                useLegacyGlobeFallback = false
+                selectAndFlyTo(top, GlobalGeocodingClient.zoomForPlaceType(top.placeType))
             }
         }
     }
@@ -241,9 +264,13 @@ fun GlobalRadarScreen(
         )
         selectedPlace = provisional
         nearbyPois = emptyList()
-        scope.launch {
+        liveMetrics = null
+        tapJob?.cancel()
+        tapJob = scope.launch {
             isReverseGeocoding = true
-            val (resolved, err) = geocoder.reverseGeocode(lat, lon)
+            val (result, err) = geocoder.reverseGeocode(lat, lon)
+            // The pin stays exactly where it was tapped; only the name comes from the geocoder.
+            val resolved = result.copy(lat = lat, lon = lon)
             selectedPlace = resolved
             searchNote = err
             isReverseGeocoding = false
@@ -298,6 +325,35 @@ fun GlobalRadarScreen(
     LaunchedEffect(Unit) {
         loadLiveTelemetry(selectedPlace)
         providerStatus = geocoder.fetchWorkerRadarConfig(workerBaseUrl)
+    }
+
+    // Cameras around whatever point is selected, refreshed after the point settles.
+    LaunchedEffect(selectedPlace.lat, selectedPlace.lon, cameraRefresh) {
+        val lat = selectedPlace.lat
+        val lon = selectedPlace.lon
+        cameras = emptyList()
+        cameraNotes = emptyList()
+        isLoadingCameras = true
+        delay(700)
+        val mine = cameraStore.load().filter { it.distanceKm(lat, lon) <= CameraDirectory.RADIUS_M / 1000.0 }
+        cameras = mine
+        val found = CameraDirectory.findNear(lat, lon, cameraStore.windyKey)
+        cameras = mine + found.cameras
+        cameraNotes = found.notes
+        isLoadingCameras = false
+    }
+
+    // True while the map is being dragged away from the pin.
+    var userPanned by remember { mutableStateOf(false) }
+
+    BackHandler(enabled = isMapExpanded) { isMapExpanded = false }
+
+    openCamera?.let { camera ->
+        LiveViewDialog(
+            camera = camera,
+            distanceKm = camera.distanceKm(selectedPlace.lat, selectedPlace.lon),
+            onDismiss = { openCamera = null }
+        )
     }
 
     val openDirections: () -> Unit = {
@@ -383,11 +439,18 @@ fun GlobalRadarScreen(
                         liveCameraLat = lat
                         liveCameraLon = lon
                         liveCameraZoom = zoom
+                        RadarSession.zoom = zoom
                         liveCameraBearing = bearing
                     },
                     onStyleLoadingChanged = { loading -> isStyleLoading = loading },
                     onMapError = { err -> mapError = err },
-                    modifier = Modifier.fillMaxSize()
+                    modifier = Modifier.fillMaxSize(),
+                    cameras = cameras,
+                    onCameraTap = { id -> openCamera = cameras.firstOrNull { it.id == id } },
+                    routePoints = if (mode == RadarScreenMode.NAV) RadarSession.route?.points.orEmpty() else emptyList(),
+                    show3d = is3dTiltEnabled,
+                    initialZoom = RadarSession.zoom,
+                    onUserPanned = { userPanned = true }
                 )
             }
 
@@ -416,13 +479,14 @@ fun GlobalRadarScreen(
                         color = if (useLegacyGlobeFallback) JarvisAmber else JarvisCyan
                     )
                     Text(
-                        text = String.format(
-                            Locale.US,
-                            "%.2f°, %.2f°  Z%.1f",
-                            liveCameraLat,
-                            liveCameraLon,
-                            liveCameraZoom
-                        ),
+                        text = String.format(Locale.US, "PIN %.4f°, %.4f°", selectedPlace.lat, selectedPlace.lon),
+                        fontSize = 9.sp,
+                        fontFamily = FontFamily.Monospace,
+                        color = JarvisTextPrimary
+                    )
+                    Text(
+                        text = if (userPanned) String.format(Locale.US, "CENTER %.4f°, %.4f°  Z%.1f", liveCameraLat, liveCameraLon, liveCameraZoom)
+                        else String.format(Locale.US, "Z%.1f", liveCameraZoom),
                         fontSize = 9.sp,
                         fontFamily = FontFamily.Monospace,
                         color = JarvisTextSecondary
@@ -432,12 +496,18 @@ fun GlobalRadarScreen(
 
             // Right-edge compact map controls (all 48.dp touch targets)
             Column(
-                verticalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 modifier = Modifier
                     .align(Alignment.CenterEnd)
                     .padding(end = 8.dp)
             ) {
+                MapControlButton(
+                    icon = if (isMapExpanded) Icons.Rounded.FullscreenExit else Icons.Rounded.Fullscreen,
+                    contentDescription = if (isMapExpanded) "Collapse map" else "Fullscreen map",
+                    testTag = "radar_fullscreen_toggle",
+                    onClick = { isMapExpanded = !isMapExpanded }
+                )
                 if (!useLegacyGlobeFallback) {
                     MapControlButton(
                         icon = Icons.Rounded.Add,
@@ -462,7 +532,12 @@ fun GlobalRadarScreen(
                         testTag = "radar_tilt_toggle",
                         onClick = {
                             is3dTiltEnabled = !is3dTiltEnabled
-                            tiltToggleRequest = ((tiltToggleRequest?.first ?: 0) + 1) to if (is3dTiltEnabled) 45.0 else 0.0
+                            // Buildings only exist from street level, so 3D flies in close.
+                            if (is3dTiltEnabled && liveCameraZoom < 15.5) {
+                                selectAndFlyTo(selectedPlace, 16.5)
+                            } else {
+                                tiltToggleRequest = ((tiltToggleRequest?.first ?: 0) + 1) to if (is3dTiltEnabled) 55.0 else 0.0
+                            }
                         }
                     )
                     MapControlButton(
@@ -478,7 +553,10 @@ fun GlobalRadarScreen(
                         icon = Icons.Rounded.MyLocation,
                         contentDescription = "Recenter on selected place",
                         testTag = "radar_recenter",
-                        onClick = { selectAndFlyTo(selectedPlace, liveCameraZoom.coerceAtLeast(6.0)) }
+                        onClick = {
+                            userPanned = false
+                            selectAndFlyTo(selectedPlace, liveCameraZoom.coerceAtLeast(6.0))
+                        }
                     )
                 }
             }
@@ -549,83 +627,22 @@ fun GlobalRadarScreen(
             contentPadding = PaddingValues(bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            // Search bar with multilingual voice input
-            item {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    OutlinedTextField(
-                        value = searchQuery,
-                        onValueChange = {
-                            searchQuery = it
-                            if (it.isBlank()) {
-                                searchResults = WorldCityCatalog.locations.take(10).map { loc -> loc.toOfflineRadarPlace() }
-                                searchNote = null
-                            }
-                        },
-                        placeholder = {
-                            Text("Search country, city, landmark, address…", maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        },
-                        leadingIcon = {
-                            Icon(Icons.Rounded.Search, contentDescription = null, tint = JarvisCyan)
-                        },
-                        trailingIcon = {
-                            if (searchQuery.isNotEmpty()) {
-                                IconButton(onClick = {
-                                    searchQuery = ""
-                                    searchResults = WorldCityCatalog.locations.take(10).map { it.toOfflineRadarPlace() }
-                                    searchNote = null
-                                }) {
-                                    Icon(Icons.Rounded.Close, contentDescription = "Clear search", tint = JarvisTextMuted)
-                                }
-                            }
-                        },
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                        keyboardActions = KeyboardActions(onSearch = { runSearch(searchQuery) }),
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = JarvisCyan,
-                            unfocusedBorderColor = JarvisSurfaceBorder,
-                            focusedTextColor = JarvisTextPrimary,
-                            unfocusedTextColor = JarvisTextPrimary
-                        ),
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("radar_search_input")
+            if (mode == RadarScreenMode.NAV) {
+                item { RoutePanel() }
+            }
+            if (mode == RadarScreenMode.CCTV) {
+                item {
+                    CameraPanel(
+                        placeName = selectedPlace.primaryName,
+                        lat = selectedPlace.lat,
+                        lon = selectedPlace.lon,
+                        cameras = cameras,
+                        notes = cameraNotes,
+                        loading = isLoadingCameras,
+                        store = cameraStore,
+                        onOpen = { openCamera = it },
+                        onChanged = { cameraRefresh++ }
                     )
-                    Surface(
-                        color = JarvisCyan.copy(alpha = 0.18f),
-                        shape = RoundedCornerShape(14.dp),
-                        border = BorderStroke(1.dp, JarvisCyan.copy(alpha = 0.6f)),
-                        modifier = Modifier
-                            .size(52.dp)
-                            .clickable(onClick = { runSearch(searchQuery) })
-                            .testTag("radar_search_button")
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            if (isSearching) {
-                                CircularProgressIndicator(color = JarvisCyan, modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
-                            } else {
-                                Icon(Icons.Rounded.NearMe, contentDescription = "Search location", tint = JarvisCyan)
-                            }
-                        }
-                    }
-                    Surface(
-                        color = JarvisSurfaceElevated,
-                        shape = RoundedCornerShape(14.dp),
-                        border = BorderStroke(1.dp, JarvisSurfaceBorder),
-                        modifier = Modifier
-                            .size(52.dp)
-                            .clickable(onClick = startVoiceSearch)
-                            .testTag("radar_voice_search_button")
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(Icons.Rounded.Mic, contentDescription = "Voice search location", tint = JarvisEmerald)
-                        }
-                    }
                 }
             }
 
@@ -653,7 +670,7 @@ fun GlobalRadarScreen(
                             modifier = Modifier
                                 .clickable {
                                     useLegacyGlobeFallback = false
-                                    selectAndFlyTo(place, if (place.country == place.primaryName) 4.6 else 9.8)
+                                    selectAndFlyTo(place, GlobalGeocodingClient.zoomForPlaceType(place.placeType))
                                 }
                                 .testTag("radar_place_chip")
                         ) {
@@ -732,6 +749,15 @@ fun GlobalRadarScreen(
                             fontSize = 11.sp,
                             fontFamily = FontFamily.Monospace,
                             color = JarvisTextMuted
+                        )
+
+                        Text(
+                            text = if (isLoadingCameras) "CCTV: dhoondh raha hoon…" else "CCTV nearby: ${cameras.size} — list dekhne ke liye tap karein",
+                            fontSize = 11.sp,
+                            color = JarvisAmber,
+                            modifier = Modifier
+                                .clickable { onOpenModule(FuturisticModule.CCTV) }
+                                .padding(vertical = 4.dp)
                         )
 
                         // Real Weather, Timezone & Elevation Metrics
@@ -1000,7 +1026,7 @@ fun GlobalRadarScreen(
                             text = if (providerStatus.paidHighResSatelliteConfigured || providerStatus.paid3dTerrainConfigured) {
                                 "Optional Worker high-res imagery/3D key detected. Free public layers remain active by default."
                             } else {
-                                "Built-in maps use free OpenFreeMap, OpenTopoMap & EOX Sentinel-2 Satellite (no API key required). Sub-meter commercial satellite / photorealistic 3D tiles require configuring an external provider API key."
+                                "Built-in maps use free OpenFreeMap, OpenTopoMap & Esri World Imagery (no API key required). 3D view shows OpenStreetMap building shapes; photorealistic 3D tiles need a paid provider key."
                             },
                             fontSize = 10.sp,
                             color = JarvisTextMuted
@@ -1018,28 +1044,36 @@ fun GlobalRadarScreen(
             .testTag("global_radar_screen")
     ) {
         // Header + Real Map / Tactical HUD Overlay Toggle
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Text(
+                text = "GLOBAL EARTH RADAR",
+                style = MaterialTheme.typography.titleSmall,
+                color = JarvisCyan,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1
+            )
+            Text(
+                text = "${selectedPlace.primaryName} • Tap anywhere to inspect",
+                style = MaterialTheme.typography.labelSmall,
+                color = JarvisTextSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        Spacer(Modifier.height(4.dp))
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
+            horizontalArrangement = Arrangement.End,
             modifier = Modifier.fillMaxWidth()
         ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = "GLOBAL EARTH RADAR",
-                    style = MaterialTheme.typography.titleSmall,
-                    color = JarvisCyan,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1
-                )
-                Text(
-                    text = "${selectedPlace.primaryName} • Tap anywhere to inspect",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = JarvisTextSecondary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+            HeaderButton("ROUTE / NAV", mode == RadarScreenMode.NAV, "radar_route_nav_button") {
+                onOpenModule(FuturisticModule.NAV)
             }
-            Spacer(Modifier.width(8.dp))
+            Spacer(Modifier.width(6.dp))
+            HeaderButton("LIVE CAMS", mode == RadarScreenMode.CCTV, "radar_live_cams_button") {
+                onOpenModule(FuturisticModule.CCTV)
+            }
+            Spacer(Modifier.width(6.dp))
             Surface(
                 color = if (overlayMode == RadarOverlayMode.TACTICAL_OVERLAY) JarvisCyan.copy(alpha = 0.2f) else JarvisSurfaceElevated,
                 shape = RoundedCornerShape(10.dp),
@@ -1131,17 +1165,46 @@ fun GlobalRadarScreen(
 
         Spacer(Modifier.height(8.dp))
 
+        // Global search stays above the map.
+        OutlinedTextField(
+            value = searchQuery,
+            onValueChange = { searchQuery = it },
+            placeholder = { Text("Country, city, market…", maxLines = 1) },
+            leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, tint = JarvisCyan) },
+            trailingIcon = {
+                IconButton(onClick = startVoiceSearch) {
+                    Icon(Icons.Rounded.Mic, contentDescription = "Voice search location", tint = JarvisEmerald)
+                }
+            },
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+            keyboardActions = KeyboardActions(onSearch = { userPanned = false; runSearch(searchQuery) }),
+            colors = OutlinedTextFieldDefaults.colors(
+                focusedBorderColor = JarvisCyan,
+                unfocusedBorderColor = JarvisSurfaceBorder,
+                focusedTextColor = JarvisTextPrimary,
+                unfocusedTextColor = JarvisTextPrimary
+            ),
+            shape = RoundedCornerShape(14.dp),
+            modifier = Modifier.fillMaxWidth().testTag("radar_search_input")
+        )
+        Spacer(Modifier.height(6.dp))
+
+        val keyboardOpen = WindowInsets.ime.getBottom(LocalDensity.current) > 0
+
         // Responsive Portrait vs Landscape Split
         BoxWithConstraints(modifier = Modifier.weight(1f).fillMaxWidth()) {
             val isWide = maxWidth >= 680.dp
             val availableHeight = maxHeight
+            // While typing in the NAV or CCTV panel the map shrinks so the field stays visible.
+            val typingInPanel = keyboardOpen && mode != RadarScreenMode.RADAR
             if (isWide) {
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                     modifier = Modifier.fillMaxSize()
                 ) {
                     mapCardContent(Modifier.weight(0.58f).fillMaxHeight())
-                    controlsAndIntelPanel(Modifier.weight(0.42f).fillMaxHeight())
+                    if (!isMapExpanded) controlsAndIntelPanel(Modifier.weight(0.42f).fillMaxHeight())
                 }
             } else {
                 Column(
@@ -1151,16 +1214,43 @@ fun GlobalRadarScreen(
                     mapCardContent(
                         Modifier
                             .fillMaxWidth()
-                            .height((availableHeight * 0.48f).coerceIn(220.dp, 360.dp))
+                            .height(
+                                when {
+                                    isMapExpanded -> availableHeight
+                                    typingInPanel -> 90.dp
+                                    else -> (availableHeight * 0.58f).coerceIn(270.dp, 460.dp)
+                                }
+                            )
                     )
-                    controlsAndIntelPanel(
-                        Modifier
-                            .fillMaxWidth()
-                            .weight(1f)
-                    )
+                    if (!isMapExpanded) {
+                        controlsAndIntelPanel(
+                            Modifier
+                                .fillMaxWidth()
+                                .weight(1f)
+                        )
+                    }
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun HeaderButton(label: String, active: Boolean, tag: String, onClick: () -> Unit) {
+    Surface(
+        color = if (active) JarvisCyan.copy(alpha = 0.22f) else JarvisSurfaceElevated,
+        shape = RoundedCornerShape(10.dp),
+        border = BorderStroke(1.dp, if (active) JarvisCyan else JarvisSurfaceBorder),
+        modifier = Modifier.clickable(onClick = onClick).testTag(tag)
+    ) {
+        Text(
+            label,
+            fontSize = 9.sp,
+            fontWeight = FontWeight.Bold,
+            color = JarvisCyan,
+            maxLines = 1,
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 12.dp)
+        )
     }
 }
 
@@ -1177,7 +1267,7 @@ private fun MapControlButton(
         shape = CircleShape,
         border = BorderStroke(1.dp, if (active) JarvisCyan else JarvisCyan.copy(alpha = 0.42f)),
         modifier = Modifier
-            .size(48.dp)
+            .size(40.dp)
             .clickable(onClick = onClick)
             .testTag(testTag)
     ) {

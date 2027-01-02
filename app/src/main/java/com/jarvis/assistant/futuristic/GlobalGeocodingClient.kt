@@ -88,6 +88,30 @@ class GlobalGeocodingClient {
             emptyList<RadarPlace>() to (lastError ?: "No matching locations found for \"$trimmed\".")
         }
 
+    /**
+     * Forward search biased to [biasLat]/[biasLon], so local names (markets, neighbourhoods)
+     * resolve near the user. Falls back to [searchPlaces] when Nominatim has nothing.
+     */
+    suspend fun searchNear(query: String, biasLat: Double, biasLon: Double, limit: Int = 8): Pair<List<RadarPlace>, String?> =
+        withContext(Dispatchers.IO) {
+            val trimmed = query.trim()
+            val found = if (trimmed.isEmpty()) emptyList() else runCatching {
+                nominatimMutex.withLock {
+                    val waitMs = 1_100L - (System.currentTimeMillis() - lastNominatimCallMs)
+                    if (waitMs > 0L) kotlinx.coroutines.delay(waitMs)
+                    lastNominatimCallMs = System.currentTimeMillis()
+                    val url = String.format(
+                        Locale.US,
+                        "https://nominatim.openstreetmap.org/search?format=jsonv2&addressdetails=1&accept-language=en&limit=%d&viewbox=%.4f,%.4f,%.4f,%.4f&q=%s",
+                        limit, biasLon - 1.0, biasLat + 1.0, biasLon + 1.0, biasLat - 1.0,
+                        URLEncoder.encode(trimmed, "UTF-8")
+                    )
+                    orderForBias(parseNominatimSearchResponse(httpGet(url)), biasLat, biasLon)
+                }
+            }.getOrDefault(emptyList())
+            if (found.isNotEmpty()) found to null else searchPlaces(trimmed, limit)
+        }
+
     suspend fun reverseGeocode(lat: Double, lon: Double): Pair<RadarPlace, String?> =
         withContext(Dispatchers.IO) {
             val cacheKey = String.format(Locale.US, "%.3f,%.3f", lat, lon)
@@ -112,7 +136,7 @@ class GlobalGeocodingClient {
                     lastNominatimCallMs = System.currentTimeMillis()
                     val url = String.format(
                         Locale.US,
-                        "https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=%.6f&lon=%.6f&zoom=14&addressdetails=1&accept-language=en",
+                        "https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=%.6f&lon=%.6f&zoom=17&addressdetails=1&accept-language=en",
                         lat, lon
                     )
                     parseNominatimReverseResponse(httpGet(url), lat, lon)
@@ -290,6 +314,48 @@ class GlobalGeocodingClient {
                 }
                 .sortedBy { it.distanceKm }
                 .take(6)
+        }
+
+        fun parseNominatimSearchResponse(rawJson: String): List<RadarPlace> {
+            val results = org.json.JSONArray(rawJson)
+            return (0 until results.length()).mapNotNull { i ->
+                val obj = results.optJSONObject(i) ?: return@mapNotNull null
+                val lat = obj.optDouble("lat", Double.NaN)
+                val lon = obj.optDouble("lon", Double.NaN)
+                if (lat.isNaN() || lon.isNaN()) return@mapNotNull null
+                val display = obj.optString("display_name")
+                val primary = obj.optString("name").ifBlank { display.substringBefore(',') }.trim()
+                if (primary.isEmpty()) return@mapNotNull null
+                val address = obj.optJSONObject("address")
+                RadarPlace(
+                    displayName = display.ifBlank { primary },
+                    primaryName = primary,
+                    country = address?.optString("country")?.takeIf { it.isNotBlank() },
+                    region = address?.optString("state")?.takeIf { it.isNotBlank() },
+                    lat = lat,
+                    lon = lon,
+                    placeType = obj.optString("addresstype").ifBlank { obj.optString("type") }.takeIf { it.isNotBlank() },
+                    sourceLabel = "OpenStreetMap Nominatim (Live)",
+                    isLiveVerified = true
+                )
+            }
+        }
+
+        /** Countries, states and cities keep the provider's ranking; local places are ordered by distance. */
+        fun orderForBias(places: List<RadarPlace>, lat: Double, lon: Double): List<RadarPlace> =
+            if (places.firstOrNull()?.placeType?.lowercase() in setOf("country", "state", "city")) places
+            else places.sortedBy { haversineKm(lat, lon, it.lat, it.lon) }
+
+        /** Camera zoom for a search result: country ~5, city ~12, market or street ~17. */
+        fun zoomForPlaceType(placeType: String?): Double {
+            val type = placeType?.lowercase().orEmpty()
+            return when {
+                type == "country" || type.startsWith("pcl") -> 5.0
+                type == "state" || type == "region" || type == "province" || type == "adm1" -> 7.0
+                type in setOf("city", "town", "county", "district", "municipality") || type.startsWith("ppl") -> 12.0
+                type in setOf("village", "suburb", "neighbourhood", "quarter", "city_district") -> 14.5
+                else -> 17.0
+            }
         }
 
         fun parseNominatimReverseResponse(rawJson: String, fallbackLat: Double, fallbackLon: Double): RadarPlace {

@@ -74,6 +74,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.jarvis.assistant.data.model.JarvisTab
 import com.jarvis.assistant.futuristic.FuturisticHubSheet
+import com.jarvis.assistant.futuristic.FuturisticModule
+import com.jarvis.assistant.futuristic.RadarSession
 import com.jarvis.assistant.v3.V3StudioSheet
 import com.jarvis.assistant.ui.components.FemaleAvatarVisualizer
 import com.jarvis.assistant.ui.components.VoiceWaveformVisualizer
@@ -519,6 +521,12 @@ private fun JarvisRootApp(
                         onOpenTab = vm::selectTab,
                         onOpenCommandCenter = vm::openCommandCenter,
                         onOpenFuturisticSuite = { vm.openFuturisticSuite() },
+                        onOpenLiveNav = { vm.openFuturisticSuite(FuturisticModule.NAV) },
+                        onOpenLiveCctv = {
+                            RadarSession.is3d = true
+                            RadarSession.zoom = maxOf(RadarSession.zoom, 15.8)
+                            vm.openFuturisticSuite(FuturisticModule.CCTV)
+                        },
                         onOpenV3Studio = { vm.openV3Studio() },
                         onOpenCreatorCenter = vm::openCreatorCenter,
                         onOpenEditor = { editorRoute = it },

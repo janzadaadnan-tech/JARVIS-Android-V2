@@ -28,9 +28,9 @@ enum class RadarMapLayer(
         attribution = "Map data: © OpenStreetMap contributors, SRTM | Style: © OpenTopoMap (CC-BY-SA)"
     ),
     SATELLITE(
-        label = "Satellite (EOX Sentinel-2)",
+        label = "Satellite Hybrid (Esri World Imagery)",
         shortLabel = "Satellite",
-        attribution = "Sentinel-2 cloudless by EOX (Contains modified Copernicus Sentinel data)"
+        attribution = "Imagery © Esri, Maxar, Earthstar Geographics and the GIS User Community"
     )
 }
 
@@ -117,8 +117,10 @@ object RadarMapStyles {
     const val OPENFREEMAP_DARK_STYLE_URL = "https://tiles.openfreemap.org/styles/dark"
     const val OPENFREEMAP_LIBERTY_STYLE_URL = "https://tiles.openfreemap.org/styles/liberty"
     const val OPENTOPOMAP_TILE_TEMPLATE = "https://tile.opentopomap.org/{z}/{x}/{y}.png"
-    const val EOX_SENTINEL2_TILE_TEMPLATE =
-        "https://tiles.maps.eox.at/wmts/1.0.0/s2cloudless-2025_3857/default/g/{z}/{y}/{x}.jpg"
+    private const val ESRI = "https://server.arcgisonline.com/ArcGIS/rest/services"
+    const val ESRI_IMAGERY_TILE_TEMPLATE = "$ESRI/World_Imagery/MapServer/tile/{z}/{y}/{x}"
+    const val ESRI_ROADS_TILE_TEMPLATE = "$ESRI/Reference/World_Transportation/MapServer/tile/{z}/{y}/{x}"
+    const val ESRI_LABELS_TILE_TEMPLATE = "$ESRI/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}"
 
     /**
      * Style reference passed to `MapLibreMap.setStyle(...)`:
@@ -138,11 +140,15 @@ object RadarMapStyles {
             backgroundHex = "#0B1926"
         )
         RadarMapLayer.SATELLITE -> buildRasterStyleJson(
-            name = "JARVIS Sentinel-2 Satellite",
-            tileUrl = EOX_SENTINEL2_TILE_TEMPLATE,
+            name = "JARVIS Satellite Hybrid",
+            tileUrl = ESRI_IMAGERY_TILE_TEMPLATE,
             attribution = layer.attribution,
-            maxZoom = 15,
-            backgroundHex = "#030B14"
+            // Deeper Esri levels are missing in many places; the map over-zooms this level instead.
+            maxZoom = 18,
+            backgroundHex = "#030B14",
+            // 128 makes MapLibre fetch one level deeper, which keeps imagery sharp on dense phone screens.
+            tileSize = 128,
+            overlayTiles = listOf(ESRI_ROADS_TILE_TEMPLATE, ESRI_LABELS_TILE_TEMPLATE)
         )
     }
 
@@ -151,11 +157,19 @@ object RadarMapStyles {
         tileUrl: String,
         attribution: String,
         maxZoom: Int,
-        backgroundHex: String
+        backgroundHex: String,
+        tileSize: Int = 256,
+        overlayTiles: List<String> = emptyList()
     ): String {
         val escapedName = name.replace("\"", "\\\"")
         val escapedTile = tileUrl.replace("\"", "\\\"")
         val escapedAttr = attribution.replace("\"", "\\\"")
+        val overlaySources = overlayTiles.mapIndexed { i, url ->
+            """, "jarvis-overlay-$i": { "type": "raster", "tiles": ["$url"], "tileSize": 256, "maxzoom": $maxZoom }"""
+        }.joinToString("")
+        val overlayLayers = List(overlayTiles.size) { i ->
+            """, { "id": "jarvis-overlay-layer-$i", "type": "raster", "source": "jarvis-overlay-$i", "paint": { "raster-fade-duration": 150 } }"""
+        }.joinToString("")
         return """
             {
               "version": 8,
@@ -164,11 +178,11 @@ object RadarMapStyles {
                 "jarvis-raster": {
                   "type": "raster",
                   "tiles": ["$escapedTile"],
-                  "tileSize": 256,
+                  "tileSize": $tileSize,
                   "minzoom": 0,
                   "maxzoom": $maxZoom,
                   "attribution": "$escapedAttr"
-                }
+                }$overlaySources
               },
               "layers": [
                 {
@@ -180,8 +194,8 @@ object RadarMapStyles {
                   "id": "jarvis-raster-layer",
                   "type": "raster",
                   "source": "jarvis-raster",
-                  "paint": { "raster-fade-duration": 250 }
-                }
+                  "paint": { "raster-fade-duration": 150 }
+                }$overlayLayers
               ]
             }
         """.trimIndent()

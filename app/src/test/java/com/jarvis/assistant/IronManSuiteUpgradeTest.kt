@@ -32,10 +32,10 @@ class IronManSuiteUpgradeTest {
 
     @Test
     fun allFifteenFuturisticModulesAndNeuralStagesAreDefined() {
-        // 12 original modules + FRIDAY (13), SURVEILLANCE (14), PLACES (15).
-        assertEquals(15, FuturisticModule.entries.size)
+        // 12 original modules, NAV and CCTV on the top bar, then FRIDAY, SURVEILLANCE, PLACES.
+        assertEquals(17, FuturisticModule.entries.size)
         val nums = FuturisticModule.entries.map { it.featureNumber }.toSet()
-        assertEquals((1..15).toSet(), nums)
+        assertEquals((1..17).toSet(), nums)
         assertTrue(FuturisticModule.entries.contains(FuturisticModule.FRIDAY))
         assertTrue(FuturisticModule.entries.contains(FuturisticModule.SURVEILLANCE))
         assertTrue(FuturisticModule.entries.contains(FuturisticModule.PLACES))

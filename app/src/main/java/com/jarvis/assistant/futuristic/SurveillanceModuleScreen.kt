@@ -45,7 +45,7 @@ import java.util.Locale
  *
  * - Runs only while this screen is open, and stops when it is left.
  * - No live video preview and no recording. Frames are analysed on-device and not saved or uploaded.
- * - RTSP / IP cameras are not available in this build (media library not added yet).
+ * - RTSP / IP cameras live in the CCTV tab.
  */
 @Composable
 fun SurveillanceModuleScreen(modifier: Modifier = Modifier) {
@@ -126,7 +126,7 @@ fun SurveillanceModuleScreen(modifier: Modifier = Modifier) {
             Text(text = "Camera permission denied. Motion detection stays off.", color = JarvisRose, fontSize = 12.sp)
         }
 
-        Text(text = "RTSP / IP cameras: not available in this build.", color = JarvisTextSecondary, fontSize = 12.sp)
+        Text(text = "RTSP / IP cameras: CCTV tab mein add karein.", color = JarvisTextSecondary, fontSize = 12.sp)
 
         Text(text = "Motion history", color = JarvisCyan, fontSize = 14.sp)
         if (events.isEmpty()) {

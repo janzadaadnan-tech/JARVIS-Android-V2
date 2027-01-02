@@ -242,7 +242,13 @@ fun FuturisticHubSheet(
                         onSelectDetail = onSelectDetail
                     )
 
-                    FuturisticModule.RADAR -> GlobalRadarScreen(
+                    FuturisticModule.RADAR, FuturisticModule.NAV, FuturisticModule.CCTV -> GlobalRadarScreen(
+                        mode = when (activeModule) {
+                            FuturisticModule.NAV -> RadarScreenMode.NAV
+                            FuturisticModule.CCTV -> RadarScreenMode.CCTV
+                            else -> RadarScreenMode.RADAR
+                        },
+                        onOpenModule = onSelectModule,
                         isLoadingIntel = isLoadingIntel,
                         lastIntelSummary = lastIntelSummary,
                         lastIntelSources = lastIntelSources,

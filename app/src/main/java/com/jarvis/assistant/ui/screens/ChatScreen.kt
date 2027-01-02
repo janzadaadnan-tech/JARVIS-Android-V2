@@ -112,6 +112,7 @@ import com.jarvis.assistant.ui.components.VoiceStyleBadge
 import com.jarvis.assistant.ui.components.VoiceWaveformVisualizer
 import com.jarvis.assistant.ui.components.rememberLiveClockText
 import com.jarvis.assistant.ui.theme.JarvisAmber
+import com.jarvis.assistant.ui.theme.JarvisCyan
 import com.jarvis.assistant.ui.theme.JarvisEmerald
 import com.jarvis.assistant.ui.theme.JarvisRose
 import com.jarvis.assistant.ui.theme.LocalJarvisHudStyle
@@ -143,6 +144,8 @@ fun ChatScreen(
     onOpenTab: (JarvisTab) -> Unit = {},
     onOpenCommandCenter: (CommandCenterSection) -> Unit = {},
     onOpenFuturisticSuite: () -> Unit = {},
+    onOpenLiveNav: () -> Unit = {},
+    onOpenLiveCctv: () -> Unit = {},
     onOpenV3Studio: () -> Unit = {},
     onOpenCreatorCenter: () -> Unit = {},
     onOpenEditor: (String) -> Unit = {},
@@ -297,6 +300,27 @@ fun ChatScreen(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
+                listOf(
+                    Triple("LIVE NAV", "open_live_nav_button", onOpenLiveNav),
+                    Triple("LIVE CCTV / 3D WORLD CAMS", "open_live_cctv_button", onOpenLiveCctv)
+                ).forEach { (label, tag, onOpen) ->
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = JarvisCyan.copy(alpha = 0.16f),
+                        border = BorderStroke(1.dp, JarvisCyan.copy(alpha = 0.72f)),
+                        modifier = Modifier.clickable(onClick = onOpen).testTag(tag)
+                    ) {
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = JarvisCyan,
+                            maxLines = 1,
+                            softWrap = false,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 14.dp)
+                        )
+                    }
+                }
                 Surface(
                     shape = RoundedCornerShape(10.dp),
                     color = JarvisRose.copy(alpha = 0.16f),

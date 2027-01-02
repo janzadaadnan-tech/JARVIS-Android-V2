@@ -15,19 +15,21 @@ import java.util.UUID
 enum class FuturisticModule(val label: String, val shortTitle: String, val featureNumber: Int) {
     CORE("3D Core", "CORE", 1),
     RADAR("Global Radar", "RADAR", 2),
-    GESTURE("Gestures", "GEST", 3),
-    AVATAR("3D Avatar", "AVATAR", 4),
-    MISSION_ROOM("Mission Room", "CMD", 5),
-    VISUALIZER("Visualizer", "WAVE", 6),
-    SCANNER("3D Scanner", "SCAN", 7),
-    DIAGNOSTICS("Diagnostics", "DIAG", 8),
-    NEURAL("Neural Brain", "BRAIN", 9),
-    INVENTION("Invention Lab", "LAB", 10),
-    AR_VISION("AR Vision", "AR", 11),
-    ALERTS("Alerts", "ALERT", 12),
-    FRIDAY("FRIDAY", "FRIDAY", 13),
-    SURVEILLANCE("Surveillance", "CAM", 14),
-    PLACES("Places & Route", "PLACE", 15)
+    NAV("Live Navigation", "NAV", 3),
+    CCTV("Live CCTV", "CCTV", 4),
+    GESTURE("Gestures", "GEST", 5),
+    AVATAR("3D Avatar", "AVATAR", 6),
+    MISSION_ROOM("Mission Room", "CMD", 7),
+    VISUALIZER("Visualizer", "WAVE", 8),
+    SCANNER("3D Scanner", "SCAN", 9),
+    DIAGNOSTICS("Diagnostics", "DIAG", 10),
+    NEURAL("Neural Brain", "BRAIN", 11),
+    INVENTION("Invention Lab", "LAB", 12),
+    AR_VISION("AR Vision", "AR", 13),
+    ALERTS("Alerts", "ALERT", 14),
+    FRIDAY("FRIDAY", "FRIDAY", 15),
+    SURVEILLANCE("Surveillance", "CAM", 16),
+    PLACES("Places & Route", "PLACE", 17)
 }
 
 /**
