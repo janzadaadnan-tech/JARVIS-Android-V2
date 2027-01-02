@@ -393,7 +393,10 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     private fun loadInitialState() {
-        val settings = runCatching { repo.loadSettings() }.getOrElse { AppSettings() }
+        val loadedSettings = runCatching { repo.loadSettings() }.getOrElse { AppSettings() }
+        val settings = loadedSettings.copy(
+            voiceLanguage = if (loadedSettings.voiceLanguage == VoiceLanguage.ROMAN_URDU) VoiceLanguage.ROMAN_URDU else VoiceLanguage.EN_US
+        )
         runCatching {
             voiceManager.configureVoice(
                 language = settings.voiceLanguage,
@@ -2606,6 +2609,8 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         val lang = _uiState.value.settings.voiceLanguage
         val sample = when (lang) {
             VoiceLanguage.AUTO -> "JARVIS voice system is online and ready."
+            VoiceLanguage.UR_PK -> "JARVIS voice system is online and ready."
+            VoiceLanguage.HI_IN -> "JARVIS voice system is online and ready."
             VoiceLanguage.EN_US -> "JARVIS voice system is online and ready."
             VoiceLanguage.ROMAN_URDU -> "Assalam-o-Alaikum. JARVIS aap ki madad ke liye tayyar hai."
         }
