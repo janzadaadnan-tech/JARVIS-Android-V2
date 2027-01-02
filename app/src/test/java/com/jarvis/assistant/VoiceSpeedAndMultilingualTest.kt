@@ -8,6 +8,8 @@ import com.jarvis.assistant.data.model.VoiceLanguage
 import com.jarvis.assistant.network.JarvisApiClient
 import com.jarvis.assistant.voice.LanguageDetector
 import com.jarvis.assistant.voice.VoiceAssistantManager
+import com.jarvis.assistant.voice.VoiceToneEngine
+import com.jarvis.assistant.voice.VoiceStyle
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -159,4 +161,11 @@ class VoiceSpeedAndMultilingualTest {
         assertFalse(manager.isDynamicTtsCoolingDown())
         manager.destroy()
     }
+    @Test
+    fun `ordinary conversation defaults to friendly voice tone while urgent and calm cues remain distinct`() {
+        assertEquals(VoiceStyle.FRIENDLY, VoiceToneEngine.detectStyleForText("I wanted to tell you something"))
+        assertEquals(VoiceStyle.SERIOUS, VoiceToneEngine.detectStyleForText("There is an emergency"))
+        assertEquals(VoiceStyle.CALM, VoiceToneEngine.detectStyleForText("Please help me relax"))
+    }
+
 }

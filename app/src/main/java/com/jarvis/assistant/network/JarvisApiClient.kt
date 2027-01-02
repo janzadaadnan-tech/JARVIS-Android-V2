@@ -368,7 +368,7 @@ class JarvisApiClient {
         workerBaseUrl: String,
         text: String,
         languageCode: String,
-        voiceStyle: String = "professional"
+        voiceStyle: String = "friendly"
     ): TtsResult = withContext(Dispatchers.IO) {
         val safeBase = JarvisConfig.normalizeHttpsUrl(workerBaseUrl)
             ?.let { JarvisConfig.resolveWorkerUrl(it) }
@@ -830,14 +830,14 @@ class JarvisApiClient {
         internal fun buildTtsPayload(
             text: String,
             languageCode: String,
-            voiceStyle: String = "professional"
+            voiceStyle: String = "friendly"
         ): String? {
             val clean = text.trim().take(JarvisConfig.MAX_TTS_TEXT_LENGTH)
             if (clean.isEmpty()) return null
             val shortLang = languageCode.trim().take(2).lowercase()
             val normalizedStyle = voiceStyle.trim().lowercase()
                 .takeIf { it in setOf("calm", "friendly", "professional", "serious") }
-                ?: "professional"
+                ?: "friendly"
             return JSONObject().apply {
                 put("text", clean)
                 if (shortLang in setOf("en", "ur", "hi")) {

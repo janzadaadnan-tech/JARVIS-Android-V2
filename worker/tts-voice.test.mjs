@@ -51,6 +51,7 @@ test("POST /tts defaults strictly to Adam voice ID when ELEVENLABS_VOICE_ID is u
         `Expected Adam voice URL, got: ${calls[0].url}`
       );
       assert.equal(calls[0].init.headers["xi-api-key"], FAKE_SECRET_KEY);
+      assert.deepEqual(JSON.parse(calls[0].init.body).voice_settings, { stability: 0.45, similarity_boost: 0.78 });
     }
   } finally {
     globalThis.fetch = origFetch;

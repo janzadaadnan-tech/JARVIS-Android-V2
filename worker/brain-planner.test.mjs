@@ -53,6 +53,8 @@ test("planner keeps ten context turns and receives semantic mood/action instruct
     assert.equal(sent.messages.length, 12);
     assert.equal(sent.messages[1].content, "turn-2");
     assert.match(sent.messages[0].content, /last ten conversation messages/i);
+    assert.match(sent.messages[0].content, /close, caring, respectful friend/i);
+    assert.match(sent.messages[0].content, /without forced pet names/i);
     assert.match(sent.messages[0].content, /Never say 'step one'/i);
     assert.match(sent.messages[0].content, /clean entity/i);
     assert.match(sent.messages[0].content, /raw speech-to-text field is noisy evidence only/i);
