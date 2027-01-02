@@ -4,6 +4,7 @@ on:
   push:
     paths:
       - ".github/workflows/apply-ultimate-v2-remaining.yml"
+      - "scripts/apply_ultimate_v2_patches.py"
 permissions:
   contents: write
 jobs:
@@ -15,9 +16,7 @@ jobs:
           ref: feat/ultimate-v2-phase1-2
           fetch-depth: 0
       - name: Run surgical Ultimate V2 patches
-        run: |
-          python3 -c "import base64,pathlib; pathlib.Path('/tmp/patch.py').write_bytes(base64.b64decode('$(cat /tmp/patch_b64.txt)'))"
-          python3 /tmp/patch.py
+        run: python3 scripts/apply_ultimate_v2_patches.py
       - name: Commit and push
         run: |
           git config user.name "github-actions[bot]"
