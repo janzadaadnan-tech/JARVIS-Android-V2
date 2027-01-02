@@ -1229,7 +1229,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
             val persona = com.jarvis.assistant.persona.PersonaEngine()
             persona.matchVoiceCommand(text)
             val experience = "Mood=${mood.mood.name}; tone=${mood.suggestedReplyStyle}; ${persona.systemPromptAddition()}"
-            val plan = BrainClient.plan(workerUrl, normalized, JarvisControlService.currentPackage, prior, text, experience)
+            val plan = BrainClient.plan(workerUrl, normalized, JarvisControlService.currentPackage, prior, text, experience, _uiState.value.settings.voiceLanguage.apiCode)
             when {
                 plan == null -> continueLocally(text)
                 plan.needsClarification -> {
