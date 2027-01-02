@@ -1,0 +1,136 @@
+name: Phase1 ApiClient Worker Patch
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/phase1-api-worker-patch.yml'
+
+permissions:
+  contents: write
+
+jobs:
+  patch:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: feat/ultimate-v2-phase1-2
+          fetch-depth: 0
+
+      - name: Patch JarvisApiClient capability injection
+        run: |
+          set -euo pipefail
+          python3 << 'PY'
+          from pathlib import Path
+          p = Path('app/src/main/java/com/jarvis/assistant/network/JarvisApiClient.kt')
+          text = p.read_text()
+          if 'JarvisCapabilityRegistry' not in text:
+              # add import after package imports block
+              needle = 'import com.jarvis.assistant.config.JarvisConfig\n'
+              if needle not in text:
+                  raise SystemExit('JarvisConfig import not found')
+              text = text.replace(
+                  needle,
+                  needle + 'import com.jarvis.assistant.domain.JarvisCapabilityRegistry\n',
+                  1,
+              )
+          old = '''                val safeContext = memoryContext?.trim()?.take(JarvisConfig.MAX_MEMORY_CONTEXT_LENGTH)
+                if (!safeContext.isNullOrEmpty()) {
+                    put("memoryContext", safeContext)
+                }'''
+          new = '''                val capabilityBlock = JarvisCapabilityRegistry.systemPromptManifest()
+                val mergedContext = listOfNotNull(
+                    capabilityBlock.take(900),
+                    memoryContext?.trim()?.takeIf { it.isNotEmpty() }
+                ).joinToString("\n\n")
+                val safeContext = mergedContext.take(JarvisConfig.MAX_MEMORY_CONTEXT_LENGTH)
+                if (safeContext.isNotEmpty()) {
+                    put("memoryContext", safeContext)
+                }'''
+          if old not in text:
+              # try alternate formatting
+              if 'capabilityBlock' in text:
+                  print('ApiClient already patched')
+              else:
+                  # show nearby for debug
+                  idx = text.find('memoryContext')
+                  print(text[idx:idx+400] if idx>=0 else 'no memoryContext')
+                  raise SystemExit('ApiClient pattern not found')
+          else:
+              text = text.replace(old, new, 1)
+              p.write_text(text)
+              print('ApiClient patched', len(text))
+          PY
+
+      - name: Patch worker language lock and no-filler
+        run: |
+          set -euo pipefail
+          python3 << 'PY'
+          from pathlib import Path
+          p = Path('worker/index.js')
+          text = p.read_text()
+          changed = False
+
+          # Ensure no-filler rule near top system guidance if a known comment block exists
+          filler_rule = 'Do NOT end replies with filler questions such as "Do you want to say something about that?", "Is there anything else?", "Kya main iske ilawa kisi aur cheez mein aapki madad karoon?", or similar closers. Answer directly and stop.'
+          if filler_rule not in text:
+              # insert after first substantial system prompt string if possible
+              marker = 'You are JARVIS'
+              idx = text.find(marker)
+              if idx < 0:
+                  marker = 'JARVIS'
+                  idx = text.find(marker)
+              if idx >= 0:
+                  # find end of that line/string segment - soft insert via language helper instead
+                  print('filler rule missing; will rely on languageActiveSuffix')
+              else:
+                  print('no JARVIS marker')
+
+          # Language helper function - replace or insert
+          helper = r'''
+function languageModeInstruction(lang) {
+  // Product rule: only ENGLISH and ROMAN ENGLISH (Latin-script Roman Urdu). Map legacy ur/hi/auto to ROMAN ENGLISH.
+  const code = String(lang || 'en').toLowerCase();
+  if (code === 'en' || code === 'en-us' || code === 'english') {
+      return "\n\nActive language: ENGLISH only. Reply in pure natural English. Never mix Urdu script, Hindi script, or Roman English. No trailing filler questions.";
+  }
+  // roman-ur, ur, hi, auto, ur-latn -> ROMAN ENGLISH
+  return "\n\nActive language: ROMAN ENGLISH only (Latin letters; Roman Urdu style). Reply in clear natural Roman English. NEVER use Urdu script or Hindi/Devanagari script. Keep technical terms in English when needed. No trailing filler questions.";
+}
+'''
+          if 'function languageModeInstruction' not in text:
+              # prepend after first line
+              text = text.replace('async function', helper + '\nasync function', 1) if 'async function' in text else helper + text
+              changed = True
+              print('inserted languageModeInstruction')
+          elif 'ROMAN ENGLISH only' not in text:
+              print('language helper exists but missing ROMAN ENGLISH only label')
+          else:
+              print('worker language rules already present')
+
+          # Ensure filler rule string exists somewhere early
+          if filler_rule not in text:
+              text = text.replace(
+                  'function languageModeInstruction',
+                  '// ' + filler_rule + '\nfunction languageModeInstruction',
+                  1,
+              )
+              changed = True
+
+          p.write_text(text)
+          print('worker written', len(text), 'changed', changed)
+          PY
+
+      - name: Commit and push
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add app/src/main/java/com/jarvis/assistant/network/JarvisApiClient.kt worker/index.js || true
+          if git diff --cached --quiet; then
+            echo "No changes"
+            exit 0
+          fi
+          git commit -m "Phase1: inject capability registry into chat context; worker language ENGLISH/ROMAN ENGLISH"
+          git push origin HEAD:feat/ultimate-v2-phase1-2
