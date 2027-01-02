@@ -44,7 +44,7 @@ data class CameraSearchResult(val cameras: List<CameraFeed>, val notes: List<Str
  */
 object CameraDirectory {
 
-    const val RADIUS_M = 3_000
+    const val RADIUS_M = 15_000
 
     suspend fun findNear(lat: Double, lon: Double, windyKey: String): CameraSearchResult =
         withContext(Dispatchers.IO) {
@@ -95,11 +95,14 @@ object CameraDirectory {
 
     fun overpassUrl(lat: Double, lon: Double): String {
         val around = String.format(Locale.US, "(around:%d,%.5f,%.5f)", RADIUS_M, lat, lon)
-        val query = "[out:json][timeout:20];(" +
+        val query = "[out:json][timeout:25];(" +
             "node[\"man_made\"=\"surveillance\"]$around;" +
+            "node[\"surveillance:type\"=\"camera\"]$around;" +
+            "node[\"highway\"=\"speed_camera\"]$around;" +
             "nwr[\"contact:webcam\"]$around;" +
             "nwr[\"url:webcam\"]$around;" +
-            ");out center 120;"
+            "nwr[\"webcam\"]$around;" +
+            ");out center 200;"
         return "https://overpass-api.de/api/interpreter?data=" + URLEncoder.encode(query, "UTF-8")
     }
 
