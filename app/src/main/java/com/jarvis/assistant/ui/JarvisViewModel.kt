@@ -393,7 +393,10 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     private fun loadInitialState() {
-        val settings = runCatching { repo.loadSettings() }.getOrElse { AppSettings() }
+        val loadedSettings = runCatching { repo.loadSettings() }.getOrElse { AppSettings() }
+        val settings = loadedSettings.copy(
+            voiceLanguage = if (loadedSettings.voiceLanguage == VoiceLanguage.ROMAN_URDU) VoiceLanguage.ROMAN_URDU else VoiceLanguage.EN_US
+        )
         runCatching {
             voiceManager.configureVoice(
                 language = settings.voiceLanguage,
@@ -1226,7 +1229,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
             val persona = com.jarvis.assistant.persona.PersonaEngine()
             persona.matchVoiceCommand(text)
             val experience = "Mood=${mood.mood.name}; tone=${mood.suggestedReplyStyle}; ${persona.systemPromptAddition()}"
-            val plan = BrainClient.plan(workerUrl, normalized, JarvisControlService.currentPackage, prior, text, experience)
+            val plan = BrainClient.plan(workerUrl, normalized, JarvisControlService.currentPackage, prior, text, experience, _uiState.value.settings.voiceLanguage.apiCode)
             when {
                 plan == null -> continueLocally(text)
                 plan.needsClarification -> {
@@ -2585,11 +2588,11 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun setVoiceLanguage(language: VoiceLanguage) {
-        if (language != VoiceLanguage.AUTO) {
-            lastDetectedConversationLanguage = language
-            voiceManager.setLastDetectedLanguage(language)
-        }
-        updateSettings { it.copy(voiceLanguage = language) }
+        // Only two deterministic language modes are exposed to the user.
+        val selectedMode = if (language == VoiceLanguage.ROMAN_URDU) VoiceLanguage.ROMAN_URDU else VoiceLanguage.EN_US
+        lastDetectedConversationLanguage = selectedMode
+        voiceManager.setLastDetectedLanguage(selectedMode)
+        updateSettings { it.copy(voiceLanguage = selectedMode) }
     }
 
     fun testCustomVoice() {
@@ -2605,11 +2608,11 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         refreshDeviceInfo()
         val lang = _uiState.value.settings.voiceLanguage
         val sample = when (lang) {
-            VoiceLanguage.AUTO -> "JARVIS voice system is online and ready in Auto mode."
+            VoiceLanguage.AUTO -> "JARVIS voice system is online and ready."
+            VoiceLanguage.UR_PK -> "JARVIS voice system is online and ready."
+            VoiceLanguage.HI_IN -> "JARVIS voice system is online and ready."
             VoiceLanguage.EN_US -> "JARVIS voice system is online and ready."
-            VoiceLanguage.UR_PK -> "السلام علیکم۔ جاروس آپ کی مدد کے لیے تیار ہے۔"
             VoiceLanguage.ROMAN_URDU -> "Assalam-o-Alaikum. JARVIS aap ki madad ke liye tayyar hai."
-            VoiceLanguage.HI_IN -> "नमस्ते। जार्विस आपकी मदद के लिए तैयार है।"
         }
         voiceManager.speak(sample, lang, notifyFallback = true, allowLocalClipMatch = false)
     }

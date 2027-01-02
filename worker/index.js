@@ -29,11 +29,11 @@ function buildLanguageInstruction(rawLang) {
     case "ur":
       return "\n\nActive language: Urdu (Pakistan). Reply clearly in natural Urdu script (اردو), keeping technical terms in English when helpful. Handle mixed Urdu-English naturally.";
     case "roman-ur":
-      return "\n\nActive language: Roman Urdu. Reply in clear, natural Roman Urdu (Latin script). Handle mixed Roman Urdu-English naturally.";
+      return "\n\nACTIVE LANGUAGE MODE: ROMAN ENGLISH (STRICT). Reply only in natural Roman Urdu written with Latin/English letters, matching the user's everyday Roman Urdu style. Never use Urdu/Arabic script or Devanagari. Do not switch to English-only sentences unless the user explicitly asks for a translation. Keep both the visible reply and spoken text in this same Roman Urdu mode on every turn.";
     case "hi":
       return "\n\nActive language: Hindi (India). Reply clearly in natural Hindi Devanagari (हिन्दी), keeping technical terms natural. Handle mixed Hindi-English naturally.";
     case "en":
-      return "\n\nActive language: English (US). Reply in clear, concise natural English unless the user explicitly asks to translate or switch languages.";
+      return "\n\nACTIVE LANGUAGE MODE: ENGLISH (STRICT). Reply only in fluent, natural English in both visible text and spoken text. Never insert Urdu, Roman Urdu, Hindi, or mixed-language phrases. Keep English on every follow-up turn unless the user explicitly changes the selected mode.";
     default:
       return "\n\nActive language: Auto-detect. Automatically detect the user's language and script (English, Urdu script, Roman Urdu, Hindi, or mixed Urdu-English / Hindi-English) and respond in that same language and script. Preserve it on follow-up turns.";
   }
@@ -2433,9 +2433,15 @@ async function handlePlanRequest(request, env, headers, respond) {
   const rawLine = raw && raw !== transcript ? `\nRaw speech-to-text: ${raw}` : "";
 
   const experienceContext = String(body?.experience_context || "").trim().slice(0, 500);
-  const systemPrompt = experienceContext
-    ? `${PLANNER_SYSTEM_PROMPT}\n\nCurrent conversational context (use only when relevant): ${experienceContext}`
-    : PLANNER_SYSTEM_PROMPT;
+  const languageMode = String(body?.language || "en").trim().toLowerCase();
+  const languageRule = languageMode === "roman-ur"
+    ? "STRICT OUTPUT LANGUAGE: Roman English mode. Write reply_text only in natural Roman Urdu using Latin letters. Never use Urdu script or Devanagari. Keep command values/entities in their original proper-name spelling."
+    : "STRICT OUTPUT LANGUAGE: English mode. Write reply_text only in fluent English. Never use Urdu, Roman Urdu, Hindi, or mixed-language phrases.";
+  const systemPrompt = [
+    PLANNER_SYSTEM_PROMPT,
+    languageRule,
+    experienceContext ? `Current conversational context (use only when relevant): ${experienceContext}` : ""
+  ].filter(Boolean).join("\n\n");
   const messages = [
     { role: "system", content: systemPrompt },
     ...history,

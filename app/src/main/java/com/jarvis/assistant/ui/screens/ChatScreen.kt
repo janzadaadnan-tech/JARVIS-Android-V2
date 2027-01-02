@@ -464,7 +464,7 @@ fun ChatScreen(
                             .horizontalScroll(rememberScrollState())
                             .padding(top = 4.dp)
                     ) {
-                        VoiceLanguage.entries.forEach { lang ->
+                        listOf(VoiceLanguage.EN_US, VoiceLanguage.ROMAN_URDU).forEach { lang ->
                             val selected = state.settings.voiceLanguage == lang
                             FilterChip(
                                 selected = selected,
